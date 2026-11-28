@@ -4,7 +4,7 @@ Experimental build; local-only by default. The app uses Supervisor's injected SU
 
 ## Development installation
 
-Use a local app copy on an isolated Home Assistant development instance. Private repository clone access from Supervisor is not assumed. The app is experimental and manual-start. Build and installation tests on amd64/aarch64 are pending.
+Add the public repository through the Home Assistant App Store (see the installation button in the root README). Prefer an isolated development instance; leave remote access disabled. The app is experimental and manual-start. Build and installation tests on amd64/aarch64 are pending.
 
 Open Web UI should display connection diagnostics, Core version, entity counts and a limited sensor lookup. A separate experimental MCP endpoint is disabled by default; see docs/transports.md in the repository before configuring it. Existing HA Control 3.0.3 is unaffected.
 
