@@ -30,3 +30,11 @@ See [architecture](docs/architecture.md), [security policy](SECURITY.md) and [ap
 See [remote transport design](docs/transports.md). Do not enable the remote listener before validation.
 
 See [assisted setup](docs/setup.md). No remote mode is enabled by default.
+
+## Support the project
+
+HA Control Bridge is an independent community project. If you find it useful and would like to support its ongoing development, you can buy me a coffee. Contributions are entirely optional and do not unlock features or access.
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support%20the%20project-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/rmirel2505o)
+
+[Support HA Control Bridge on Buy Me a Coffee](https://buymeacoffee.com/rmirel2505o)
