@@ -65,14 +65,19 @@ def resolve_managed_settings(raw, host):
 def run_remote(raw, stop, node_factory=DedicatedNode, server_factory=RemoteServer):
     node = remote = None
     public_requested = False
+    stage = "INITIALIZE"
+    endpoint = ""
     try:
         if managed(raw):
             report("Pairing dedicated Tailscale node")
+            stage = "PAIR"
             node = node_factory(raw)
             host = node.start(stop)
             endpoint = "https://" + host + "/mcp"
             # A previously enabled Funnel may persist. Remove the dedicated route
             # while the new configuration is validated. There is no backend yet.
+            stage = "RESET_FUNNEL"
+            report("Checking dedicated Funnel configuration", endpoint)
             node.unpublish()
             if raw.get("remote_enabled") is not True:
                 report("Paired; Funnel disabled", endpoint)
@@ -90,9 +95,11 @@ def run_remote(raw, stop, node_factory=DedicatedNode, server_factory=RemoteServe
             return
         if stop.is_set():
             return
+        stage = "BIND_MCP"
         remote = server_factory((bind, PORT), settings)
         threading.Thread(target=remote.serve_forever, daemon=True).start()
         if node:
+            stage = "PUBLISH_FUNNEL"
             public_requested = True
             node.publish()
             report("Funnel command accepted; external verification pending", endpoint)
@@ -107,8 +114,15 @@ def run_remote(raw, stop, node_factory=DedicatedNode, server_factory=RemoteServe
                 except TunnelError:
                     report("TAILSCALE_CONNECTION_LOST")
                     break
-    except (TunnelError, OSError):
-        report("REMOTE_SETUP_FAILED")
+    except TunnelError as exc:
+        code = str(exc)
+        if not code or len(code) > 100 or not all(c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_" for c in code):
+            code = "TAILSCALE_UNKNOWN_ERROR"
+        report(stage + ": " + code, endpoint)
+        print("Bridge remote setup: " + stage + ": " + code, flush=True)
+    except OSError:
+        report(stage + ": REMOTE_IO_ERROR", endpoint)
+        print("Bridge remote setup: " + stage + ": REMOTE_IO_ERROR", flush=True)
     finally:
         if node and public_requested:
             try:

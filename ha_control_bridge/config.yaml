@@ -1,5 +1,5 @@
 name: HA Control Bridge
-version: "0.4.0-dev.1"
+version: "0.4.1-dev.1"
 slug: ha_control_bridge
 description: Local read-only connection and setup diagnostics
 arch:

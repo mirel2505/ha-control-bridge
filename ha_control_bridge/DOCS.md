@@ -1,4 +1,4 @@
-# Development build 0.4.0-dev.1
+# Development build 0.4.1-dev.1
 
 Experimental build; local-only by default. The app uses Supervisor's injected SUPERVISOR_TOKEN and the fixed internal Core API proxy to issue GET requests only. The application-level allowlist is narrower than the underlying Supervisor credential; this is not a claim that the token itself is read-only. No arbitrary URLs or service calls, no config-folder mount or host network; optional MCP host port is disabled by default. Do not expose the Ingress listener externally.
 

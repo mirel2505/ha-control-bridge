@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ha_control_bridge"))
-from tailscale_provider import node_host, validate_node, TunnelError, command_env
+from tailscale_provider import node_host, validate_node, TunnelError, command_env, DedicatedNode, classify_cli_failure
 from main import managed, resolve_managed_settings
 from unittest.mock import patch
 
@@ -43,6 +43,22 @@ class TransportTests(unittest.TestCase):
     def test_no_secret_environment(self):
         with patch.dict("os.environ", {"SUPERVISOR_TOKEN":"synthetic", "PATH":"/bin"}, clear=True):
             self.assertEqual(command_env(), {"PATH":"/bin"})
+
+    def test_status_json_nonzero(self):
+        node = DedicatedNode({})
+        with patch("tailscale_provider.subprocess.run", return_value=Mock(returncode=1,
+                   stdout=b'{"BackendState":"NeedsLogin"}', stderr=b"logged out")):
+            self.assertEqual(node.status()["BackendState"], "NeedsLogin")
+
+    def test_error_does_not_leak_stderr(self):
+        self.assertEqual(classify_cli_failure(b"invalid auth key SECRET"), "AUTH_KEY_REJECTED")
+        self.assertEqual(classify_cli_failure(b"arbitrary secret"), "COMMAND_FAILED")
+
+    def test_reset_dedicated_funnel(self):
+        node = DedicatedNode({})
+        with patch.object(node, "cli") as cli:
+            node.unpublish()
+            cli.assert_called_once_with("funnel", "reset", timeout=15)
 
 if __name__ == "__main__":
     unittest.main()

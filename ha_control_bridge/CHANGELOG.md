@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1-dev.1
+- Report fixed, stage-specific Tailscale errors without exposing credentials or raw subprocess output.
+- Accept valid pre-login status JSON even when the CLI returns nonzero.
+- Use dedicated Funnel reset before enabling the backend; distinguish device approval from authentication.
+- Pairing and public connectivity still require live validation.
+
 ## 0.4.0-dev.1
 - Optional dedicated Tailscale userspace daemon and assisted pairing.
 - Separate explicit Funnel activation, loopback-only MCP backend for managed Tailscale.

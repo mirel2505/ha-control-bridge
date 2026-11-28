@@ -6,7 +6,7 @@
 
 A Home Assistant app (add-on) in development, designed to connect HA Control and ChatGPT to Home Assistant without making a particular tunnel provider mandatory.
 
-## Status: 0.4.0-dev.1
+## Status: 0.4.1-dev.1
 
 Experimental local connection and discovery scaffold. The local Ingress interface checks Core through the Supervisor API, counts entities and reads selected sensor, binary sensor and climate states. No user token input is needed for this local adapter. Installation and live behavior remain unverified.
 

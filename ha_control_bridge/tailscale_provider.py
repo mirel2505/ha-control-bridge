@@ -17,6 +17,22 @@ class TunnelError(Exception):
     pass
 
 
+def classify_cli_failure(stderr):
+    # Return fixed error codes, never credentials or raw subprocess output.
+    value = (stderr or b"").decode("utf-8", errors="replace").lower()
+    if any(s in value for s in ("invalid auth key", "invalid authkey", "auth key expired", "authkey expired", "auth key not found", "auth key has already been used")):
+        return "AUTH_KEY_REJECTED"
+    if any(s in value for s in ("access denied", "permission denied", "operator")):
+        return "PERMISSION_DENIED"
+    if any(s in value for s in ("not allowed", "not enabled", "not authorized", "not permitted")):
+        return "POLICY_OR_FEATURE_DENIED"
+    if any(s in value for s in ("timeout", "deadline exceeded", "timed out")):
+        return "TIMEOUT"
+    if any(s in value for s in ("no such host", "network is unreachable", "connection refused")):
+        return "NETWORK_OR_SOCKET_ERROR"
+    return "COMMAND_FAILED"
+
+
 def command_env():
     # Do not pass Home Assistant credentials to the transport subprocess.
     return {k: v for k, v in os.environ.items()
@@ -54,21 +70,35 @@ class DedicatedNode:
         self.proc = None
         self.socket = None
 
-    def cli(self, *args, capture=False, timeout=25):
+    def cli(self, *args, capture=False, timeout=25, allow_status_json=False):
+        operation = {"up": "UP", "status": "STATUS", "funnel": "FUNNEL"}.get(args[0], "CLI")
         try:
             result = subprocess.run(
                 ["/usr/local/bin/tailscale", "--socket=" + str(self.socket), *args],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, timeout=timeout, check=True,
+                stderr=subprocess.PIPE, timeout=timeout, check=False,
                 env=command_env())
-            return result.stdout if capture else None
-        except (OSError, subprocess.SubprocessError):
-            raise TunnelError("TAILSCALE_COMMAND_FAILED") from None
+        except subprocess.TimeoutExpired:
+            raise TunnelError("TAILSCALE_" + operation + "_TIMEOUT") from None
+        except OSError:
+            raise TunnelError("TAILSCALE_" + operation + "_EXEC_FAILED") from None
+        if result.returncode:
+            if allow_status_json:
+                try:
+                    status = json.loads(result.stdout)
+                    if isinstance(status, dict) and status.get("BackendState") in (
+                            "NoState", "NeedsLogin", "NeedsMachineAuth", "Stopped", "Starting", "Running"):
+                        return result.stdout
+                except (ValueError, TypeError):
+                    pass
+            raise TunnelError("TAILSCALE_" + operation + "_" + classify_cli_failure(result.stderr))
+        return result.stdout if capture else None
 
     def status(self):
         try:
-            return json.loads(self.cli("status", "--json", capture=True, timeout=8))
+            return json.loads(self.cli("status", "--json", capture=True, timeout=8,
+                                       allow_status_json=True))
         except (ValueError, TypeError):
             raise TunnelError("TAILSCALE_STATUS_INVALID") from None
 
@@ -98,11 +128,12 @@ class DedicatedNode:
             stop.wait(0.5)
         else:
             raise TunnelError("TAILSCALE_DAEMON_UNAVAILABLE")
-        try:
+        if status.get("BackendState") == "NeedsMachineAuth":
+            raise TunnelError("TAILSCALE_DEVICE_APPROVAL_REQUIRED")
+        if status.get("BackendState") == "Running":
             return node_host(status)
-        except TunnelError:
-            if not self.key:
-                raise TunnelError("TAILSCALE_PAIRING_REQUIRED") from None
+        if not self.key:
+            raise TunnelError("TAILSCALE_PAIRING_REQUIRED")
         # A one-use auth key is read through a private temporary file, not argv.
         key_path = Path(self.runtime.name) / "auth-key"
         fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -115,7 +146,10 @@ class DedicatedNode:
         finally:
             key_path.unlink(missing_ok=True)
             self.key = ""
-        return node_host(self.status())
+        status = self.status()
+        if isinstance(status, dict) and status.get("BackendState") == "NeedsMachineAuth":
+            raise TunnelError("TAILSCALE_DEVICE_APPROVAL_REQUIRED")
+        return node_host(status)
 
     def publish(self):
         # Only the dedicated MCP listener is forwarded; never Ingress or HA.
@@ -124,7 +158,7 @@ class DedicatedNode:
 
     def unpublish(self):
         # Only this dedicated daemon/socket, never the existing HA Tailscale app.
-        self.cli("funnel", "--https=443", "off", timeout=15)
+        self.cli("funnel", "reset", timeout=15)
 
     def close(self):
         if self.proc is not None and self.proc.poll() is None:
