@@ -6,7 +6,7 @@
 
 A Home Assistant app (add-on) in development, designed to connect HA Control and ChatGPT to Home Assistant without making a particular tunnel provider mandatory.
 
-## Status: 0.4.1-dev.1
+## Status: 0.4.2-dev.1
 
 Experimental local connection and discovery scaffold. The local Ingress interface checks Core through the Supervisor API, counts entities and reads selected sensor, binary sensor and climate states. No user token input is needed for this local adapter. Installation and live behavior remain unverified.
 
@@ -40,3 +40,5 @@ HA Control Bridge is an independent community project. If you find it useful and
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support%20the%20project-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/rmirel2505o)
 
 [Support HA Control Bridge on Buy Me a Coffee](https://buymeacoffee.com/rmirel2505o)
+
+Generate a new Bridge token in the local Ingress UI, then copy it into app Configuration. No terminal is needed for token generation.

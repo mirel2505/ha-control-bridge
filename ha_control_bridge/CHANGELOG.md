@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.2-dev.1
+- Local Ingress token generator using browser cryptographic randomness (256 bits).
+- Copy button with manual selection fallback; no token transmission, persistence or automatic activation.
+- Per-response CSP script nonce.
+
 ## 0.4.1-dev.1
 - Report fixed, stage-specific Tailscale errors without exposing credentials or raw subprocess output.
 - Accept valid pre-login status JSON even when the CLI returns nonzero.

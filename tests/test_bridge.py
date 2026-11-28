@@ -70,5 +70,14 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(bridge.escape("<script>"), "&lt;script&gt;")
 
 
+    def test_generator_render(self):
+        with patch.object(bridge, "connection", return_value={"connected":False,"error":"test"}):
+            page = bridge.render({}, "test-nonce")
+        self.assertIn('nonce="test-nonce"', page)
+        self.assertIn("crypto.getRandomValues", page)
+        self.assertIn("Copy token", page)
+        self.assertNotIn("{{SCRIPT_NONCE}}", page)
+        self.assertNotIn("Math.random", page)
+
 if __name__ == "__main__":
     unittest.main()

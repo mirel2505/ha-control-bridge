@@ -3,6 +3,7 @@ import html
 import json
 import os
 import re
+import secrets
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
@@ -10,7 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, parse_qs
 from collections import Counter
 
-VERSION = "0.4.1-dev.1"
+VERSION = "0.4.2-dev.1"
 REMOTE_STATUS = {"status": "Starting", "endpoint": ""}
 BASE = "http://supervisor/core/api/"
 INGRESS_IP = "172.30.32.2"
@@ -96,7 +97,7 @@ def escape(value):
     return html.escape(str(value), quote=True)
 
 
-def render(query):
+def render(query, nonce=""):
     status = connection()
     label = "Connected" if status["connected"] else status["error"]
     core = status.get("core_version", "Unavailable")
@@ -116,7 +117,8 @@ def render(query):
             value = json.dumps(entity_state(query["entity"][0]), ensure_ascii=False, indent=2)
         except BridgeError as e:
             value = str(e)
-    return (TEMPLATE.replace("{{STATUS}}", escape(label))
+    return (TEMPLATE.replace("{{SCRIPT_NONCE}}", escape(nonce))
+            .replace("{{STATUS}}", escape(label))
             .replace("{{CORE}}", escape(core)).replace("{{COUNTS}}", counts)
             .replace("{{ENTITY_RESULT}}", "<pre>" + escape(value) + "</pre>" if value else "")
             .replace("{{REMOTE_STATUS}}", escape(REMOTE_STATUS["status"]))
@@ -131,7 +133,7 @@ class Handler(BaseHTTPRequestHandler):
         # Avoid request URLs and personal entity IDs in logs.
         pass
 
-    def send_payload(self, status, body, content_type="text/plain; charset=utf-8"):
+    def send_payload(self, status, body, content_type="text/plain; charset=utf-8", nonce=None):
         body = body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", content_type)
@@ -139,8 +141,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy",
-                         "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'")
+        policy = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'"
+        if nonce:
+            policy += "; script-src 'nonce-" + nonce + "'"
+        self.send_header("Content-Security-Policy", policy)
         self.end_headers()
         self.wfile.write(body)
 
@@ -154,7 +158,8 @@ class Handler(BaseHTTPRequestHandler):
             if url.path not in ("/", "/index.html") or url.netloc or url.scheme:
                 return self.send_payload(404, "Not found")
             query = parse_qs(url.query, max_num_fields=4)
-            return self.send_payload(200, render(query), "text/html; charset=utf-8")
+            nonce = secrets.token_urlsafe(24)
+            return self.send_payload(200, render(query, nonce), "text/html; charset=utf-8", nonce=nonce)
         except ValueError:
             return self.send_payload(400, "Invalid query")
 
