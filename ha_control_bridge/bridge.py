@@ -1,4 +1,4 @@
-"""Local read-only Bridge. No remote MCP listener or write adapter."""
+"""Local read-only Bridge and Ingress handler."""
 import html
 import json
 import os
@@ -10,7 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, parse_qs
 from collections import Counter
 
-VERSION = "0.2.0-dev.1"
+VERSION = "0.3.0-dev.1"
 BASE = "http://supervisor/core/api/"
 INGRESS_IP = "172.30.32.2"
 MAX_BYTES = 8 * 1024 * 1024

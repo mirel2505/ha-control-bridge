@@ -1,0 +1,229 @@
+"""Experimental read-only MCP 2025-03-26 endpoint, separate from Ingress."""
+import hmac
+import json
+import re
+import threading
+from http.server import BaseHTTPRequestHandler
+from pathlib import Path
+from urllib.parse import urlsplit
+from bridge import BridgeError, ENTITY, Server, VERSION, connection, entity_state
+
+PROTOCOL = "2025-03-26"
+PORT = 8100
+MAX_BODY = 32768
+MAX_BATCH = 8
+MAX_ENTITIES = 100
+TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{43,128}\Z")
+HOST_PATTERN = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?\Z")
+PROVIDERS = {"tailscale", "custom_https", "cloudflare"}
+NO_ARGS = {"type": "object", "properties": {}, "additionalProperties": False}
+
+
+def load_settings(path="/data/options.json"):
+    try:
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError()
+        return validate_settings(raw)
+    except (OSError, ValueError, TypeError):
+        return {"enabled": False, "reason": "INVALID_OR_UNREADABLE_OPTIONS"}
+
+
+def validate_settings(raw):
+    if raw.get("remote_enabled") is not True:
+        return {"enabled": False, "reason": "LOCAL_ONLY"}
+    provider = raw.get("remote_provider")
+    token = raw.get("remote_token")
+    host = raw.get("remote_host")
+    entities = raw.get("remote_entities")
+    if (provider not in PROVIDERS or not isinstance(token, str)
+            or not TOKEN_PATTERN.fullmatch(token)
+            or not isinstance(host, str) or not HOST_PATTERN.fullmatch(host)
+            or not isinstance(entities, list) or not 1 <= len(entities) <= MAX_ENTITIES
+            or any(not isinstance(e, str) or not ENTITY.fullmatch(e) for e in entities)):
+        return {"enabled": False, "reason": "REMOTE_CONFIGURATION_INVALID"}
+    if provider == "tailscale" and not host.split(":")[0].endswith(".ts.net"):
+        return {"enabled": False, "reason": "TAILSCALE_HOST_REQUIRED"}
+    return {"enabled": True, "provider": provider, "token": token,
+            "host": host, "entities": frozenset(entities)}
+
+
+def authorized(settings, authorization, host, origin):
+    if not settings.get("enabled") or host != settings["host"]:
+        return False
+    # No browser clients, CORS or forwarded identity. Only a configured Host
+    # and a non-browser request carrying the installation-specific token.
+    if origin is not None:
+        return False
+    return isinstance(authorization, str) and hmac.compare_digest(
+        authorization.encode("utf-8"), ("Bearer " + settings["token"]).encode("ascii"))
+
+
+def definitions():
+    return [
+        {"name": "bridge_status", "description": "Read Bridge and Home Assistant connectivity status",
+         "inputSchema": NO_ARGS, "annotations": {"readOnlyHint": True}},
+        {"name": "bridge_list_entities", "description": "List explicitly allowed entity IDs",
+         "inputSchema": NO_ARGS, "annotations": {"readOnlyHint": True}},
+        {"name": "bridge_get_state", "description": "Read an explicitly allowed sensor or climate entity",
+         "inputSchema": {"type": "object", "properties": {"entity_id": {"type": "string"}},
+                         "required": ["entity_id"], "additionalProperties": False},
+         "annotations": {"readOnlyHint": True}}
+    ]
+
+
+def rpc_error(identifier, code, message):
+    return {"jsonrpc": "2.0", "id": identifier, "error": {"code": code, "message": message}}
+
+
+def tool_result(value, error=False):
+    return {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False, allow_nan=False)}],
+            "isError": error}
+
+
+def dispatch(message, settings, state_reader=entity_state, status_reader=connection):
+    if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
+        return rpc_error(None, -32600, "Invalid request")
+    identifier = message.get("id")
+    method = message.get("method")
+    if (not isinstance(method, str) or
+            ("id" in message and (not isinstance(identifier, (str, int)) or isinstance(identifier, bool)))):
+        return rpc_error(None, -32600, "Invalid request")
+    if "id" not in message:
+        return None
+    params = message.get("params", {})
+    if not isinstance(params, dict):
+        return rpc_error(identifier, -32602, "Invalid params")
+    if method == "initialize":
+        result = {"protocolVersion": PROTOCOL, "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "ha-control-bridge", "version": VERSION}}
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": definitions()}
+    elif method == "tools/call":
+        name, args = params.get("name"), params.get("arguments", {})
+        if not isinstance(args, dict):
+            return rpc_error(identifier, -32602, "Invalid arguments")
+        try:
+            if name == "bridge_status" and not args:
+                status = status_reader()
+                result = tool_result({"bridge_version": VERSION, "connected": status["connected"],
+                                      "mode": settings["provider"], "writes_enabled": False})
+            elif name == "bridge_list_entities" and not args:
+                result = tool_result({"entities": sorted(settings["entities"])})
+            elif name == "bridge_get_state" and set(args) == {"entity_id"}:
+                entity = args["entity_id"]
+                if not isinstance(entity, str) or entity not in settings["entities"]:
+                    raise BridgeError("ENTITY_NOT_ALLOWED")
+                result = tool_result(state_reader(entity))
+            else:
+                return rpc_error(identifier, -32602, "Unknown tool or invalid arguments")
+        except BridgeError as e:
+            result = tool_result({"error": str(e)}, True)
+    else:
+        return rpc_error(identifier, -32601, "Method not found")
+    return {"jsonrpc": "2.0", "id": identifier, "result": result}
+
+
+def handle_message(message, settings):
+    if isinstance(message, list):
+        if not 1 <= len(message) <= MAX_BATCH:
+            return rpc_error(None, -32600, "Invalid batch")
+        results = [dispatch(item, settings) for item in message]
+        results = [item for item in results if item is not None]
+        return results or None
+    return dispatch(message, settings)
+
+
+class RemoteHandler(BaseHTTPRequestHandler):
+    server_version = "HAControlBridge"
+    sys_version = ""
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, value=None, extra=None):
+        payload = b"" if value is None else json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
+        if payload:
+            self.send_header("Content-Type", "application/json")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.close_connection = True
+        if payload:
+            self.wfile.write(payload)
+
+    def guard(self):
+        if self.path != "/mcp":
+            self.reply(404)
+            return False
+        for name in ("Authorization", "Host", "Origin", "Content-Length"):
+            if len(self.headers.get_all(name, [])) > 1:
+                self.reply(400)
+                return False
+        if not authorized(self.server.settings, self.headers.get("Authorization"),
+                          self.headers.get("Host"), self.headers.get("Origin")):
+            self.reply(403)
+            return False
+        return True
+
+    def do_POST(self):
+        if not self.guard():
+            return
+        if self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/json":
+            return self.reply(415)
+        version = self.headers.get("MCP-Protocol-Version")
+        if version is not None and version != PROTOCOL:
+            return self.reply(400)
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+            if not 0 < size <= MAX_BODY:
+                return self.reply(413)
+            raw = self.rfile.read(size)
+            if len(raw) != size:
+                return self.reply(400)
+            def reject_constant(_):
+                raise ValueError()
+            message = json.loads(raw.decode("utf-8"), parse_constant=reject_constant)
+        except (ValueError, UnicodeError, TimeoutError, RecursionError):
+            return self.reply(400, rpc_error(None, -32700, "Parse error"))
+        try:
+            result = handle_message(message, self.server.settings)
+            return self.reply(202 if result is None else 200, result)
+        except (ValueError, TypeError, KeyError, RecursionError):
+            return self.reply(500, rpc_error(None, -32603, "Internal error"))
+
+    def reject(self):
+        if self.guard():
+            self.reply(405, extra={"Allow": "POST, GET"})
+
+    do_GET = do_DELETE = do_PUT = do_PATCH = do_OPTIONS = do_HEAD = reject
+
+
+class RemoteServer(Server):
+    def __init__(self, address, settings):
+        self.settings = settings
+        self.slots = threading.BoundedSemaphore(8)
+        super().__init__(address, RemoteHandler)
+
+    def process_request(self, request, address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.slots.release()

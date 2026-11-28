@@ -30,7 +30,7 @@ The two interfaces must be isolated. The remote transport must forward only the 
 
 ## Compatibility and installation
 
-Initial target: Home Assistant OS/Supervised environments with Supervisor, amd64 and aarch64. Actual compatibility is unverified until image build and installation tests pass. Python-less Nginx scaffold is deliberately isolated; application framework and remote MCP implementation will be chosen in stage 2.
+Initial target: Home Assistant OS/Supervised environments with Supervisor, amd64 and aarch64. Actual compatibility is unverified until image build and installation tests pass. Python standard-library local and experimental remote listeners are separate. Remote MCP is disabled by default. Transport setup and actual interoperability remain unverified.
 
 ## Non-goals
 

@@ -1,5 +1,5 @@
 name: HA Control Bridge
-version: "0.2.0-dev.1"
+version: "0.3.0-dev.1"
 slug: ha_control_bridge
 description: Local read-only connection and setup diagnostics
 arch:
@@ -14,3 +14,20 @@ ingress_port: 8099
 panel_admin: true
 panel_icon: mdi:bridge
 homeassistant_api: true
+ports:
+  8100/tcp: null
+ports_description:
+  8100/tcp: Experimental MCP HTTP backend (trusted TLS proxy only)
+options:
+  remote_enabled: false
+  remote_provider: tailscale
+  remote_host: ""
+  remote_token: ""
+  remote_entities: []
+schema:
+  remote_enabled: bool
+  remote_provider: list(tailscale|custom_https|cloudflare)
+  remote_host: str
+  remote_token: password
+  remote_entities:
+    - str
