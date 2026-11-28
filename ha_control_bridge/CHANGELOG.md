@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0-dev.1
+- Optional dedicated Tailscale userspace daemon and assisted pairing.
+- Separate explicit Funnel activation, loopback-only MCP backend for managed Tailscale.
+- Local remote-status and assigned endpoint display, alternative providers retained.
+- Startup privilege drop; transport subprocesses do not receive the Supervisor token.
+- Development tests added; actual enrollment, Funnel and HA Control pairing pending.
+
 ## 0.3.0-dev.1
 - Separate experimental read-only MCP endpoint, disabled by default.
 - Dedicated token, exact Host, deny browser Origin, explicit entity allowlist.

@@ -10,7 +10,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, parse_qs
 from collections import Counter
 
-VERSION = "0.3.0-dev.1"
+VERSION = "0.4.0-dev.1"
+REMOTE_STATUS = {"status": "Starting", "endpoint": ""}
 BASE = "http://supervisor/core/api/"
 INGRESS_IP = "172.30.32.2"
 MAX_BYTES = 8 * 1024 * 1024
@@ -117,7 +118,9 @@ def render(query):
             value = str(e)
     return (TEMPLATE.replace("{{STATUS}}", escape(label))
             .replace("{{CORE}}", escape(core)).replace("{{COUNTS}}", counts)
-            .replace("{{ENTITY_RESULT}}", "<pre>" + escape(value) + "</pre>" if value else ""))
+            .replace("{{ENTITY_RESULT}}", "<pre>" + escape(value) + "</pre>" if value else "")
+            .replace("{{REMOTE_STATUS}}", escape(REMOTE_STATUS["status"]))
+            .replace("{{REMOTE_ENDPOINT}}", escape(REMOTE_STATUS["endpoint"])))
 
 
 class Handler(BaseHTTPRequestHandler):

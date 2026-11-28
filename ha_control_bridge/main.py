@@ -1,28 +1,144 @@
-"""Run isolated Ingress and optional remote MCP listeners."""
+"""Startup: read options, drop privileges, then run local and optional remote listeners."""
+import json
+import os
+import pwd
+import signal
+import stat
 import threading
-from bridge import Handler, Server
-from mcp_server import RemoteServer, PORT, load_settings
+from pathlib import Path
 
-def main():
-    local = Server(("0.0.0.0", 8099), Handler)
-    settings = load_settings()
-    remote = None
-    if settings["enabled"]:
-        try:
-            remote = RemoteServer(("0.0.0.0", PORT), settings)
-            threading.Thread(target=remote.serve_forever, daemon=True).start()
-            print("Experimental MCP listener enabled; TLS proxy required", flush=True)
-        except OSError:
-            print("MCP listener unavailable; local UI remains active", flush=True)
-    else:
-        print("MCP disabled: " + settings["reason"], flush=True)
+import bridge
+from bridge import Handler, Server
+from mcp_server import RemoteServer, PORT, validate_settings
+from tailscale_provider import DedicatedNode, TunnelError, STATE_DIR, node_host
+
+OPTIONS = Path("/data/options.json")
+
+
+def read_options():
     try:
-        local.serve_forever()
+        with os.fdopen(os.open(OPTIONS, os.O_RDONLY | os.O_NOFOLLOW), "rb") as stream:
+            raw = stream.read(131073)
+        if len(raw) > 131072:
+            return {}
+        obj = json.loads(raw)
+        return obj if isinstance(obj, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def managed(raw):
+    return raw.get("remote_provider") == "tailscale" and raw.get("tailscale_managed") is True
+
+
+def prepare_and_drop(raw):
+    # Root is used only before opening listeners. Never recursively chown /data.
+    if os.getuid() != 0:
+        return
+    user = pwd.getpwnam("bridge")
+    if managed(raw):
+        try:
+            STATE_DIR.mkdir(mode=0o700)
+            os.chown(STATE_DIR, user.pw_uid, user.pw_gid, follow_symlinks=False)
+        except FileExistsError:
+            pass
+        meta = STATE_DIR.lstat()
+        if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != user.pw_uid
+                or meta.st_gid != user.pw_gid or meta.st_mode & 0o077):
+            raise RuntimeError("UNSAFE_TAILSCALE_STATE_DIRECTORY")
+    os.setgroups([])
+    os.setgid(user.pw_gid)
+    os.setuid(user.pw_uid)
+
+
+def report(status, endpoint=""):
+    bridge.REMOTE_STATUS = {"status": status, "endpoint": endpoint}
+
+
+def resolve_managed_settings(raw, host):
+    configured = raw.get("remote_host", "")
+    if configured not in ("", host):
+        return {"enabled": False, "reason": "TAILSCALE_HOST_MISMATCH"}
+    return validate_settings(raw | {"remote_host": host})
+
+
+def run_remote(raw, stop, node_factory=DedicatedNode, server_factory=RemoteServer):
+    node = remote = None
+    public_requested = False
+    try:
+        if managed(raw):
+            report("Pairing dedicated Tailscale node")
+            node = node_factory(raw)
+            host = node.start(stop)
+            endpoint = "https://" + host + "/mcp"
+            # A previously enabled Funnel may persist. Remove the dedicated route
+            # while the new configuration is validated. There is no backend yet.
+            node.unpublish()
+            if raw.get("remote_enabled") is not True:
+                report("Paired; Funnel disabled", endpoint)
+                stop.wait()
+                return
+            settings = resolve_managed_settings(raw, host)
+            bind = "127.0.0.1"
+        else:
+            endpoint = ""
+            settings = validate_settings(raw)
+            bind = "0.0.0.0"
+        if not settings["enabled"]:
+            report(settings["reason"], endpoint)
+            stop.wait()
+            return
+        if stop.is_set():
+            return
+        remote = server_factory((bind, PORT), settings)
+        threading.Thread(target=remote.serve_forever, daemon=True).start()
+        if node:
+            public_requested = True
+            node.publish()
+            report("Funnel command accepted; external verification pending", endpoint)
+        else:
+            report("MCP listening; trusted HTTPS proxy required",
+                   "https://" + settings["host"] + "/mcp")
+        while not stop.wait(15):
+            if node:
+                try:
+                    if node_host(node.status()) != host:
+                        raise TunnelError("TAILSCALE_HOST_CHANGED")
+                except TunnelError:
+                    report("TAILSCALE_CONNECTION_LOST")
+                    break
+    except (TunnelError, OSError):
+        report("REMOTE_SETUP_FAILED")
     finally:
-        local.server_close()
+        if node and public_requested:
+            try:
+                node.unpublish()
+            except TunnelError:
+                pass
         if remote:
             remote.shutdown()
             remote.server_close()
+        if node:
+            node.close()
+
+
+def main():
+    raw = read_options()
+    prepare_and_drop(raw)
+    local = Server(("0.0.0.0", 8099), Handler)
+    stop = threading.Event()
+    worker = threading.Thread(target=run_remote, args=(raw, stop), daemon=True)
+    worker.start()
+    def terminate(*_):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        local.serve_forever()
+    finally:
+        stop.set()
+        local.server_close()
+        worker.join(timeout=40)
+
 
 if __name__ == "__main__":
     main()

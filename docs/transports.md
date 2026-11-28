@@ -1,6 +1,6 @@
 # Remote transport — experimental design
 
-The same read-only MCP endpoint is used for all transport providers. A separate listener on 8100 is disabled by default; the local admin Ingress listener on 8099 must never be proxied publicly. No tunnel provider is installed or configured by this development version.
+The same read-only MCP endpoint is used for all transport providers. A separate listener on 8100 is disabled by default; the local admin Ingress listener on 8099 must never be proxied publicly. The container includes an optional dedicated Tailscale client; no provider is activated by default. See [assisted setup](setup.md).
 
 ## Configuration
 
@@ -10,7 +10,7 @@ The listener will not start with invalid settings. Restart applies configuration
 
 ## Tailscale (first target)
 
-Use a separate Funnel route or dedicated node, without altering the existing working HA Control route. Funnel requires HTTPS and an eligible tailnet configuration. The proxy must reach the dedicated Bridge port within a trusted network. Do not forward port 8099 or Home Assistant's own UI. No CLI commands are automatically executed by Bridge. The exact routing approach in the HA Tailscale app, including reachability of the Bridge container, needs testing.
+Use a separate Funnel route or dedicated node, without altering the existing working HA Control route. Funnel requires HTTPS and an eligible tailnet configuration. The proxy must reach the dedicated Bridge port within a trusted network. Do not forward port 8099 or Home Assistant's own UI. Managed mode starts its own userspace daemon and uses only fixed commands against its private socket, after explicit opt-in. The existing HA Tailscale app is untouched. Funnel and Host forwarding need live tests.
 
 Official reference: https://tailscale.com/docs/features/tailscale-funnel
 
