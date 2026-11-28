@@ -1,10 +1,11 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>HA Control Bridge</title><style>
-:root{color-scheme:light dark}body{font:16px system-ui,sans-serif;margin:0;padding:24px;max-width:720px;margin-inline:auto}h1{font-size:28px;letter-spacing:-.04em;margin:8px 0}p{line-height:1.5}small{color:inherit;opacity:.7}.panel{border:1px solid #80808066;border-radius:16px;padding:20px;margin-top:20px}.status{color:#16836b;font-weight:600}dt{margin-top:12px;font-weight:600}dd{margin:4px 0;opacity:.8}
+:root{color-scheme:light dark}body{font:15px system-ui,sans-serif;margin:0;padding:18px;max-width:760px;margin-inline:auto}h1{font-size:27px;letter-spacing:-.04em;margin:6px 0}h2{font-size:17px;margin:0 0 8px}p{line-height:1.45;margin:8px 0}small{opacity:.75}.panel{border:1px solid #80808066;border-radius:13px;padding:16px;margin-top:12px}.status{font-weight:700}button,input{font:inherit;padding:9px;border-radius:8px;border:1px solid #80808088}button{background:#16766a;color:white;cursor:pointer}input{max-width:95%;box-sizing:border-box;width:100%;margin:8px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}ul{padding-left:20px}a{color:inherit}
 </style></head><body>
-<small>HA CONTROL / LOCAL FOUNDATION</small><h1>HA Control Bridge</h1>
+<small>HA CONTROL / DEVELOPMENT 0.2.0-dev.1</small><h1>HA Control Bridge</h1>
 <p>Your home. Your data. Your approval.</p>
-<section class="panel"><div class="status">Local status page loaded</div><p>Development build 0.1.0-dev.1</p><dl><dt>Remote connectivity</dt><dd>Not enabled</dd><dt>Home Assistant API</dt><dd>Not connected</dd><dt>Administrative writes</dt><dd>Not implemented</dd></dl></section>
-<p><small>This page does not test Home Assistant connectivity. No external endpoint or credentials are configured.</small></p>
+<section class="panel"><h2>1 · Home Assistant connection</h2><p class="status">{{STATUS}}</p><p>Core version: {{CORE}}</p><p><small>Uses the internal Supervisor API. No manually entered token required for this local step.</small></p><form method="get" action="./"><button>Check connection</button></form></section>
+<section class="panel"><h2>2 · Entity discovery</h2>{{COUNTS}}<form method="get" action="./"><label for="entity">Read a sensor, binary sensor or climate entity</label><input id="entity" name="entity" placeholder="sensor.example" required maxlength="165"><button>Read state</button></form>{{ENTITY_RESULT}}</section>
+<section class="panel"><h2>3 · Remote connection</h2><p><strong>Local only · active mode</strong></p><p>Tailscale Funnel, custom HTTPS and Cloudflare Tunnel: planned, not yet available.</p><small>No external endpoint is exposed. Administrative writes are disabled.</small></section>
 </body></html>

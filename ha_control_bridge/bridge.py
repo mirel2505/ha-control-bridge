@@ -1,0 +1,174 @@
+"""Local read-only Bridge. No remote MCP listener or write adapter."""
+import html
+import json
+import os
+import re
+from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit, parse_qs
+from collections import Counter
+
+VERSION = "0.2.0-dev.1"
+BASE = "http://supervisor/core/api/"
+INGRESS_IP = "172.30.32.2"
+MAX_BYTES = 8 * 1024 * 1024
+ENTITY = re.compile(r"(?:sensor|binary_sensor|climate)\.[a-z0-9_]{1,150}\Z")
+TEMPLATE = Path(__file__).with_name("index.html").read_text(encoding="utf-8")
+
+
+class BridgeError(Exception):
+    pass
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def read_core(path, token=None, opener=None):
+    if path not in ("", "config", "states") and not (
+        path.startswith("states/") and ENTITY.fullmatch(path[7:])
+    ):
+        raise BridgeError("OPERATION_NOT_ALLOWED")
+    token = os.environ.get("SUPERVISOR_TOKEN") if token is None else token
+    if not token:
+        raise BridgeError("SUPERVISOR_TOKEN_MISSING")
+    opener = opener or build_opener(ProxyHandler({}), NoRedirect())
+    req = Request(BASE + path, method="GET",
+                  headers={"Authorization": "Bearer " + token, "Accept": "application/json"})
+    try:
+        with opener.open(req, timeout=8) as response:
+            raw = response.read(MAX_BYTES + 1)
+            if len(raw) > MAX_BYTES:
+                raise BridgeError("RESPONSE_TOO_LARGE")
+            return json.loads(raw)
+    except HTTPError as e:
+        raise BridgeError({401: "AUTHENTICATION_FAILED", 403: "PERMISSION_DENIED",
+                           404: "NOT_FOUND"}.get(e.code, "UPSTREAM_HTTP_" + str(e.code))) from None
+    except (URLError, TimeoutError, OSError):
+        raise BridgeError("UPSTREAM_UNREACHABLE") from None
+    except (ValueError, UnicodeError):
+        raise BridgeError("INVALID_UPSTREAM_RESPONSE") from None
+
+
+def connection(read=read_core):
+    result = {"bridge_version": VERSION, "mode": "local_only",
+              "remote_enabled": False, "writes_enabled": False}
+    try:
+        data = read("config")
+        if not isinstance(data, dict) or not isinstance(data.get("version"), str):
+            raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        result.update(connected=True, core_version=data["version"])
+    except BridgeError as e:
+        result.update(connected=False, error=str(e))
+    return result
+
+
+def inventory(read=read_core):
+    rows = read("states")
+    if not isinstance(rows, list):
+        raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    counts = Counter()
+    for row in rows:
+        if isinstance(row, dict) and isinstance(row.get("entity_id"), str):
+            counts[row["entity_id"].partition(".")[0]] += 1
+    return {"total": sum(counts.values()), "domains": dict(sorted(counts.items()))}
+
+
+def entity_state(entity_id, read=read_core):
+    if not ENTITY.fullmatch(entity_id):
+        raise BridgeError("INVALID_ENTITY_ID")
+    row = read("states/" + entity_id)
+    if not isinstance(row, dict) or row.get("entity_id") != entity_id:
+        raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    attrs = row.get("attributes")
+    attrs = attrs if isinstance(attrs, dict) else {}
+    return {"entity_id": entity_id, "state": row.get("state"),
+            "last_changed": row.get("last_changed"), "last_updated": row.get("last_updated"),
+            "unit_of_measurement": attrs.get("unit_of_measurement"),
+            "current_temperature": attrs.get("current_temperature")}
+
+
+def escape(value):
+    return html.escape(str(value), quote=True)
+
+
+def render(query):
+    status = connection()
+    label = "Connected" if status["connected"] else status["error"]
+    core = status.get("core_version", "Unavailable")
+    counts = ""
+    if status["connected"]:
+        try:
+            data = inventory()
+            counts = "<p><strong>" + escape(data["total"]) + "</strong> entities discovered</p>"
+            counts += "<details><summary>Domains</summary><ul>" + "".join(
+                "<li>" + escape(k) + ": " + escape(v) + "</li>" for k, v in data["domains"].items()
+            ) + "</ul></details>"
+        except BridgeError as e:
+            counts = "<p>Inventory: " + escape(e) + "</p>"
+    value = ""
+    if query.get("entity"):
+        try:
+            value = json.dumps(entity_state(query["entity"][0]), ensure_ascii=False, indent=2)
+        except BridgeError as e:
+            value = str(e)
+    return (TEMPLATE.replace("{{STATUS}}", escape(label))
+            .replace("{{CORE}}", escape(core)).replace("{{COUNTS}}", counts)
+            .replace("{{ENTITY_RESULT}}", "<pre>" + escape(value) + "</pre>" if value else ""))
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "HAControlBridge"
+    sys_version = ""
+
+    def log_message(self, *args):
+        # Avoid request URLs and personal entity IDs in logs.
+        pass
+
+    def send_payload(self, status, body, content_type="text/plain; charset=utf-8"):
+        body = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.client_address[0] != INGRESS_IP:
+            return self.send_payload(403, "Forbidden")
+        if len(self.path) > 2048:
+            return self.send_payload(414, "URI too long")
+        try:
+            url = urlsplit(self.path)
+            if url.path not in ("/", "/index.html") or url.netloc or url.scheme:
+                return self.send_payload(404, "Not found")
+            query = parse_qs(url.query, max_num_fields=4)
+            return self.send_payload(200, render(query), "text/html; charset=utf-8")
+        except ValueError:
+            return self.send_payload(400, "Invalid query")
+
+    def reject(self):
+        return self.send_payload(405, "Method not allowed")
+
+    do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_HEAD = reject
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def get_request(self):
+        sock, addr = super().get_request()
+        sock.settimeout(12)
+        return sock, addr
+
+
+if __name__ == "__main__":
+    Server(("0.0.0.0", 8099), Handler).serve_forever()

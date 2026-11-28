@@ -1,0 +1,74 @@
+import io
+import json
+import sys
+import unittest
+from pathlib import Path
+from urllib.error import HTTPError
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ha_control_bridge"))
+import bridge
+
+
+class BridgeTests(unittest.TestCase):
+    def test_fixed_destination_and_get(self):
+        opener = Mock()
+        opener.open.return_value.__enter__ = Mock(return_value=io.BytesIO(b'{"version":"test"}'))
+        opener.open.return_value.__exit__ = Mock(return_value=False)
+        self.assertEqual(bridge.read_core("config", "test-token", opener), {"version": "test"})
+        req = opener.open.call_args.args[0]
+        self.assertEqual(req.full_url, "http://supervisor/core/api/config")
+        self.assertEqual(req.get_method(), "GET")
+
+    def test_reject_arbitrary_paths(self):
+        for path in ("http://example.org", "services/switch/turn_on", "../", "states/sensor.a/../b"):
+            with self.subTest(path=path), self.assertRaisesRegex(bridge.BridgeError, "OPERATION_NOT_ALLOWED"):
+                bridge.read_core(path, "test-token", Mock())
+
+    def test_missing_token(self):
+        with self.assertRaisesRegex(bridge.BridgeError, "SUPERVISOR_TOKEN_MISSING"):
+            bridge.read_core("config", "")
+
+    def test_http_auth_error(self):
+        opener = Mock()
+        opener.open.side_effect = HTTPError("http://supervisor", 401, "private", {}, None)
+        with self.assertRaisesRegex(bridge.BridgeError, "AUTHENTICATION_FAILED"):
+            bridge.read_core("config", "test-token", opener)
+
+    def test_redirect_rejected(self):
+        self.assertIsNone(bridge.NoRedirect().redirect_request(None, None, 302, "", {}, "http://example.org"))
+
+    def test_connection(self):
+        result = bridge.connection(lambda _: {"version": "test"})
+        self.assertTrue(result["connected"])
+        self.assertFalse(result["writes_enabled"])
+        self.assertFalse(result["remote_enabled"])
+
+    def test_invalid_connection_response(self):
+        self.assertFalse(bridge.connection(lambda _: [])["connected"])
+
+    def test_inventory_minimizes(self):
+        result = bridge.inventory(lambda _: [{"entity_id":"sensor.a","attributes":{"secret":"x"}},{"entity_id":"climate.b"}])
+        self.assertEqual(result, {"total":2,"domains":{"climate":1,"sensor":1}})
+
+    def test_invalid_entity(self):
+        for entity in ("switch.a", "sensor.a?x", "sensor.a/../b", "sensor.a%2fb"):
+            with self.assertRaisesRegex(bridge.BridgeError, "INVALID_ENTITY_ID"):
+                bridge.entity_state(entity, Mock())
+
+    def test_entity_allowlist(self):
+        row = {"entity_id":"sensor.a","state":"3","attributes":{"secret":"x","unit_of_measurement":"C"}}
+        result = bridge.entity_state("sensor.a", lambda _: row)
+        self.assertNotIn("secret", json.dumps(result))
+        self.assertEqual(result["state"], "3")
+
+    def test_entity_mismatch(self):
+        with self.assertRaisesRegex(bridge.BridgeError, "INVALID_UPSTREAM_RESPONSE"):
+            bridge.entity_state("sensor.a", lambda _: {"entity_id":"sensor.b"})
+
+    def test_escape(self):
+        self.assertEqual(bridge.escape("<script>"), "&lt;script&gt;")
+
+
+if __name__ == "__main__":
+    unittest.main()
