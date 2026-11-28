@@ -1,5 +1,7 @@
 # HA Control Bridge
 
+<img src="ha_control_bridge/icon.png" alt="HA Control Bridge icon" width="128" />
+
 **Your home. Your data. Your approval.**
 
 A Home Assistant app (add-on) in development, designed to connect HA Control and ChatGPT to Home Assistant without making a particular tunnel provider mandatory.
