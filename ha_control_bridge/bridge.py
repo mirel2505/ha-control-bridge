@@ -17,6 +17,7 @@ BASE = "http://supervisor/core/api/"
 INGRESS_IP = "172.30.32.2"
 MAX_BYTES = 8 * 1024 * 1024
 ENTITY = re.compile(r"(?:sensor|binary_sensor|climate)\.[a-z0-9_]{1,150}\Z")
+ALL_ENTITY = re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_]{1,150}\Z")
 TEMPLATE = Path(__file__).with_name("index.html").read_text(encoding="utf-8")
 
 
@@ -31,7 +32,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 def read_core(path, token=None, opener=None):
     if path not in ("", "config", "states") and not (
-        path.startswith("states/") and ENTITY.fullmatch(path[7:])
+        path.startswith("states/") and ALL_ENTITY.fullmatch(path[7:])
     ):
         raise BridgeError("OPERATION_NOT_ALLOWED")
     token = os.environ.get("SUPERVISOR_TOKEN") if token is None else token
