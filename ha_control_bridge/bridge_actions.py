@@ -45,7 +45,7 @@ def operation(settings,args,read=read_core):
     if not isinstance(attrs,dict):
         raise BridgeError("STATE_UNAVAILABLE")
     kind=RULES[service]; value=args.get("value"); prior=row["state"];data={"entity_id":entity}
-    numeric=lambda v:type(v) in (int,float) and math.isfinite(v)
+    numeric=lambda v:type(v) in (int,float) and -1e12<=v<=1e12 and math.isfinite(v)
     if kind in {"number","temperature"}:
         low=attrs.get("min_temp" if kind=="temperature" else "min")
         high=attrs.get("max_temp" if kind=="temperature" else "max")
@@ -109,7 +109,7 @@ class Plans:
     def local_decision(self,id,nonce,decision):
         with self.lock:
             row=self._row(id)
-            if not isinstance(nonce,str) or not hmac.compare_digest(nonce,row["nonce"]):raise BridgeError("CONFIRMATION_REQUIRED")
+            if not isinstance(nonce,str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}",nonce) or not hmac.compare_digest(nonce,row["nonce"]):raise BridgeError("CONFIRMATION_REQUIRED")
             if row["stage"]=="pending" and decision in {"approve","reject"}:
                 row["stage"]="approved" if decision=="approve" else "failed"
             elif row["stage"]=="uncertain" and decision=="acknowledge":
@@ -140,6 +140,7 @@ class Plans:
             except (KeyError,ValueError,TypeError):raise BridgeError("WRITE_UNVERIFIED") from None
             if value!=op["desired"]:raise BridgeError("WRITE_UNVERIFIED")
             stage="done"
+            with self.lock: row["observed"]=value
             return {**self._safe(row),"stage":stage,"observed":value}
         finally:
             with self.lock:
