@@ -1,0 +1,192 @@
+"""Exact opt-in YAML editing for bounded non-secret files. Never follows links.
+The unprivileged process must already own the file and have directory write access.
+The legacy read-only mount remains supported; permission failures fail closed.
+"""
+import hashlib
+import math
+import os
+import re
+import secrets
+import stat
+from pathlib import Path, PurePosixPath
+from urllib.request import Request, build_opener, ProxyHandler
+from urllib.error import HTTPError, URLError
+import yaml
+from bridge import BridgeError, BASE, NoRedirect
+from extended_read import valid_path, open_yaml, safe_text, REDACTED, SECRET
+
+MAX_EDIT=12000
+ROOT=Path("/homeassistant")
+BACKUPS=Path("/data/ha-control-yaml-backups")
+DANGEROUS=re.compile(r"^(?:shell_command|command_line|python_script|pyscript|rest_command|rest|notify|webhook|service_data|command|command_template|value_template|template|resource|resource_template|url|uri|headers|payload|code|pin|key|auth|ssid|username|password|mqtt|http|sql|secrets)$",re.I)
+KEY=re.compile(r"[a-zA-Z0-9_.-]{1,120}\Z")
+HASH=re.compile(r"[a-f0-9]{64}\Z")
+BACKUP_ID=re.compile(r"[a-f0-9]{32}\Z")
+
+def digest(data):return hashlib.sha256(data).hexdigest()
+
+def validate_document(data):
+    if not isinstance(data,bytes) or not 0<len(data)<=MAX_EDIT:
+        raise BridgeError("YAML_EDIT_SIZE")
+    try:
+        raw=data.decode("utf-8")
+        # No raw comments, includes, custom tags, templates, anchors or aliases:
+        # they may disclose secrets or introduce indirect execution.
+        if any(c in raw for c in ("\x00","#","{{","{%")):raise BridgeError("YAML_EDIT_UNSAFE")
+        node=yaml.compose(raw,Loader=yaml.SafeLoader)
+        seen=set(); budget=[1800]
+        def walk(n,depth=0):
+            if n is None:return
+            budget[0]-=1
+            if depth>16 or budget[0]<0 or id(n) in seen:raise BridgeError("YAML_EDIT_UNSAFE")
+            seen.add(id(n))
+            if isinstance(n,yaml.MappingNode):
+                if n.tag!="tag:yaml.org,2002:map":raise BridgeError("YAML_EDIT_UNSAFE")
+                keys=set()
+                for k,v in n.value:
+                    if not isinstance(k,yaml.ScalarNode) or k.tag!="tag:yaml.org,2002:str" or not KEY.fullmatch(k.value) or SECRET.search(k.value) or DANGEROUS.fullmatch(k.value) or k.value in keys or k.value in {"__proto__","constructor","prototype"}:
+                        raise BridgeError("YAML_EDIT_UNSAFE")
+                    keys.add(k.value);walk(k,depth+1);walk(v,depth+1)
+            elif isinstance(n,yaml.SequenceNode):
+                if n.tag!="tag:yaml.org,2002:seq":raise BridgeError("YAML_EDIT_UNSAFE")
+                for v in n.value:walk(v,depth+1)
+            elif isinstance(n,yaml.ScalarNode):
+                if n.tag=="tag:yaml.org,2002:str":
+                    if n.value and safe_text(n.value)==REDACTED:raise BridgeError("YAML_EDIT_UNSAFE")
+                    if n.value.startswith(("shell_command.","rest_command.","python_script.","pyscript.","notify.")):raise BridgeError("YAML_EDIT_UNSAFE")
+                elif n.tag in {"tag:yaml.org,2002:int","tag:yaml.org,2002:float"}:
+                    try:
+                        if not math.isfinite(float(n.value.replace("_",""))):raise ValueError()
+                    except ValueError:raise BridgeError("YAML_EDIT_UNSAFE") from None
+                elif n.tag not in {"tag:yaml.org,2002:bool","tag:yaml.org,2002:null"}:
+                    raise BridgeError("YAML_EDIT_UNSAFE")
+            else:raise BridgeError("YAML_EDIT_UNSAFE")
+        if not isinstance(node,(yaml.MappingNode,yaml.SequenceNode)):raise BridgeError("YAML_EDIT_UNSAFE")
+        walk(node)
+        return raw
+    except (UnicodeError,yaml.YAMLError,RecursionError):raise BridgeError("YAML_EDIT_UNSAFE") from None
+
+def file_scope(value):
+    if not isinstance(value,list) or len(value)>30 or any(not valid_path(v) for v in value) or len(set(value))!=len(value):
+        raise BridgeError("INVALID_YAML_WRITE_SCOPE")
+    return frozenset(value)
+
+def read_exact(settings,path,root=ROOT):
+    if not settings.get("writes_enabled") or path not in settings.get("yaml_write_files",()) or not valid_path(path):
+        raise BridgeError("YAML_WRITE_NOT_ALLOWED")
+    try:data=open_yaml(root,path)
+    except OSError:raise BridgeError("YAML_READ_FAILED") from None
+    raw=validate_document(data)
+    return {"path":path,"sha256":digest(data),"content":raw,"raw_content":True,"scope":"explicit_safe_subset"}
+
+def operation(settings,args,root=ROOT):
+    if not isinstance(args,dict) or set(args)!={"path","sha256","content"} or not isinstance(args["path"],str) or not isinstance(args["sha256"],str) or not HASH.fullmatch(args["sha256"]) or not isinstance(args["content"],str):
+        raise BridgeError("INVALID_ARGUMENTS")
+    current=read_exact(settings,args["path"],root)
+    if current["sha256"]!=args["sha256"]:raise BridgeError("STATE_CHANGED")
+    desired=args["content"].encode("utf-8")
+    validate_document(desired)
+    new=digest(desired)
+    if new==current["sha256"]:raise BridgeError("CONFIG_NO_CHANGE")
+    return {"kind":"yaml","path":args["path"],"prior":current["content"],"desired":args["content"],"prior_hash":current["sha256"],"desired_hash":new}
+
+def _parent(root,path):
+    if not valid_path(path):raise BridgeError("YAML_WRITE_NOT_ALLOWED")
+    parts=PurePosixPath(path).parts
+    flags=os.O_RDONLY|os.O_NOFOLLOW|os.O_DIRECTORY
+    fd=os.open(root,flags)
+    try:
+        for part in parts[:-1]:
+            child=os.open(part,flags,dir_fd=fd)
+            os.close(fd);fd=child
+        return fd,parts[-1]
+    except BaseException:
+        os.close(fd);raise
+
+def atomic_replace(root,path,expected,data):
+    fd,name=_parent(root,path)
+    temp=".ha-control-"+secrets.token_hex(16)+".tmp"
+    created=False
+    try:
+        src=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
+        try:
+            meta=os.fstat(src)
+            if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or meta.st_uid!=os.geteuid() or meta.st_size>MAX_EDIT:
+                raise BridgeError("YAML_PERMISSION_OR_FILE_TYPE")
+            with os.fdopen(src,"rb",closefd=False) as stream:old=stream.read(MAX_EDIT+1)
+        finally:os.close(src)
+        if digest(old)!=expected:raise BridgeError("STATE_CHANGED")
+        out=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd);created=True
+        try:
+            with os.fdopen(out,"wb",closefd=False) as stream:
+                stream.write(data);stream.flush();os.fsync(out)
+            os.fchmod(out,stat.S_IMODE(meta.st_mode)&0o777)
+            if os.fstat(out).st_gid!=meta.st_gid:os.fchown(out,-1,meta.st_gid)
+            os.fsync(out)
+        finally:os.close(out)
+        # Recheck inode and content immediately before replace. There is no global
+        # transaction with external HA file editors; do not overwrite detected changes.
+        current=os.stat(name,dir_fd=fd,follow_symlinks=False)
+        if (current.st_dev,current.st_ino,current.st_mtime_ns,current.st_size)!=(meta.st_dev,meta.st_ino,meta.st_mtime_ns,meta.st_size) or digest(open_yaml(root,path))!=expected:
+            raise BridgeError("STATE_CHANGED")
+        os.replace(temp,name,src_dir_fd=fd,dst_dir_fd=fd);created=False
+        os.fsync(fd)
+        return old
+    finally:
+        if created:
+            try:os.unlink(temp,dir_fd=fd)
+            except OSError:pass
+        os.close(fd)
+
+def save_backup(root,id,data):
+    if not BACKUP_ID.fullmatch(id):raise BridgeError("INVALID_ARGUMENTS")
+    fd=os.open(root,os.O_RDONLY|os.O_NOFOLLOW|os.O_DIRECTORY)
+    try:
+        meta=os.fstat(fd)
+        if meta.st_uid!=os.geteuid() or meta.st_mode&0o077:raise BridgeError("UNSAFE_BACKUP_DIRECTORY")
+        out=os.open(id+".yaml",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
+        try:
+            with os.fdopen(out,"wb",closefd=False) as stream:
+                stream.write(data);stream.flush();os.fsync(out)
+        finally:os.close(out)
+        os.fsync(fd)
+    finally:os.close(fd)
+
+def check_config(token=None,opener=None):
+    token=os.environ.get("SUPERVISOR_TOKEN") if token is None else token
+    if not token:raise BridgeError("SUPERVISOR_TOKEN_MISSING")
+    req=Request(BASE+"config/core/check_config",data=b"{}",method="POST",headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"})
+    try:
+        with (opener or build_opener(ProxyHandler({}),NoRedirect())).open(req,timeout=8) as response:
+            result=json_load(response.read(65537))
+            return result.get("result")=="valid"
+    except (HTTPError,URLError,TimeoutError,OSError,ValueError,TypeError):raise BridgeError("CONFIG_CHECK_FAILED") from None
+
+def json_load(data):
+    import json
+    if len(data)>65536:raise ValueError()
+    v=json.loads(data)
+    if not isinstance(v,dict):raise ValueError()
+    return v
+
+def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
+    current=operation(settings,{"path":op["path"],"sha256":op["prior_hash"],"content":op["desired"]},root)
+    if current!=op:raise BridgeError("STATE_CHANGED")
+    old=op["prior"].encode("utf-8");new=op["desired"].encode("utf-8")
+    if check() is not True:raise BridgeError("INVALID_CONFIGURATION")
+    try:save_backup(backups,id,old)
+    except OSError:raise BridgeError("BACKUP_FAILED") from None
+    try:atomic_replace(root,op["path"],op["prior_hash"],new)
+    except OSError:raise BridgeError("YAML_WRITE_FAILED") from None
+    try:
+        valid=check() is True
+    except BridgeError:valid=False
+    if not valid:
+        # Never roll back over someone else's concurrent changes.
+        try:
+            atomic_replace(root,op["path"],op["desired_hash"],old)
+            restored=check() is True
+        except (OSError,BridgeError):restored=False
+        raise BridgeError("YAML_ROLLED_BACK" if restored else "YAML_ROLLBACK_UNVERIFIED")
+    if digest(open_yaml(root,op["path"]))!=op["desired_hash"]:raise BridgeError("WRITE_UNVERIFIED")
+    return {"sha256":op["desired_hash"],"backup_id":id,"configuration_valid":True,"reload_required":True}
