@@ -89,9 +89,18 @@ class Plans:
         if row["stage"] in {"pending","approved"} and row["expires"]<=self.clock():row["stage"]="expired"
         return row
     def _safe(self,row):
-        return {k:copy.deepcopy(v) for k,v in row.items() if k!="nonce"}
+        result={k:copy.deepcopy(v) for k,v in row.items() if k!="nonce"}
+        if result["operation"].get("kind")=="yaml":
+            result["operation"].pop("prior",None);result["operation"].pop("desired",None)
+        return result
     def prepare(self,settings,args,read=read_core):
         op=operation(settings,args,read)
+        return self._save(op)
+    def prepare_yaml(self,settings,args,restore=False):
+        import yaml_editor
+        op=(yaml_editor.restore_operation if restore else yaml_editor.operation)(settings,args)
+        return self._save(op)
+    def _save(self,op):
         with self.lock:
             for id in list(self.rows):
                 row=self._row(id)
@@ -127,6 +136,14 @@ class Plans:
             row["stage"]="running"
         stage="failed"
         try:
+            if op["kind"]=="yaml":
+                import yaml_editor
+                if row["expires"]<=self.clock():raise BridgeError("PLAN_EXPIRED")
+                stage="uncertain"
+                observed=yaml_editor.apply(settings,op,id)
+                stage="done"
+                with self.lock:row["observed"]=observed
+                return {**self._safe(row),"stage":stage}
             args={"entity_id":op["entity_id"],"service":op["service"]}
             if op["kind"]!="none":args["value"]=op["desired"]
             if operation(settings,args,read)!=op:raise BridgeError("STATE_CHANGED")
