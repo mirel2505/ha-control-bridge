@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from bridge import BridgeError, ENTITY, ALL_ENTITY, Server, VERSION, connection, entity_state
 from extended_read import inventory_page, entity_details, yaml_list, yaml_read, yaml_scope
+from bridge_actions import PLANS, RULES, write_scope
 
 PROTOCOL = "2025-03-26"
 PORT = 8100
@@ -43,8 +44,12 @@ def validate_settings(raw):
         return {"enabled": False, "reason": "INVALID_READ_SCOPE"}
     try:
         files = yaml_scope(raw.get("remote_yaml_files",[])) if extended else ()
+        write_entities = write_scope(raw.get("remote_write_entities",[]))
     except BridgeError:
         return {"enabled": False, "reason": "INVALID_YAML_SCOPE"}
+    writes = raw.get("remote_writes_enabled",False) is True
+    if writes and (not extended or not write_entities or not isinstance(entities,list) or (scope=="selected" and not write_entities.issubset(e for e in entities if isinstance(e,str)))):
+        return {"enabled":False,"reason":"INVALID_WRITE_SCOPE"}
     pattern = ALL_ENTITY if extended else ENTITY
     if (provider not in PROVIDERS or not isinstance(token, str)
             or not TOKEN_PATTERN.fullmatch(token)
@@ -57,7 +62,7 @@ def validate_settings(raw):
     return {"enabled": True, "provider": provider, "token": token,
             "host": host, "entities": frozenset(e for e in entities if ENTITY.fullmatch(e)),
             "extended_entities": frozenset(entities), "extended_read": extended,
-            "read_scope": scope, "yaml_files": files}
+            "read_scope": scope, "yaml_files": files,"writes_enabled":writes,"write_entities":write_entities}
 
 
 def authorized(settings, authorization, host, origin):
@@ -87,13 +92,23 @@ def definitions(settings=None):
     def tool(name,description,props,required=()):
         return {"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":list(required),"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False}}
     paging={"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}
-    return base+[
+    base += [
         tool("bridge_read_capabilities","Read the locally enabled scope and supported filtered reads",{}),
         tool("bridge_inventory_page","Page authorized entity identifiers",{**paging,"domain":{"type":"string"}}),
         tool("bridge_read_entity","Read an authorized entity in any domain, filtered",{"entity_id":{"type":"string"}},("entity_id",)),
         tool("bridge_yaml_list","List authorized non-secret YAML files",paging),
         tool("bridge_yaml_read","Read filtered YAML structure, not raw content",{"path":{"type":"string"}},("path",)),
     ]
+    if (settings or {}).get("writes_enabled"):
+        plan_id={"id":{"type":"string","pattern":"^[a-f0-9]{32}$"}}
+        def write_tool(name,description,props,required,destructive=False):
+            v=tool(name,description,props,required)
+            v["annotations"]={"readOnlyHint":False,"destructiveHint":destructive}
+            return v
+        base += [write_tool("bridge_prepare_change","Prepare an explicitly allowed operation for local owner approval",{"entity_id":{"type":"string"},"service":{"type":"string","enum":list(RULES)},"value":{"anyOf":[{"type":"number"},{"type":"string"}]}},("entity_id","service")),
+                 tool("bridge_change_status","Read exact Bridge plan status",plan_id,("id",)),
+                 write_tool("bridge_execute_change","Execute a locally approved exact plan once",plan_id,("id",),True)]
+    return base
 
 
 def rpc_error(identifier, code, message):
@@ -133,7 +148,7 @@ def dispatch(message, settings, state_reader=entity_state, status_reader=connect
             if name == "bridge_status" and not args:
                 status = status_reader()
                 result = tool_result({"bridge_version": VERSION, "connected": status["connected"],
-                                      "mode": settings["provider"], "writes_enabled": False})
+                                      "mode": settings["provider"], "writes_enabled": bool(settings.get("writes_enabled"))})
             elif name == "bridge_list_entities" and not args:
                 result = tool_result({"entities": sorted(settings["entities"])})
             elif name == "bridge_get_state" and set(args) == {"entity_id"}:
@@ -142,10 +157,14 @@ def dispatch(message, settings, state_reader=entity_state, status_reader=connect
                     raise BridgeError("ENTITY_NOT_ALLOWED")
                 result = tool_result(state_reader(entity))
             elif settings.get("extended_read") and name=="bridge_read_capabilities" and not args:
-                result=tool_result({"read_scope":settings["read_scope"],"yaml_read":bool(settings["yaml_files"]),"yaml_raw":False,"writes_enabled":False,"page_size_max":100})
+                result=tool_result({"read_scope":settings["read_scope"],"yaml_read":bool(settings["yaml_files"]),"yaml_raw":False,"writes_enabled":bool(settings.get("writes_enabled")),"page_size_max":100})
             elif settings.get("extended_read") and name in {"bridge_inventory_page","bridge_read_entity","bridge_yaml_list","bridge_yaml_read"}:
                 fn={"bridge_inventory_page":inventory_page,"bridge_read_entity":entity_details,"bridge_yaml_list":yaml_list,"bridge_yaml_read":yaml_read}[name]
                 result=tool_result(fn(settings,args))
+            elif settings.get("writes_enabled") and name=="bridge_prepare_change":
+                result=tool_result(PLANS.prepare(settings,args))
+            elif settings.get("writes_enabled") and name in {"bridge_change_status","bridge_execute_change"} and set(args)=={"id"}:
+                result=tool_result(PLANS.status(args["id"]) if name=="bridge_change_status" else PLANS.execute(settings,args["id"]))
             else:
                 return rpc_error(identifier, -32602, "Unknown tool or invalid arguments")
         except BridgeError as e:
