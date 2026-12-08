@@ -6,7 +6,8 @@ import threading
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlsplit
-from bridge import BridgeError, ENTITY, Server, VERSION, connection, entity_state
+from bridge import BridgeError, ENTITY, ALL_ENTITY, Server, VERSION, connection, entity_state
+from extended_read import inventory_page, entity_details, yaml_list, yaml_read, yaml_scope
 
 PROTOCOL = "2025-03-26"
 PORT = 8100
@@ -36,16 +37,27 @@ def validate_settings(raw):
     token = raw.get("remote_token")
     host = raw.get("remote_host")
     entities = raw.get("remote_entities")
+    extended = raw.get("remote_extended_read", False) is True
+    scope = raw.get("remote_read_scope","selected")
+    if scope not in {"selected","all"} or (scope=="all" and not extended):
+        return {"enabled": False, "reason": "INVALID_READ_SCOPE"}
+    try:
+        files = yaml_scope(raw.get("remote_yaml_files",[])) if extended else ()
+    except BridgeError:
+        return {"enabled": False, "reason": "INVALID_YAML_SCOPE"}
+    pattern = ALL_ENTITY if extended else ENTITY
     if (provider not in PROVIDERS or not isinstance(token, str)
             or not TOKEN_PATTERN.fullmatch(token)
             or not isinstance(host, str) or not HOST_PATTERN.fullmatch(host)
-            or not isinstance(entities, list) or not 1 <= len(entities) <= MAX_ENTITIES
-            or any(not isinstance(e, str) or not ENTITY.fullmatch(e) for e in entities)):
+            or not isinstance(entities, list) or len(entities)>MAX_ENTITIES or (scope=="selected" and not entities)
+            or any(not isinstance(e, str) or not pattern.fullmatch(e) for e in entities)):
         return {"enabled": False, "reason": "REMOTE_CONFIGURATION_INVALID"}
     if provider == "tailscale" and not host.split(":")[0].endswith(".ts.net"):
         return {"enabled": False, "reason": "TAILSCALE_HOST_REQUIRED"}
     return {"enabled": True, "provider": provider, "token": token,
-            "host": host, "entities": frozenset(entities)}
+            "host": host, "entities": frozenset(e for e in entities if ENTITY.fullmatch(e)),
+            "extended_entities": frozenset(entities), "extended_read": extended,
+            "read_scope": scope, "yaml_files": files}
 
 
 def authorized(settings, authorization, host, origin):
@@ -59,8 +71,8 @@ def authorized(settings, authorization, host, origin):
         authorization.encode("utf-8"), ("Bearer " + settings["token"]).encode("ascii"))
 
 
-def definitions():
-    return [
+def definitions(settings=None):
+    base = [
         {"name": "bridge_status", "description": "Read Bridge and Home Assistant connectivity status",
          "inputSchema": NO_ARGS, "annotations": {"readOnlyHint": True}},
         {"name": "bridge_list_entities", "description": "List explicitly allowed entity IDs",
@@ -69,6 +81,18 @@ def definitions():
          "inputSchema": {"type": "object", "properties": {"entity_id": {"type": "string"}},
                          "required": ["entity_id"], "additionalProperties": False},
          "annotations": {"readOnlyHint": True}}
+    ]
+    if not (settings or {}).get("extended_read"):
+        return base
+    def tool(name,description,props,required=()):
+        return {"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":list(required),"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False}}
+    paging={"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}
+    return base+[
+        tool("bridge_read_capabilities","Read the locally enabled scope and supported filtered reads",{}),
+        tool("bridge_inventory_page","Page authorized entity identifiers",{**paging,"domain":{"type":"string"}}),
+        tool("bridge_read_entity","Read an authorized entity in any domain, filtered",{"entity_id":{"type":"string"}},("entity_id",)),
+        tool("bridge_yaml_list","List authorized non-secret YAML files",paging),
+        tool("bridge_yaml_read","Read filtered YAML structure, not raw content",{"path":{"type":"string"}},("path",)),
     ]
 
 
@@ -100,7 +124,7 @@ def dispatch(message, settings, state_reader=entity_state, status_reader=connect
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        result = {"tools": definitions()}
+        result = {"tools": definitions(settings)}
     elif method == "tools/call":
         name, args = params.get("name"), params.get("arguments", {})
         if not isinstance(args, dict):
@@ -117,6 +141,11 @@ def dispatch(message, settings, state_reader=entity_state, status_reader=connect
                 if not isinstance(entity, str) or entity not in settings["entities"]:
                     raise BridgeError("ENTITY_NOT_ALLOWED")
                 result = tool_result(state_reader(entity))
+            elif settings.get("extended_read") and name=="bridge_read_capabilities" and not args:
+                result=tool_result({"read_scope":settings["read_scope"],"yaml_read":bool(settings["yaml_files"]),"yaml_raw":False,"writes_enabled":False,"page_size_max":100})
+            elif settings.get("extended_read") and name in {"bridge_inventory_page","bridge_read_entity","bridge_yaml_list","bridge_yaml_read"}:
+                fn={"bridge_inventory_page":inventory_page,"bridge_read_entity":entity_details,"bridge_yaml_list":yaml_list,"bridge_yaml_read":yaml_read}[name]
+                result=tool_result(fn(settings,args))
             else:
                 return rpc_error(identifier, -32602, "Unknown tool or invalid arguments")
         except BridgeError as e:
