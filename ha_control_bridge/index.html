@@ -7,7 +7,7 @@
 <p>Your home. Your data. Your approval.</p>
 <section class="panel"><h2>1 · Home Assistant connection</h2><p class="status">{{STATUS}}</p><p>Core version: {{CORE}}</p><p><small>Uses the internal Supervisor API. No manually entered token required for this local step.</small></p><form method="get" action="./"><button>Check connection</button></form></section>
 <section class="panel"><h2>2 · Entity discovery</h2>{{COUNTS}}<form method="get" action="./"><label for="entity">Read a sensor, binary sensor or climate entity</label><input id="entity" name="entity" placeholder="sensor.example" required maxlength="165"><button>Read state</button></form>{{ENTITY_RESULT}}</section>
-<section class="panel"><h2>3 · Remote connection</h2><p class="status">{{REMOTE_STATUS}}</p><p style="overflow-wrap:anywhere">{{REMOTE_ENDPOINT}}</p><p>Use the app Configuration tab to select a dedicated Tailscale node or an external HTTPS proxy. Pair first with remote_enabled off, then configure the Bridge token and allowed entities before enabling remote access.</p><form method="get" action="./"><button>Refresh status</button></form><small>External reachability is not verified by this panel. Administrative writes remain disabled.</small></section>
+<section class="panel"><h2>3 · Remote connection</h2><p class="status">{{REMOTE_STATUS}}</p><p style="overflow-wrap:anywhere">{{REMOTE_ENDPOINT}}</p><p>Use the app Configuration tab to select a dedicated Tailscale node or an external HTTPS proxy. Pair first with remote_enabled off, then configure the Bridge token and allowed entities before enabling remote access.</p><form method="get" action="./"><button>Refresh status</button></form><small>External reachability is not verified by this panel. Remote writes are disabled unless separately enabled; every write requires local approval.</small></section>
 <section class="panel"><h2>4 · Secure token generator</h2>
 <p>Generate a new 256-bit Bridge token in this browser. Paste it into <strong>remote_token</strong> in the app Configuration tab. Generating does not change or activate the current configuration.</p>
 <button type="button" id="generate-token">Generate secure token</button>
@@ -19,6 +19,7 @@
 </div><p id="token-message" role="status" aria-live="polite"></p>
 <small>Keep it private. The generator never sends this token to the server, stores it in browser storage, or puts it in the URL. If automatic copying is blocked by the browser, long-press the selected text and choose Copy.</small>
 </section>
+<section class="panel"><h2>5 · Local approval for GPT changes</h2><p>Confirm the exact operation here. No remote request can approve itself. Do not retry an uncertain operation before checking the result in Home Assistant.</p>{{WRITE_PLANS}}</section>
 <script nonce="{{SCRIPT_NONCE}}">
 "use strict";
 const box = document.getElementById("token-box");
