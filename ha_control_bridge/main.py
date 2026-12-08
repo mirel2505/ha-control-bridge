@@ -46,6 +46,16 @@ def prepare_and_drop(raw):
         if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid != user.pw_uid
                 or meta.st_gid != user.pw_gid or meta.st_mode & 0o077):
             raise RuntimeError("UNSAFE_TAILSCALE_STATE_DIRECTORY")
+    if raw.get("remote_writes_enabled") is True and raw.get("remote_yaml_write_files"):
+        backup_dir=Path("/data/ha-control-yaml-backups")
+        try:
+            backup_dir.mkdir(mode=0o700)
+            os.chown(backup_dir,user.pw_uid,user.pw_gid,follow_symlinks=False)
+        except FileExistsError:
+            pass
+        meta=backup_dir.lstat()
+        if not stat.S_ISDIR(meta.st_mode) or meta.st_uid!=user.pw_uid or meta.st_gid!=user.pw_gid or meta.st_mode&0o077:
+            raise RuntimeError("UNSAFE_YAML_BACKUP_DIRECTORY")
     os.setgroups([])
     os.setgid(user.pw_gid)
     os.setuid(user.pw_uid)
