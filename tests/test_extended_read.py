@@ -1,0 +1,79 @@
+"""Synthetic tests for the extended read contract; never contact real Home Assistant."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"ha_control_bridge"))
+from bridge import BridgeError
+from extended_read import inventory_page, entity_details, yaml_list, yaml_read
+from mcp_server import definitions, dispatch, validate_settings
+
+class ExtendedReadTests(unittest.TestCase):
+    def settings(self, **kw):
+        raw={"remote_enabled":True,"remote_provider":"tailscale","remote_host":"demo.example.ts.net",
+             "remote_token":"z"*64,"remote_entities":["sensor.demo"],"remote_extended_read":True,
+             "remote_read_scope":"all","remote_yaml_files":["*"]}
+        raw.update(kw)
+        return validate_settings(raw)
+
+    def test_catalog_legacy_and_opt_in(self):
+        old=self.settings(remote_extended_read=False,remote_read_scope="selected")
+        self.assertTrue(old["enabled"])
+        self.assertEqual(len(definitions(old)),3)
+        new=self.settings()
+        self.assertTrue(new["enabled"])
+        self.assertEqual(len(definitions(new)),8)
+        self.assertTrue(all(x["annotations"]["readOnlyHint"] for x in definitions(new)))
+        self.assertFalse(self.settings(remote_extended_read=False)["enabled"])
+        self.assertFalse(self.settings(remote_yaml_files=["../secrets.yaml"])["enabled"])
+        rpc={"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bridge_write","arguments":{}}}
+        self.assertEqual(dispatch(rpc,new)["error"]["code"],-32602)
+
+    def test_paginated_all_and_selected(self):
+        rows=[{"entity_id":"number.demo"},{"entity_id":"sensor.demo"},{"entity_id":"switch.demo"}]
+        read=lambda _:rows
+        self.assertEqual(inventory_page(self.settings(),{"limit":1},read)["next_offset"],1)
+        self.assertEqual(inventory_page(self.settings(),{"domain":"number"},read)["items"],["number.demo"])
+        self.assertEqual(inventory_page(self.settings(remote_read_scope="selected"),{},read)["items"],["sensor.demo"])
+        with self.assertRaises(BridgeError):
+            inventory_page(self.settings(),{"limit":101},read)
+
+    def test_details_redact_sensitive_fields_and_nonselected(self):
+        def read(path):
+            return {"entity_id":path.split("/")[-1],"state":"23","attributes":{"min":0,"max":100,"token":"unsafe","friendly_name":"Demo"}}
+        result=entity_details(self.settings(),{"entity_id":"number.demo"},read)
+        self.assertEqual(result["attributes"],{"min":0,"max":100,"friendly_name":"Demo"})
+        self.assertEqual(entity_details(self.settings(),{"entity_id":"input_text.demo"},read)["state"],"[filtered]")
+        with self.assertRaises(BridgeError):
+            entity_details(self.settings(remote_read_scope="selected"),{"entity_id":"number.demo"},read)
+
+    def test_yaml_projection_and_filesystem_boundary(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            (root/"configuration.yaml").write_text("alias: Demo\npassword: hidden\napi: !secret api_value\nunknown_text: hidden\n",encoding="utf-8")
+            (root/"secrets.yaml").write_text("password: hidden")
+            (root/"outside.yaml").symlink_to(root/"secrets.yaml")
+            (root/"custom_components").mkdir()
+            (root/"custom_components"/"ignored.yaml").write_text("alias: hidden")
+            self.assertEqual(yaml_list(self.settings(),{},root)["items"],["configuration.yaml"])
+            result=yaml_read(self.settings(),{"path":"configuration.yaml"},root)
+            self.assertFalse(result["raw_content"])
+            self.assertEqual(len(result["sha256"]),64)
+            self.assertEqual(result["projection"],{"alias":"Demo","api":"[filtered]","unknown_text":"[filtered]"})
+            for name in ("secrets.yaml","outside.yaml","../configuration.yaml","custom_components/ignored.yaml"):
+                with self.assertRaises(BridgeError):
+                    yaml_read(self.settings(),{"path":name},root)
+            with self.assertRaises(BridgeError):
+                yaml_read(self.settings(remote_yaml_files=[]),{"path":"configuration.yaml"},root)
+
+    def test_yaml_duplicate_and_cycle_fail_closed(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            for raw in ("alias: one\nalias: two\n","a: &a [*a]\n"):
+                (root/"configuration.yaml").write_text(raw)
+                with self.assertRaises(BridgeError):
+                    yaml_read(self.settings(),{"path":"configuration.yaml"},root)
+
+if __name__=="__main__":
+    unittest.main()
