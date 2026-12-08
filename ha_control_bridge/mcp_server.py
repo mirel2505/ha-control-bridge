@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from bridge import BridgeError, ENTITY, ALL_ENTITY, Server, VERSION, connection, entity_state
 from extended_read import inventory_page, entity_details, yaml_list, yaml_read, yaml_scope
 from bridge_actions import PLANS, RULES, write_scope
+from yaml_editor import file_scope, read_exact
 
 PROTOCOL = "2025-03-26"
 PORT = 8100
@@ -45,10 +46,11 @@ def validate_settings(raw):
     try:
         files = yaml_scope(raw.get("remote_yaml_files",[])) if extended else ()
         write_entities = write_scope(raw.get("remote_write_entities",[]))
+        yaml_write_files = file_scope(raw.get("remote_yaml_write_files",[]))
     except BridgeError:
         return {"enabled": False, "reason": "INVALID_YAML_SCOPE"}
     writes = raw.get("remote_writes_enabled",False) is True
-    if writes and (not extended or not write_entities or not isinstance(entities,list) or (scope=="selected" and not write_entities.issubset(e for e in entities if isinstance(e,str)))):
+    if writes and (not extended or not (write_entities or yaml_write_files) or not isinstance(entities,list) or (scope=="selected" and not write_entities.issubset(e for e in entities if isinstance(e,str))) or (files!=("*",) and not yaml_write_files.issubset(files))):
         return {"enabled":False,"reason":"INVALID_WRITE_SCOPE"}
     pattern = ALL_ENTITY if extended else ENTITY
     if (provider not in PROVIDERS or not isinstance(token, str)
@@ -62,7 +64,7 @@ def validate_settings(raw):
     return {"enabled": True, "provider": provider, "token": token,
             "host": host, "entities": frozenset(e for e in entities if ENTITY.fullmatch(e)),
             "extended_entities": frozenset(entities), "extended_read": extended,
-            "read_scope": scope, "yaml_files": files,"writes_enabled":writes,"write_entities":write_entities}
+            "read_scope": scope, "yaml_files": files,"writes_enabled":writes,"write_entities":write_entities,"yaml_write_files":yaml_write_files}
 
 
 def authorized(settings, authorization, host, origin):
@@ -108,6 +110,10 @@ def definitions(settings=None):
         base += [write_tool("bridge_prepare_change","Prepare an explicitly allowed operation for local owner approval",{"entity_id":{"type":"string"},"service":{"type":"string","enum":list(RULES)},"value":{"anyOf":[{"type":"number"},{"type":"string"}]}},("entity_id","service")),
                  tool("bridge_change_status","Read exact Bridge plan status",plan_id,("id",)),
                  write_tool("bridge_execute_change","Execute a locally approved exact plan once",plan_id,("id",),True)]
+        if settings.get("yaml_write_files"):
+            base += [tool("bridge_yaml_read_exact","Read exact explicitly authorized safe YAML file",{"path":{"type":"string"}},("path",)),
+                     write_tool("bridge_prepare_yaml_change","Prepare exact YAML replacement with hash and local approval",{"path":{"type":"string"},"sha256":{"type":"string"},"content":{"type":"string"}},("path","sha256","content")),
+                     write_tool("bridge_prepare_yaml_restore","Prepare restoration of an exact path-bound YAML backup",{"backup_id":{"type":"string"}},("backup_id",))]
     return base
 
 
@@ -161,6 +167,10 @@ def dispatch(message, settings, state_reader=entity_state, status_reader=connect
             elif settings.get("extended_read") and name in {"bridge_inventory_page","bridge_read_entity","bridge_yaml_list","bridge_yaml_read"}:
                 fn={"bridge_inventory_page":inventory_page,"bridge_read_entity":entity_details,"bridge_yaml_list":yaml_list,"bridge_yaml_read":yaml_read}[name]
                 result=tool_result(fn(settings,args))
+            elif settings.get("writes_enabled") and settings.get("yaml_write_files") and name=="bridge_yaml_read_exact" and set(args)=={"path"} and isinstance(args["path"],str):
+                result=tool_result(read_exact(settings,args["path"]))
+            elif settings.get("writes_enabled") and settings.get("yaml_write_files") and name in {"bridge_prepare_yaml_change","bridge_prepare_yaml_restore"}:
+                result=tool_result(PLANS.prepare_yaml(settings,args,name=="bridge_prepare_yaml_restore"))
             elif settings.get("writes_enabled") and name=="bridge_prepare_change":
                 result=tool_result(PLANS.prepare(settings,args))
             elif settings.get("writes_enabled") and name in {"bridge_change_status","bridge_execute_change"} and set(args)=={"id"}:
