@@ -16,7 +16,7 @@ panel_icon: mdi:bridge
 homeassistant_api: true
 map:
   - type: homeassistant_config
-    read_only: true
+    read_only: false
 ports:
   8100/tcp: null
 ports_description:
@@ -32,6 +32,7 @@ options:
   remote_yaml_files: []
   remote_writes_enabled: false
   remote_write_entities: []
+  remote_yaml_write_files: []
   tailscale_managed: false
   tailscale_hostname: ha-control-bridge
   tailscale_auth_key: ""
@@ -48,6 +49,8 @@ schema:
     - str
   remote_writes_enabled: bool
   remote_write_entities:
+    - str
+  remote_yaml_write_files:
     - str
   tailscale_managed: bool
   tailscale_hostname: str
