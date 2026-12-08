@@ -21,10 +21,12 @@ TEXT_KEYS = frozenset(("alias","entity_id","platform","domain","service","action
 ATTR_KEYS = TEXT_KEYS | frozenset(("min","max","step","min_temp","max_temp","target_temp_step","temperature","current_temperature","humidity","current_humidity","brightness","percentage","supported_features","current_position","current","voltage","power","energy","hvac_action","preset_mode","preset_modes","fan_mode","fan_modes","swing_mode","swing_modes","last_reset","device_class","state_class","editable"))
 
 def safe_text(v):
-    if not isinstance(v,str) or len(v)>180 or SECRET.search(v) or OPAQUE.search(v):
+    if not isinstance(v,str) or len(v)>180 or SECRET.search(v):
         return REDACTED
     if ENTITY.fullmatch(v):
         return v
+    if OPAQUE.search(v):
+        return REDACTED
     return v if all(c.isalnum() or c in " ._:/°%³²µ+(),-" for c in v) else REDACTED
 
 def valid_path(value):
@@ -59,7 +61,7 @@ def paginate(rows, offset, limit):
         "next_offset":offset+limit if offset+limit<len(rows) else None}
 
 def allowed_entity(settings, entity):
-    return isinstance(entity,str) and ENTITY.fullmatch(entity) and (settings.get("read_scope")=="all" or entity in settings["entities"])
+    return isinstance(entity,str) and ENTITY.fullmatch(entity) and (settings.get("read_scope")=="all" or entity in settings.get("extended_entities",settings["entities"]))
 
 def inventory_page(settings,args,read=read_core):
     offset,limit=page(args,("domain",))
@@ -143,7 +145,7 @@ def project_yaml(node):
         budget[0]-=1
         if n is None:return None
         if budget[0]<0 or depth>16 or id(n) in anc: raise BridgeError("YAML_PROJECTION_LIMIT")
-        if SECRET.search(key) or n.tag=="!secret":return REDACTED
+        if SECRET.search(key) or re.fullmatch(r"(?:pin|code|key|auth|ssid|username|password)",key,re.I) or n.tag=="!secret":return REDACTED
         anc=anc|{id(n)}
         if isinstance(n,yaml.ScalarNode):
             if n.tag.startswith("!"):
@@ -160,7 +162,7 @@ def project_yaml(node):
         if isinstance(n,yaml.MappingNode):
             out={}
             for k,v in n.value:
-                if not isinstance(k,yaml.ScalarNode) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,120}",k.value) or SECRET.search(k.value) or k.value in {"__proto__","prototype","constructor"}:continue
+                if not isinstance(k,yaml.ScalarNode) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,120}",k.value) or SECRET.search(k.value) or OPAQUE.search(k.value) or k.value in {"__proto__","prototype","constructor"}:continue
                 if k.value in out:raise BridgeError("YAML_DUPLICATE_KEY")
                 out[k.value]=walk(v,k.value,depth+1,anc)
             return out
