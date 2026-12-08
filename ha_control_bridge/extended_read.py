@@ -1,0 +1,181 @@
+"""Opt-in broad read access. Never expose raw YAML, secrets or arbitrary paths."""
+import hashlib
+import math
+import os
+import re
+import stat
+from pathlib import Path, PurePosixPath
+import yaml
+from bridge import BridgeError, read_core
+
+ROOT = Path("/homeassistant")
+ENTITY = re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_]{1,150}\Z")
+DOMAIN = re.compile(r"[a-z][a-z0-9_]{0,49}\Z")
+SAFE_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\Z")
+SECRET = re.compile(r"passw|token|secret|credential|cookie|authorization|webhook|private.?key|api.?key|access.?key|client.?key|pin_code|alarm_code|auth.?key|encryption.?key|cipher|mnemonic|session.?id", re.I)
+OPAQUE = re.compile(r"[A-Za-z0-9+/=_-]{36,}|(?:https?|wss?|mqtt|ftp)://|-----BEGIN|(?:bearer|basic)\s+|[\x00-\x1f<>@?=#\\]", re.I)
+REDACTED = "[filtered]"
+MAX_YAML = 262144
+MAX_FILES = 4000
+TEXT_KEYS = frozenset(("alias","entity_id","platform","domain","service","action","trigger","condition","mode","id","name","unit_of_measurement","device_class","state_class","state","option","options","hvac_mode","hvac_modes","friendly_name","icon","type","integration","temperature_unit","unit","time","at","before","after"))
+ATTR_KEYS = TEXT_KEYS | frozenset(("min","max","step","min_temp","max_temp","target_temp_step","temperature","current_temperature","humidity","current_humidity","brightness","percentage","supported_features","current_position","current","voltage","power","energy","hvac_action","preset_mode","preset_modes","fan_mode","fan_modes","swing_mode","swing_modes","last_reset","device_class","state_class","editable"))
+
+def safe_text(v):
+    if not isinstance(v,str) or len(v)>180 or SECRET.search(v) or OPAQUE.search(v):
+        return REDACTED
+    if ENTITY.fullmatch(v):
+        return v
+    return v if all(c.isalnum() or c in " ._:/°%³²µ+(),-" for c in v) else REDACTED
+
+def valid_path(value):
+    if not isinstance(value,str) or not value or len(value)>512 or "\\" in value:
+        return False
+    p=PurePosixPath(value)
+    return (not p.is_absolute() and p.as_posix()==value and 1<=len(p.parts)<=8
+        and all(SAFE_PART.fullmatch(x) and not SECRET.search(x) for x in p.parts)
+        and not any(x.lower() in {"custom_components","www","ssl","backups","backup","media","deps","tts","node_modules"} for x in p.parts)
+        and p.suffix.lower() in {".yaml",".yml"})
+
+def yaml_scope(files):
+    if not isinstance(files,list) or len(files)>100 or not all(isinstance(x,str) for x in files):
+        raise BridgeError("INVALID_YAML_SCOPE")
+    if files==["*"]:
+        return ("*",)
+    if any(not valid_path(x) for x in files) or len(set(files))!=len(files):
+        raise BridgeError("INVALID_YAML_SCOPE")
+    return tuple(files)
+
+def page(args, extra=()):
+    if not isinstance(args,dict) or set(args)-{"offset","limit",*extra}:
+        raise BridgeError("INVALID_ARGUMENTS")
+    offset=args.get("offset",0)
+    limit=args.get("limit",50)
+    if type(offset) is not int or type(limit) is not int or not 0<=offset<=1000000 or not 1<=limit<=100:
+        raise BridgeError("INVALID_ARGUMENTS")
+    return offset,limit
+
+def paginate(rows, offset, limit):
+    return {"items":rows[offset:offset+limit],"total":len(rows),
+        "next_offset":offset+limit if offset+limit<len(rows) else None}
+
+def allowed_entity(settings, entity):
+    return isinstance(entity,str) and ENTITY.fullmatch(entity) and (settings.get("read_scope")=="all" or entity in settings["entities"])
+
+def inventory_page(settings,args,read=read_core):
+    offset,limit=page(args,("domain",))
+    domain=args.get("domain")
+    if domain is not None and (not isinstance(domain,str) or not DOMAIN.fullmatch(domain)):
+        raise BridgeError("INVALID_ARGUMENTS")
+    rows=read("states")
+    if not isinstance(rows,list):
+        raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    ids=sorted({r["entity_id"] for r in rows if isinstance(r,dict) and allowed_entity(settings,r.get("entity_id"))
+        and (domain is None or r["entity_id"].startswith(domain+"."))})
+    return {**paginate(ids,offset,limit),"scope":settings.get("read_scope","selected")}
+
+def attribute(v,depth=0):
+    if depth>3: return REDACTED
+    if v is None or type(v) is bool: return v
+    if type(v) in (int,float): return v if math.isfinite(v) else None
+    if isinstance(v,str): return safe_text(v)
+    if isinstance(v,list): return [attribute(x,depth+1) for x in v[:100]]
+    return REDACTED
+
+def entity_details(settings,args,read=read_core):
+    if set(args)!={"entity_id"} or not allowed_entity(settings,args["entity_id"]):
+        raise BridgeError("ENTITY_NOT_ALLOWED")
+    entity=args["entity_id"]
+    row=read("states/"+entity)
+    if not isinstance(row,dict) or row.get("entity_id")!=entity:
+        raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    masked=bool(SECRET.search(entity)) or entity.split(".")[0] in {"text","input_text","conversation","event","notify","camera","image"}
+    attrs=row.get("attributes",{})
+    if not isinstance(attrs,dict): attrs={}
+    state=REDACTED if masked else safe_text(row.get("state"))
+    return {"entity_id":entity,"state":state,"attributes":{} if masked else {k:attribute(v) for k,v in attrs.items() if k in ATTR_KEYS and not SECRET.search(k)},
+        "last_changed":safe_text(row.get("last_changed")),"last_updated":safe_text(row.get("last_updated")),"filtered":True}
+
+def open_yaml(root, name):
+    if not valid_path(name):
+        raise BridgeError("YAML_PATH_NOT_ALLOWED")
+    flags=os.O_RDONLY|os.O_NOFOLLOW
+    fd=os.open(root,flags|os.O_DIRECTORY)
+    try:
+        parts=PurePosixPath(name).parts
+        for part in parts[:-1]:
+            child=os.open(part,flags|os.O_DIRECTORY,dir_fd=fd)
+            os.close(fd);fd=child
+        file_fd=os.open(parts[-1],flags|os.O_NONBLOCK,dir_fd=fd)
+        try:
+            meta=os.fstat(file_fd)
+            if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or meta.st_size>MAX_YAML:
+                raise BridgeError("YAML_FILE_NOT_ALLOWED")
+            with os.fdopen(file_fd,"rb",closefd=False) as f:
+                data=f.read(MAX_YAML+1)
+            if len(data)>MAX_YAML: raise BridgeError("YAML_FILE_TOO_LARGE")
+            return data
+        finally:
+            os.close(file_fd)
+    finally:
+        os.close(fd)
+
+def yaml_list(settings,args,root=ROOT):
+    offset,limit=page(args)
+    scope=settings.get("yaml_files",())
+    if not scope: raise BridgeError("YAML_READ_DISABLED")
+    if scope!=("*",):
+        files=sorted(scope)
+    else:
+        files=[]
+        for parent,dirs,names in os.walk(root,followlinks=False):
+            rel=Path(parent).relative_to(root)
+            dirs[:]=[d for d in dirs if SAFE_PART.fullmatch(d) and not SECRET.search(d) and d.lower() not in {"custom_components","www","ssl","backups","backup","media","deps","tts","node_modules"} and not (Path(parent)/d).is_symlink() and len(rel.parts)<7]
+            for name in names:
+                path=(rel/name).as_posix()
+                if valid_path(path) and not (Path(parent)/name).is_symlink(): files.append(path)
+                if len(files)>MAX_FILES: raise BridgeError("YAML_INVENTORY_TOO_LARGE")
+        files=sorted(files)
+    return paginate(files,offset,limit)
+
+def project_yaml(node):
+    budget=[2500]
+    def walk(n,key="",depth=0,anc=frozenset()):
+        budget[0]-=1
+        if n is None:return None
+        if budget[0]<0 or depth>16 or id(n) in anc: raise BridgeError("YAML_PROJECTION_LIMIT")
+        if SECRET.search(key) or n.tag=="!secret":return REDACTED
+        anc=anc|{id(n)}
+        if isinstance(n,yaml.ScalarNode):
+            if n.tag.startswith("!"):
+                return {"tag":n.tag,"value":safe_text(n.value) if n.tag.startswith("!include") and valid_path(n.value) else REDACTED}
+            if n.tag=="tag:yaml.org,2002:null":return None
+            if n.tag=="tag:yaml.org,2002:bool":return n.value.lower() in {"true","yes","on"}
+            if n.tag in {"tag:yaml.org,2002:int","tag:yaml.org,2002:float"}:
+                try:
+                    v=float(n.value.replace("_",""))
+                    return v if math.isfinite(v) else REDACTED
+                except ValueError:return REDACTED
+            return safe_text(n.value) if key in TEXT_KEYS else REDACTED
+        if isinstance(n,yaml.SequenceNode):return [walk(x,key,depth+1,anc) for x in n.value]
+        if isinstance(n,yaml.MappingNode):
+            out={}
+            for k,v in n.value:
+                if not isinstance(k,yaml.ScalarNode) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,120}",k.value) or SECRET.search(k.value) or k.value in {"__proto__","prototype","constructor"}:continue
+                if k.value in out:raise BridgeError("YAML_DUPLICATE_KEY")
+                out[k.value]=walk(v,k.value,depth+1,anc)
+            return out
+        return REDACTED
+    return walk(node)
+
+def yaml_read(settings,args,root=ROOT):
+    if set(args)!={"path"} or not valid_path(args["path"]):
+        raise BridgeError("YAML_PATH_NOT_ALLOWED")
+    name=args["path"];scope=settings.get("yaml_files",())
+    if scope!=("*",) and name not in scope:raise BridgeError("YAML_PATH_NOT_ALLOWED")
+    try:
+        data=open_yaml(root,name)
+        node=yaml.compose(data.decode("utf-8"),Loader=yaml.SafeLoader)
+        projection=project_yaml(node)
+        return {"path":name,"sha256":hashlib.sha256(data).hexdigest(),"projection":projection,"filtered":True,"raw_content":False}
+    except (OSError,UnicodeError,yaml.YAMLError,RecursionError) as e:
+        raise BridgeError("YAML_READ_FAILED") from None
