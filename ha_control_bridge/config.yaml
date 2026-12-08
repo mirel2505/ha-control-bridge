@@ -30,6 +30,8 @@ options:
   remote_extended_read: false
   remote_read_scope: selected
   remote_yaml_files: []
+  remote_writes_enabled: false
+  remote_write_entities: []
   tailscale_managed: false
   tailscale_hostname: ha-control-bridge
   tailscale_auth_key: ""
@@ -43,6 +45,9 @@ schema:
   remote_extended_read: bool
   remote_read_scope: list(selected|all)
   remote_yaml_files:
+    - str
+  remote_writes_enabled: bool
+  remote_write_entities:
     - str
   tailscale_managed: bool
   tailscale_hostname: str
