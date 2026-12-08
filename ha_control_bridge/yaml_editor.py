@@ -3,6 +3,7 @@ The unprivileged process must already own the file and have directory write acce
 The legacy read-only mount remains supported; permission failures fail closed.
 """
 import hashlib
+import json
 import math
 import os
 import re
@@ -138,19 +139,40 @@ def atomic_replace(root,path,expected,data):
             except OSError:pass
         os.close(fd)
 
-def save_backup(root,id,data):
+def save_backup(root,id,op):
     if not BACKUP_ID.fullmatch(id):raise BridgeError("INVALID_ARGUMENTS")
     fd=os.open(root,os.O_RDONLY|os.O_NOFOLLOW|os.O_DIRECTORY)
     try:
         meta=os.fstat(fd)
         if meta.st_uid!=os.geteuid() or meta.st_mode&0o077:raise BridgeError("UNSAFE_BACKUP_DIRECTORY")
-        out=os.open(id+".yaml",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
+        data=json.dumps({"path":op["path"],"prior":op["prior"],"prior_hash":op["prior_hash"],"desired_hash":op["desired_hash"]},ensure_ascii=False).encode("utf-8")
+        out=os.open(id+".json",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
         try:
             with os.fdopen(out,"wb",closefd=False) as stream:
                 stream.write(data);stream.flush();os.fsync(out)
         finally:os.close(out)
         os.fsync(fd)
     finally:os.close(fd)
+
+def restore_operation(settings,args,root=ROOT,backups=BACKUPS):
+    if not isinstance(args,dict) or set(args)!={"backup_id"} or not isinstance(args["backup_id"],str) or not BACKUP_ID.fullmatch(args["backup_id"]):
+        raise BridgeError("INVALID_ARGUMENTS")
+    try:
+        fd=os.open(backups,os.O_RDONLY|os.O_NOFOLLOW|os.O_DIRECTORY)
+        try:
+            meta=os.fstat(fd)
+            if meta.st_uid!=os.geteuid() or meta.st_mode&0o077:raise BridgeError("UNSAFE_BACKUP_DIRECTORY")
+            src=os.open(args["backup_id"]+".json",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
+            try:
+                meta=os.fstat(src)
+                if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or meta.st_uid!=os.geteuid() or meta.st_mode&0o077 or meta.st_size>65536:raise BridgeError("BACKUP_INVALID")
+                with os.fdopen(src,"rb",closefd=False) as stream:backup=json_load(stream.read(65537))
+            finally:os.close(src)
+        finally:os.close(fd)
+    except (OSError,ValueError,TypeError):raise BridgeError("BACKUP_INVALID") from None
+    if set(backup)!={"path","prior","prior_hash","desired_hash"} or not isinstance(backup["prior"],str) or digest(backup["prior"].encode("utf-8"))!=backup["prior_hash"]:
+        raise BridgeError("BACKUP_INVALID")
+    return operation(settings,{"path":backup["path"],"sha256":backup["desired_hash"],"content":backup["prior"]},root)
 
 def check_config(token=None,opener=None):
     token=os.environ.get("SUPERVISOR_TOKEN") if token is None else token
@@ -174,7 +196,7 @@ def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
     if current!=op:raise BridgeError("STATE_CHANGED")
     old=op["prior"].encode("utf-8");new=op["desired"].encode("utf-8")
     if check() is not True:raise BridgeError("INVALID_CONFIGURATION")
-    try:save_backup(backups,id,old)
+    try:save_backup(backups,id,op)
     except OSError:raise BridgeError("BACKUP_FAILED") from None
     try:atomic_replace(root,op["path"],op["prior_hash"],new)
     except OSError:raise BridgeError("YAML_WRITE_FAILED") from None
