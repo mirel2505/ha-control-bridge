@@ -1,0 +1,74 @@
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"ha_control_bridge"))
+from bridge import BridgeError
+from bridge_actions import Plans
+import yaml_editor as y
+from mcp_server import definitions,validate_settings
+
+class YamlEditorTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)/"config"
+        self.root.mkdir()
+        self.backups=Path(self.tmp.name)/"backup"
+        self.backups.mkdir(mode=0o700)
+        self.file=self.root/"configuration.yaml"
+        self.file.write_text("demo:\n  value: 1\n",encoding="utf-8")
+        self.settings=validate_settings({"remote_enabled":True,"remote_provider":"tailscale","remote_host":"demo.example.ts.net","remote_token":"z"*64,"remote_entities":["sensor.demo"],"remote_extended_read":True,"remote_read_scope":"selected","remote_yaml_files":["configuration.yaml"],"remote_writes_enabled":True,"remote_write_entities":[],"remote_yaml_write_files":["configuration.yaml"]})
+        self.assertTrue(self.settings["enabled"])
+    def op(self):
+        before=y.read_exact(self.settings,"configuration.yaml",self.root)
+        return y.operation(self.settings,{"path":"configuration.yaml","sha256":before["sha256"],"content":"demo:\n  value: 2\n"},self.root)
+    def test_exact_write_backup_and_restore(self):
+        op=self.op(); id="a"*32
+        result=y.apply(self.settings,op,id,self.root,self.backups,lambda:True)
+        self.assertTrue(result["configuration_valid"])
+        self.assertEqual(self.file.read_text(),op["desired"])
+        self.assertEqual((self.backups/(id+".json")).stat().st_mode&0o777,0o600)
+        restore=y.restore_operation(self.settings,{"backup_id":id},self.root,self.backups)
+        y.apply(self.settings,restore,"b"*32,self.root,self.backups,lambda:True)
+        self.assertEqual(self.file.read_text(),op["prior"])
+    def test_invalid_configuration_restores_original(self):
+        op=self.op(); sequence=iter([True,False,True])
+        with self.assertRaisesRegex(BridgeError,"YAML_ROLLED_BACK"):
+            y.apply(self.settings,op,"c"*32,self.root,self.backups,lambda:next(sequence))
+        self.assertEqual(self.file.read_text(),op["prior"])
+    def test_stale_and_symlink_refused(self):
+        op=self.op();self.file.write_text("demo:\n  value: 3\n")
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):
+            y.apply(self.settings,op,"d"*32,self.root,self.backups,lambda:True)
+        self.file.unlink()
+        (self.root/"another.yaml").write_text("demo:\n  value: 3\n")
+        self.file.symlink_to(self.root/"another.yaml")
+        with self.assertRaises(BridgeError):
+            y.read_exact(self.settings,"configuration.yaml",self.root)
+    def test_secrets_templates_duplicate_anchors_and_scope_refused(self):
+        for raw in ("password: hidden\n","demo: !secret name\n","demo: '{{ value }}'\n","demo: 1\ndemo: 2\n","demo: &a [*a]\n","demo: 1 # comment\n","shell_command:\n  demo: whoami\n","demo: 'https://example.org'\n"):
+            with self.subTest(raw=raw):
+                with self.assertRaises(BridgeError):y.validate_document(raw.encode())
+        with self.assertRaises(BridgeError):y.read_exact(self.settings,"../secrets.yaml",self.root)
+        self.assertEqual(len(definitions(self.settings)),14)
+        self.assertNotIn("bridge_approve_change",[t["name"] for t in definitions(self.settings)])
+    def test_local_yaml_plan_keeps_raw_only_in_ingress_review(self):
+        op=self.op()
+        plans=Plans()
+        with patch("yaml_editor.operation",return_value=op):
+            p=plans.prepare_yaml(self.settings,{})
+        self.assertNotIn("prior",p["operation"])
+        self.assertNotIn("desired",p["operation"])
+        self.assertNotIn("nonce",p)
+        local=plans.local_pending()[0]
+        self.assertEqual(local["operation"]["prior"],op["prior"])
+        with self.assertRaisesRegex(BridgeError,"CONFIRMATION_REQUIRED"):plans.execute(self.settings,p["id"])
+        plans.local_decision(p["id"],local["nonce"],"approve")
+        with patch("yaml_editor.apply",return_value={"sha256":op["desired_hash"],"backup_id":p["id"],"configuration_valid":True,"reload_required":True}):
+            self.assertEqual(plans.execute(self.settings,p["id"])["stage"],"done")
+
+if __name__=="__main__":
+    unittest.main()
