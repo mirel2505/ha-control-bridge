@@ -98,6 +98,17 @@ def escape(value):
     return html.escape(str(value), quote=True)
 
 
+def render_write_plans():
+    from bridge_actions import PLANS
+    cards = []
+    for row in PLANS.local_pending():
+        identifier, nonce = escape(row["id"]), escape(row["nonce"])
+        op = escape(json.dumps(row["operation"], ensure_ascii=False, indent=2))
+        buttons = '<button name="decision" value="approve">Approve exact change</button> <button name="decision" value="reject">Reject</button>' if row["stage"]=="pending" else '<button name="decision" value="acknowledge">I checked manually — unblock</button>'
+        cards.append('<div class="panel"><strong>'+escape(row["stage"])+'</strong><p>Plan '+identifier+'</p><pre>'+op+'</pre><form method="post" action="./approve"><input type="hidden" name="id" value="'+identifier+'"><input type="hidden" name="nonce" value="'+nonce+'">'+buttons+'</form></div>')
+    return "".join(cards) or "<p>No pending local approvals.</p>"
+
+
 def render(query, nonce=""):
     status = connection()
     label = "Connected" if status["connected"] else status["error"]
@@ -123,7 +134,8 @@ def render(query, nonce=""):
             .replace("{{CORE}}", escape(core)).replace("{{COUNTS}}", counts)
             .replace("{{ENTITY_RESULT}}", "<pre>" + escape(value) + "</pre>" if value else "")
             .replace("{{REMOTE_STATUS}}", escape(REMOTE_STATUS["status"]))
-            .replace("{{REMOTE_ENDPOINT}}", escape(REMOTE_STATUS["endpoint"])))
+            .replace("{{REMOTE_ENDPOINT}}", escape(REMOTE_STATUS["endpoint"]))
+            .replace("{{WRITE_PLANS}}", render_write_plans()))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -164,10 +176,29 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.send_payload(400, "Invalid query")
 
+    def do_POST(self):
+        if self.client_address[0] != INGRESS_IP:
+            return self.send_payload(403, "Forbidden")
+        if self.path != "/approve" or self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/x-www-form-urlencoded":
+            return self.send_payload(400, "Invalid local approval")
+        try:
+            if len(self.headers.get_all("Content-Length", [])) != 1: raise ValueError()
+            size = int(self.headers["Content-Length"])
+            if not 0 < size <= 1024: raise ValueError()
+            body = self.rfile.read(size)
+            if len(body) != size: raise ValueError()
+            fields = parse_qs(body.decode("utf-8"), strict_parsing=True, max_num_fields=3)
+            if set(fields) != {"id","nonce","decision"} or any(len(v)!=1 for v in fields.values()): raise ValueError()
+            from bridge_actions import PLANS
+            PLANS.local_decision(fields["id"][0], fields["nonce"][0], fields["decision"][0])
+            return self.send_payload(200, '<!doctype html><meta charset="utf-8"><p>Decision recorded. <a href="./">Return to Bridge</a></p>', "text/html; charset=utf-8")
+        except (ValueError,UnicodeError,BridgeError):
+            return self.send_payload(400, "Invalid or expired local approval")
+
     def reject(self):
         return self.send_payload(405, "Method not allowed")
 
-    do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_HEAD = reject
+    do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_HEAD = reject
 
 
 class Server(ThreadingHTTPServer):
