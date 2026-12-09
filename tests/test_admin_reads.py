@@ -213,3 +213,7 @@ class ContextReadTests(unittest.TestCase):
         r=admin_read(SETTINGS,{"dataset":"action_search","query":"light turn on"},read=lambda _:[{"domain":"light","services":{"turn_on":{"name":"Turn on","fields":{"brightness":{"required":False,"default":"private-value"},"api_key":{}},"target":{"entity":{"domain":"light"}}}}}])
         self.assertEqual(r["items"],[{"action":"light.turn_on","name":"Turn on","fields":[{"key":"brightness","required":False}],"has_target":True}])
         self.assertNotIn("private-value",json.dumps(r))
+
+    def test_action_exact_id(self):
+        r=admin_read(SETTINGS,{"dataset":"action_search","query":"light.turn_on"},read=lambda _:[{"domain":"light","services":{"turn_on":{},"turn_off":{}}}])
+        self.assertEqual([x["action"] for x in r["items"]],["light.turn_on"])

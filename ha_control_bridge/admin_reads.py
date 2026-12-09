@@ -541,7 +541,7 @@ def action_search(args,read):
     offset,limit=page(args,("dataset","query"))
     query=args.get("query")
     if not isinstance(query,str) or not query.strip() or len(query)>100 or SECRET.search(query) or limit>50:raise BridgeError("INVALID_ARGUMENTS")
-    words=search_text(query).split()
+    words=search_text(query).replace("."," ").split()
     results=[];seen=set()
     for row in rows_checked(read("services")):
         domain=row.get("domain")
