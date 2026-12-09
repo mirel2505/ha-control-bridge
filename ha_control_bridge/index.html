@@ -2,21 +2,26 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>HA Control Bridge</title><style>
 :root{color-scheme:light dark}body{font:15px system-ui,sans-serif;margin:0;padding:18px;max-width:760px;margin-inline:auto}h1{font-size:27px;letter-spacing:-.04em;margin:6px 0}h2{font-size:17px;margin:0 0 8px}p{line-height:1.45;margin:8px 0}small{opacity:.75}.panel{border:1px solid #80808066;border-radius:13px;padding:16px;margin-top:12px}.status{font-weight:700}button,input,select,textarea{font:inherit;padding:9px;border-radius:8px;border:1px solid #80808088}button{background:#16766a;color:white;cursor:pointer}input[type=checkbox]{width:auto;margin:0 6px 0 0;vertical-align:middle}input{max-width:95%;box-sizing:border-box;width:100%;margin:8px 0}textarea,select{width:100%;box-sizing:border-box;margin:8px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}ul{padding-left:20px}a{color:inherit}
+
+.heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}.heading p{opacity:.75}.local-label{font-size:12px;padding:7px 10px;border:1px solid #80808066;border-radius:20px;white-space:nowrap}.nav{display:flex;gap:6px;overflow-x:auto;position:sticky;top:0;padding:10px 0;z-index:1;background:Canvas}.nav a{white-space:nowrap;text-decoration:none;padding:9px 10px;border-radius:8px;border:1px solid #80808066;font-size:13px;font-weight:600}.nav a:hover,.nav a:focus-visible{border-color:#168575}.overview{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:4px 0 16px}.overview>div{border:1px solid #80808066;border-radius:12px;padding:12px;display:grid;gap:5px;overflow-wrap:anywhere}.overview strong{font-size:16px}.overview span,.help{font-size:12px;opacity:.8}.panel,.group-title,[id]{scroll-margin-top:70px}.panel h2{margin-bottom:10px}.panel input:not([type=checkbox]){max-width:100%}.panel button{min-height:40px;margin-top:3px}.group-title{margin:18px 0 0}.setup-panel{border-color:#168575}.panel summary{font-weight:600;cursor:pointer;margin-bottom:8px}.panel pre{max-height:340px;overflow:auto}button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid #28a897;outline-offset:3px}@media(max-width:480px){body{padding:12px}.overview{grid-template-columns:1fr}.local-label{font-size:11px}.heading h1{font-size:24px}.panel{padding:12px}}
 </style></head><body>
-<small>HA CONTROL / BRIDGE {{BRIDGE_VERSION}}</small><h1>HA Control Panel</h1>
-<p>Your home. Your data. Your approval.</p>
-<nav aria-label="Control panel" style="display:flex;flex-wrap:wrap;gap:12px;margin:14px 0"><a href="#connection">Connection</a><a href="#pair">ChatGPT pairing</a><a href="#permissions">Permissions</a><a href="#approvals">Approvals</a><a href="#diagnostics">Diagnostics</a></nav>
+<header class="heading"><div><small>HA CONTROL / BRIDGE {{BRIDGE_VERSION}}</small><h1>HA Control</h1><p>Local control panel · Home Assistant</p></div><span class="local-label">Local access</span></header>
+<nav class="nav" aria-label="Control panel"><a href="#connection">Connection</a><a href="#pair">ChatGPT pairing</a><a href="#permissions">Permissions</a><a href="#approvals">Approvals</a><a href="#diagnostics">Diagnostics</a></nav>
+<section class="overview" aria-label="Connection status"><div><small>Home Assistant Core</small><strong>{{STATUS}}</strong><span>Version {{CORE}}</span></div><div><small>Remote transport</small><strong>{{REMOTE_STATUS}}</strong><span>External verification required in HA Control</span></div></section>
 {{SETUP_WIZARD}}
-<section class="panel" id="pair"><h2>Connect to ChatGPT</h2>{{PAIRING}}</section>
-<div id="permissions">{{PERMISSIONS}}{{YAML_SCOPE}}</div>
-<section class="panel" id="connection"><h2>Home Assistant connection</h2><p class="status">{{STATUS}}</p><p>Core version: {{CORE}}</p><p><small>Uses the internal Supervisor API. No manually entered token required for this local step.</small></p><form method="get" action="./"><button>Check connection</button></form></section>
-<section class="panel" id="diagnostics"><h2>Entity discovery</h2>{{COUNTS}}<form method="get" action="./"><label for="entity">Read a sensor, binary sensor or climate entity</label><input id="entity" name="entity" placeholder="sensor.example" required maxlength="165"><button>Read state</button></form>{{ENTITY_RESULT}}</section>
-<section class="panel"><h2>Remote connection</h2><p class="status">{{REMOTE_STATUS}}</p><p id="remote-endpoint" style="overflow-wrap:anywhere">{{REMOTE_ENDPOINT}}</p><button type="button" id="copy-endpoint">Copy endpoint</button><p id="endpoint-message" role="status" aria-live="polite"></p><form method="get" action="./"><button>Refresh status</button></form>
-<details><summary>First-time setup</summary>
+<section class="panel" id="connection"><h2>Connection</h2><p class="status">{{REMOTE_STATUS}}</p><p id="remote-endpoint" style="overflow-wrap:anywhere">{{REMOTE_ENDPOINT}}</p><button type="button" id="copy-endpoint">Copy endpoint</button><p id="endpoint-message" role="status" aria-live="polite"></p><form method="get" action="./"><button>Refresh status</button></form>
+<details><summary>Setup help</summary>
 <ol><li><a href="https://login.tailscale.com/start" target="_blank" rel="noopener noreferrer">Create or sign in to a Tailscale account</a>.</li><li><a href="https://login.tailscale.com/admin/settings/keys" target="_blank" rel="noopener noreferrer">Generate a Tailscale auth key</a>. Use a dedicated short-lived key. Ensure HTTPS and Funnel are permitted in your tailnet.</li><li>Generate a Bridge token below. In the app Configuration tab, enter both credentials and enable the managed Tailscale connection. Turn remote access on only when you intend to publish the token-protected MCP endpoint.</li><li>Save and restart the app. Export one private connection bundle above and pair with your own HA Control panel.</li></ol><p><a href="https://tailscale.com/kb/1223/funnel" target="_blank" rel="noopener noreferrer">Funnel setup and requirements</a></p></details>
 <details><summary>Advanced connection options</summary><p>Existing custom HTTPS and Cloudflare configurations remain supported as externally configured transports. Their settings remain available in the app Configuration tab.</p></details>
 <small>External reachability is not verified by this panel. Every remote write requires explicit local approval.</small></section>
-<section class="panel"><h2>Advanced · Secure token generator</h2>
+
+<section class="panel" id="pair"><h2>2. Connect to ChatGPT</h2>{{PAIRING}}</section>
+<div id="permissions"><h2 class="group-title">3. Permissions</h2>{{PERMISSIONS}}{{YAML_SCOPE}}</div>
+<section class="panel" id="approvals"><h2>Local approvals</h2><p>Confirm the exact operation here. No remote request can approve itself. Do not retry an uncertain operation before checking the result in Home Assistant.</p>{{WRITE_PLANS}}</section>
+
+<section class="panel" id="diagnostics"><h2>Diagnostics and entity discovery</h2><p>Core connection: {{STATUS}} · {{CORE}}</p><form method="get" action="./"><button>Check Core and refresh</button></form>{{COUNTS}}<form method="get" action="./"><label for="entity">Read a sensor, binary sensor or climate entity</label><input id="entity" name="entity" placeholder="sensor.example" required maxlength="165"><button>Read state</button></form>{{ENTITY_RESULT}}</section>
+
+<details class="panel"><summary>Advanced · Secure token generator</summary>
 <p>Generate a new 256-bit Bridge token in this browser. Paste it into <strong>remote_token</strong> in the app Configuration tab. Generating does not change or activate the current configuration.</p>
 <button type="button" id="generate-token">Generate secure token</button>
 <div id="token-box" hidden>
@@ -26,8 +31,8 @@
 <button type="button" id="clear-token">Clear</button>
 </div><p id="token-message" role="status" aria-live="polite"></p>
 <small>Keep it private. The generator never sends this token to the server, stores it in browser storage, or puts it in the URL. If automatic copying is blocked by the browser, long-press the selected text and choose Copy.</small>
-</section>
-<section class="panel" id="approvals"><h2>Local approval for GPT changes</h2><p>Confirm the exact operation here. No remote request can approve itself. Do not retry an uncertain operation before checking the result in Home Assistant.</p>{{WRITE_PLANS}}</section>
+</details>
+
 <script nonce="{{SCRIPT_NONCE}}">
 "use strict";
 const box = document.getElementById("token-box");

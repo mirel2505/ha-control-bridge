@@ -66,7 +66,7 @@ def fresh(options):
         and options.get("remote_read_scope","selected") in ("selected","all")
         and options.get("remote_yaml_files",[]) in ([],["*"]))
 
-def make_options(options,remote_token,auth_key,enable_write):
+def make_options(options,remote_token,auth_key,enable_write,control_panel_url=None):
     if not fresh(options):raise BridgeError("SETUP_ALREADY_CONFIGURED")
     if not isinstance(remote_token,str) or not TOKEN_PATTERN.fullmatch(remote_token):
         raise BridgeError("SETUP_INVALID_REMOTE_TOKEN")
@@ -82,6 +82,11 @@ def make_options(options,remote_token,auth_key,enable_write):
         "remote_write_entities":[],"remote_yaml_write_files":[],
         "tailscale_managed":True,"tailscale_hostname":"ha-control-bridge-"+secrets.token_hex(4),
         "tailscale_auth_key":auth_key}
+    if control_panel_url is not None:
+        from pairing import panel_url
+        normalized=panel_url(control_panel_url) if control_panel_url else ""
+        if normalized is None:raise BridgeError("SETUP_INVALID_PANEL_URL")
+        result["control_panel_url"]=normalized
     # Validate exactly the settings the managed node will use, after discovery.
     if not validate_settings({**result,"remote_host":"bridge.example.ts.net"})["enabled"]:
         raise BridgeError("SETUP_CONFIGURATION_INVALID")
@@ -106,7 +111,7 @@ def consume_nonce(nonce,clock=time.monotonic):
     return False
 
 def save_fresh(fields,request=request_self):
-    if (not isinstance(fields,dict) or set(fields)-{"nonce","remote_token","tailscale_auth_key","enable_write","consent"}
+    if (not isinstance(fields,dict) or set(fields)-{"nonce","remote_token","tailscale_auth_key","enable_write","consent","control_panel_url"}
             or not {"nonce","remote_token","tailscale_auth_key","consent"}<=set(fields)
             or any(not isinstance(v,str) for v in fields.values())
             or fields["consent"]!="yes" or fields.get("enable_write","off") not in {"on","off"}):
@@ -114,7 +119,7 @@ def save_fresh(fields,request=request_self):
     with LOCK:
         if not consume_nonce(fields["nonce"]):raise BridgeError("SETUP_CONFIRMATION_EXPIRED")
         options=stored_options(request)
-        new=make_options(options,fields["remote_token"],fields["tailscale_auth_key"],fields.get("enable_write")=="on")
+        new=make_options(options,fields["remote_token"],fields["tailscale_auth_key"],fields.get("enable_write")=="on",fields.get("control_panel_url"))
         request("options",{"options":new})
         # Verify the options were saved before requesting any restart. Never
         # print or return them: they contain both credentials.

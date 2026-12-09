@@ -112,11 +112,14 @@ def render_write_plans():
 def render_setup():
     from setup_wizard import fresh, stored_options, issue_nonce
     try:
-        if not fresh(stored_options()):return ""
+        options=stored_options()
+        if not fresh(options):return ""
     except BridgeError:
         return '<section class="panel"><h2>Setup</h2><p>Cannot read configuration from Supervisor. Use the native Configuration tab.</p></section>'
     nonce=escape(issue_nonce())
-    return ('<section class="panel"><h2>Get started</h2>'
+    from pairing import panel_url
+    saved_panel=escape(panel_url(options.get("control_panel_url","")) or "")
+    return ('<section class="panel setup-panel" id="setup"><h2>1. Set up Bridge</h2>'
             '<p>Configure a dedicated Tailscale connection. Full eligible read access is enabled after pairing.</p>'
             '<form method="post" action="./setup" autocomplete="off">'
             '<input type="hidden" name="nonce" value="'+nonce+'">'
@@ -129,6 +132,10 @@ def render_setup():
             '<input id="setup-key" name="tailscale_auth_key" type="password" maxlength="267" required autocomplete="new-password" spellcheck="false">'
             '<p><a href="https://login.tailscale.com/admin/settings/keys" target="_blank" rel="noopener noreferrer">Generate Tailscale Auth Key</a> · '
             '<a href="https://tailscale.com/kb/1223/funnel" target="_blank" rel="noopener noreferrer">Funnel requirements</a></p>'
+            '<details><summary>Optional: link to your private HA Control panel</summary>'
+            '<label for="setup-panel-url">HTTPS panel origin (optional)</label>'
+            '<input id="setup-panel-url" name="control_panel_url" type="url" maxlength="512" value="'+saved_panel+'" placeholder="https://your-panel.example.org/" autocomplete="off" spellcheck="false">'
+            '<small>Navigation only. No tokens or query parameters. This does not install or connect the ChatGPT plugin.</small></details>'
             '<p><label><input type="checkbox" name="enable_write" value="on"> Enable Write</label><br>'
             '<small>Allow supported entity changes after exact local approval. File writes still require an explicit file scope.</small></p>'
             '<p><label><input type="checkbox" name="consent" value="yes" required> I authorize the token-protected MCP endpoint through Tailscale Funnel.</label></p>'
@@ -159,7 +166,7 @@ def configured_panel_link():
         url=panel_url(stored_options().get("control_panel_url",""))
         if url:return '<p><a href="'+escape(url)+'" target="_blank" rel="noopener noreferrer">Open configured HA Control panel ('+escape(url)+')</a></p>'
     except BridgeError:pass
-    return ""
+    return '<p class="help">Optional: set <code>control_panel_url</code> to the HTTPS origin of your private HA Control panel in the app Configuration tab. No personal URL is built into this app.</p>'
 
 def render_permissions():
     from permission_setup import form
@@ -190,7 +197,7 @@ def render_pairing():
     info=form()
     if info is None:return '<p>Start the remote connection first. Then return here to pair with your account.</p>'+link
     return ('<p>Transport: '+escape(info["mode"])+' · Read scope: '+escape(info["read_scope"])+' · Local writes: '+("enabled, exact approval required" if info["writes_enabled"] else "disabled")+'</p>'
-            '<p>Export one private connection bundle, then paste it in the authenticated HA Control panel. No Tailscale key is included. This does not enable writes or install the ChatGPT plugin.</p>'+link+
+            '<p>Export one private connection bundle, then paste it in the authenticated HA Control panel. For an existing connection, use the same endpoint and the verified reconnect option. No Tailscale key is included. This does not enable writes or install the ChatGPT plugin.</p>'+link+
             '<form method="post" action="./pairing" autocomplete="off">'
             '<input type="hidden" name="nonce" value="'+escape(info["nonce"])+'">'
             '<p><label><input type="checkbox" name="consent" value="yes" required> I authorize exporting my existing Bridge bearer token. I will paste it only into my own authenticated HA Control panel and clear the clipboard afterwards.</label></p>'
@@ -201,7 +208,7 @@ def render_pairing_export(bundle,nonce):
             '<title>Private connection bundle</title><style>body{font:16px system-ui;margin:20px;max-width:760px}textarea{width:100%;box-sizing:border-box}button{padding:10px;margin:6px}</style>'
             '<h1>Private connection bundle</h1><p>This contains your existing long-lived Bridge token. Do not send it in chat, email or screenshots. The export confirmation was one-time; the credential itself does not expire here.</p>'
             '<input id="bundle" type="password" style="width:100%;box-sizing:border-box" readonly autocomplete="off" spellcheck="false" value="'+escape(bundle)+'">'
-            '<button id="copy" type="button">Copy bundle</button><button id="clear" type="button">Clear</button><p id="message" role="status"></p><p><a href="./">Return to Control Panel</a></p>'+configured_panel_link()+
+            '<button id="copy" type="button">Copy bundle</button><button id="clear" type="button">Clear</button><p id="message" role="status"></p><p><a href="./">Return to local Control Panel</a></p>'+configured_panel_link()+
             '<script nonce="'+escape(nonce)+'">"use strict";const f=document.getElementById("bundle"),m=document.getElementById("message");'
             'document.getElementById("copy").onclick=async()=>{if(!f.value)return;try{await navigator.clipboard.writeText(f.value);m.textContent="Copied. Paste into your authenticated HA Control panel, then clear the clipboard.";}catch{f.type="text";f.focus();f.select();m.textContent="Clipboard unavailable. The private bundle is now visible; select and copy it manually.";}};'
             'document.getElementById("clear").onclick=()=>{f.value="";f.removeAttribute("value");f.type="password";m.textContent="Cleared from this page, not from the clipboard or saved settings.";};'
@@ -302,7 +309,7 @@ class Handler(BaseHTTPRequestHandler):
             if set(fields) != {"id","nonce","decision"} or any(len(v)!=1 for v in fields.values()): raise ValueError()
             from bridge_actions import PLANS
             PLANS.local_decision(fields["id"][0], fields["nonce"][0], fields["decision"][0])
-            return self.send_payload(200, '<!doctype html><meta charset="utf-8"><p>Decision recorded. <a href="./">Return to Bridge</a></p>', "text/html; charset=utf-8")
+            return self.send_payload(200, '<!doctype html><meta charset="utf-8"><p>Decision recorded. <a href="./#approvals">Return to local approvals</a></p>', "text/html; charset=utf-8")
         except (ValueError,UnicodeError,BridgeError):
             return self.send_payload(400, "Invalid or expired local approval")
 
@@ -326,7 +333,7 @@ class Handler(BaseHTTPRequestHandler):
             code=str(exc)
             if not re.fullmatch(r"[A-Z_]{1,80}",code):code="PERMISSION_SAVE_FAILED"
             return self.send_payload(409,code)
-        self.send_payload(200,'<!doctype html><meta charset="utf-8"><p>Access policy saved. Remote changes are paused until Bridge restarts. If it does not reconnect, restart only Bridge in Home Assistant.</p><a href="./">Return to Control Panel</a>',"text/html; charset=utf-8")
+        self.send_payload(200,'<!doctype html><meta charset="utf-8"><p>Access policy saved. Remote changes are paused until Bridge restarts. If it does not reconnect, restart only Bridge in Home Assistant.</p><a href="./">Return to local Control Panel</a>',"text/html; charset=utf-8")
         try:request_self("restart")
         except BridgeError:pass
 
@@ -379,10 +386,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if len(self.headers.get_all("Content-Length", []))!=1:raise ValueError()
             size=int(self.headers["Content-Length"])
-            if not 0<size<=2048:raise ValueError()
+            if not 0<size<=4096:raise ValueError()
             body=self.rfile.read(size)
             if len(body)!=size:raise ValueError()
-            fields=parse_qs(body.decode("utf-8"),strict_parsing=True,max_num_fields=5)
+            fields=parse_qs(body.decode("utf-8"),strict_parsing=True,keep_blank_values=True,max_num_fields=6)
             if any(len(v)!=1 for v in fields.values()):raise ValueError()
             from setup_wizard import save_fresh, request_self
             save_fresh({k:v[0] for k,v in fields.items()})

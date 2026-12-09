@@ -42,3 +42,11 @@ class PairingTests(unittest.TestCase):
         for value in ("http://example.org","https://user:pass@example.org","https://example.org/?token=secret","https://example.org/#secret","javascript:alert(1)","https://example.org/path","https://example.org\\evil.com"):
             self.assertIsNone(p.panel_url(value))
         self.assertEqual(p.panel_url("https://panel.example.org"),"https://panel.example.org/")
+
+    def test_local_panel_link_never_contains_credentials_and_reconnect_guidance(self):
+        p.activate(self.settings)
+        with patch("setup_wizard.stored_options",return_value={"control_panel_url":"https://panel.example.org/?token=secret"}):
+            html=render_pairing()
+            self.assertNotIn("?token=secret",html)
+            self.assertIn("verified reconnect option",html)
+            self.assertNotIn(self.token,html)

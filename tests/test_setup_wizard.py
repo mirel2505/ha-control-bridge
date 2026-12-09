@@ -74,3 +74,17 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(render_setup(),"")
 
 if __name__=="__main__":unittest.main()
+
+class OptionalPanelLinkTests(unittest.TestCase):
+    def test_setup_panel_origin_is_navigation_only(self):
+        token="a"*64;key="tskey-auth-"+"b"*32
+        old={"remote_token":"","remote_enabled":False}
+        options=w.make_options(old,token,key,False,"https://panel.example.org")
+        self.assertEqual(options["control_panel_url"],"https://panel.example.org/")
+        self.assertFalse(options["remote_writes_enabled"])
+        for url in ("http://panel.example.org","https://panel.example.org/?token=secret","https://panel.example.org/#secret","https://user:pass@panel.example.org"):
+            with self.assertRaisesRegex(BridgeError,"SETUP_INVALID_PANEL_URL"):
+                w.make_options(old,token,key,False,url)
+        with patch("setup_wizard.stored_options",return_value={**old,"control_panel_url":"https://panel.example.org/"}):
+            self.assertIn('name="control_panel_url"',render_setup())
+            self.assertNotIn(token,render_setup())
