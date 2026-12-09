@@ -8,6 +8,8 @@ import threading
 from pathlib import Path
 
 import bridge
+import yaml_broker
+import yaml_editor
 from bridge import Handler, Server
 from mcp_server import RemoteServer, PORT, validate_settings
 from tailscale_provider import DedicatedNode, TunnelError, STATE_DIR, node_host
@@ -148,7 +150,15 @@ def run_remote(raw, stop, node_factory=DedicatedNode, server_factory=RemoteServe
 
 def main():
     raw = read_options()
-    prepare_and_drop(raw)
+    # Fork the bounded filesystem-only worker before dropping privileges.
+    # No root listener is opened; the private socket is never exported.
+    broker = yaml_broker.start(raw)
+    yaml_editor.FILESYSTEM_BROKER = broker
+    try:
+        prepare_and_drop(raw)
+    except BaseException:
+        if broker:broker.close()
+        raise
     local = Server(("0.0.0.0", 8099), Handler)
     stop = threading.Event()
     worker = threading.Thread(target=run_remote, args=(raw, stop), daemon=True)
@@ -162,6 +172,7 @@ def main():
         stop.set()
         local.server_close()
         worker.join(timeout=40)
+        if broker:broker.close()
 
 
 if __name__ == "__main__":
