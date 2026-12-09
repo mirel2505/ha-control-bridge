@@ -184,15 +184,14 @@ def save_backup(root,id,op):
         os.fsync(fd)
     finally:os.close(fd)
 
-def restore_operation(settings,args,root=ROOT,backups=BACKUPS):
-    if not isinstance(args,dict) or set(args)!={"backup_id"} or not isinstance(args["backup_id"],str) or not BACKUP_ID.fullmatch(args["backup_id"]):
-        raise BridgeError("INVALID_ARGUMENTS")
+def load_backup(backups,id):
+    if not isinstance(id,str) or not BACKUP_ID.fullmatch(id):raise BridgeError("INVALID_ARGUMENTS")
     try:
         fd=os.open(backups,os.O_RDONLY|os.O_NOFOLLOW|os.O_DIRECTORY)
         try:
             meta=os.fstat(fd)
             if meta.st_uid!=os.geteuid() or meta.st_mode&0o077:raise BridgeError("UNSAFE_BACKUP_DIRECTORY")
-            src=os.open(args["backup_id"]+".json",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
+            src=os.open(id+".json",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
             try:
                 meta=os.fstat(src)
                 if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or meta.st_uid!=os.geteuid() or meta.st_mode&0o077 or meta.st_size>65536:raise BridgeError("BACKUP_INVALID")
@@ -202,6 +201,11 @@ def restore_operation(settings,args,root=ROOT,backups=BACKUPS):
     except (OSError,ValueError,TypeError):raise BridgeError("BACKUP_INVALID") from None
     if set(backup)!={"path","prior","prior_hash","desired_hash"} or not isinstance(backup["prior"],str) or digest(backup["prior"].encode("utf-8"))!=backup["prior_hash"]:
         raise BridgeError("BACKUP_INVALID")
+    return backup
+
+def restore_operation(settings,args,root=ROOT,backups=BACKUPS):
+    if not isinstance(args,dict) or set(args)!={"backup_id"}:raise BridgeError("INVALID_ARGUMENTS")
+    backup=load_backup(backups,args["backup_id"])
     return operation(settings,{"path":backup["path"],"sha256":backup["desired_hash"],"content":backup["prior"]},root)
 
 def check_config(token=None,opener=None):
@@ -232,8 +236,11 @@ def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
     if current!=op:raise BridgeError("STATE_CHANGED")
     old=op["prior"].encode("utf-8");new=op["desired"].encode("utf-8")
     if check() is not True:raise BridgeError("INVALID_CONFIGURATION")
-    try:save_backup(backups,id,op)
-    except OSError:raise BridgeError("BACKUP_FAILED") from None
+    try:
+        save_backup(backups,id,op)
+        expected={k:op[k] for k in ("path","prior","prior_hash","desired_hash")}
+        if load_backup(backups,id)!=expected:raise BridgeError("BACKUP_FAILED")
+    except (OSError,ValueError,TypeError,BridgeError):raise BridgeError("BACKUP_FAILED") from None
     try:replace_authorized(root,op["path"],op["prior_hash"],new)
     except OSError:raise BridgeError("YAML_WRITE_FAILED") from None
     try:

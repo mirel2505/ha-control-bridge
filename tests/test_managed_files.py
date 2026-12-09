@@ -107,6 +107,12 @@ class ManagedFilesTests(unittest.TestCase):
         with self.assertRaisesRegex(BridgeError,"MANAGED_DIRECTORY_NOT_EMPTY"):
             m.operation(self.settings,{"action":"delete_directory","path":m.PREFIX+"folder"},self.root)
         self.assertEqual(external.read_text(),self.data)
+    def test_backup_readback_failure_prevents_mutation(self):
+        op=m.operation(self.settings,{"action":"create_file","path":self.path,"content":self.data},self.root)
+        with patch("managed_files.load_record",return_value={"corrupted":True}):
+            with self.assertRaisesRegex(BridgeError,"BACKUP_FAILED"):
+                m.apply(self.settings,op,"a"*32,self.root,self.backups,lambda:True)
+        self.assertFalse((self.root/"test.yaml").exists())
     def test_validation_failure_rolls_back(self):
         checks=iter((True,False,True))
         with self.assertRaisesRegex(BridgeError,"YAML_ROLLED_BACK"):

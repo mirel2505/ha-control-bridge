@@ -63,6 +63,13 @@ class ConfigEditor(unittest.TestCase):
         self.assertTrue(all(x[2]=="GET" for x in self.calls))
         self.rows[("script","demo")]={**SCRIPT,"variables":{"secret":"synthetic"}}
         with self.assertRaisesRegex(BridgeError,"INVALID_CONFIGURATION"):self.plan("script","delete")
+    def test_backup_readback_failure_does_not_call_write(self):
+        op=self.plan("script","create",SCRIPT)
+        with patch("managed_files.load_record",return_value={"corrupted":True}):
+            with self.assertRaisesRegex(BridgeError,"BACKUP_FAILED"):
+                self.execute(op)
+        self.assertTrue(all(call[2]=="GET" for call in self.calls))
+        self.assertEqual(self.rows,{})
     def test_unverified_write_cannot_restore(self):
         op=self.plan("script","create",SCRIPT)
         def io(domain,id,method="GET",value=None):

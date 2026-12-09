@@ -55,6 +55,12 @@ class YamlEditorTests(unittest.TestCase):
         restore=y.restore_operation(self.settings,{"backup_id":id},self.root,self.backups)
         y.apply(self.settings,restore,"b"*32,self.root,self.backups,lambda:True)
         self.assertEqual(self.file.read_text(),op["prior"])
+    def test_backup_readback_failure_prevents_yaml_replacement(self):
+        op=self.op()
+        with patch("yaml_editor.load_backup",return_value={"corrupted":True}):
+            with self.assertRaisesRegex(BridgeError,"BACKUP_FAILED"):
+                y.apply(self.settings,op,"a"*32,self.root,self.backups,lambda:True)
+        self.assertEqual(self.file.read_text(),op["prior"])
     def test_invalid_configuration_restores_original(self):
         op=self.op(); sequence=iter([True,False,True])
         with self.assertRaisesRegex(BridgeError,"YAML_ROLLED_BACK"):

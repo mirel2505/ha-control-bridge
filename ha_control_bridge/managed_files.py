@@ -141,6 +141,7 @@ def save_record(backups,id,op,receipt=False):
         trusted_dir(fd)
         if os.fstat(fd).st_mode&0o077:raise BridgeError("UNSAFE_BACKUP_DIRECTORY")
         data=json.dumps(op,ensure_ascii=False,allow_nan=False).encode("utf-8")
+        if len(data)>65536:raise BridgeError("BACKUP_FAILED")
         out=os.open(id+(".done.json" if receipt else ".json"),os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
         try:
             with os.fdopen(out,"wb",closefd=False) as stream:
@@ -163,6 +164,15 @@ def load_record(backups,id,receipt=False):
         finally:os.close(f)
     finally:os.close(fd)
     return op
+
+def save_verified_record(backups,id,op,receipt=False):
+    # Reopen the private durable record and verify the exact serialized value.
+    # A backup failure must never authorize the subsequent mutation.
+    code="WRITE_UNVERIFIED" if receipt else "BACKUP_FAILED"
+    try:
+        save_record(backups,id,op,receipt)
+        if record_digest(load_record(backups,id,receipt))!=record_digest(op):raise BridgeError(code)
+    except (OSError,ValueError,TypeError,KeyError,BridgeError):raise BridgeError(code) from None
 
 def inverse(op):
     a=op["action"];path=op["path"]
@@ -287,7 +297,7 @@ def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
     try:
         if operation(settings,input_for(op),root)!=op:raise BridgeError("STATE_CHANGED")
         if check() is not True:raise BridgeError("INVALID_CONFIGURATION")
-        save_record(backups,id,op)
+        save_verified_record(backups,id,op)
         mutate(root,op)
         a=op["action"];target=op.get("destination",op["path"])
         observed=inspect(root,target,a.endswith("directory"))
@@ -306,7 +316,7 @@ def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
                 restored=check() is True
             except (BridgeError,OSError):restored=False
             raise BridgeError("YAML_ROLLED_BACK" if restored else "YAML_ROLLBACK_UNVERIFIED")
-        save_record(backups,id,{"operation_digest":record_digest(op),"after":observed},True)
+        save_verified_record(backups,id,{"operation_digest":record_digest(op),"after":observed},True)
         return {"action":a,"path":target,"sha256":op["desired_hash"],"backup_id":id,"configuration_valid":True,"reload_required":True}
     except OSError:raise BridgeError("MANAGED_FILES_IO_FAILED") from None
 

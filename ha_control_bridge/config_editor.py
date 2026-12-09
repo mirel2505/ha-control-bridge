@@ -9,7 +9,7 @@ from urllib.request import Request, build_opener, ProxyHandler
 from urllib.error import HTTPError, URLError
 from bridge import BridgeError, BASE, NoRedirect
 from extended_read import safe_text, REDACTED
-from managed_files import save_record, load_record, record_digest
+from managed_files import save_verified_record, load_record, record_digest
 import metadata_editor
 
 BACKUPS=Path("/data/ha-control-config-backups")
@@ -180,12 +180,10 @@ def apply(settings,op,id,io=request,backups=BACKUPS):
     a=op["action"];domain=op["domain"];key=op["config_id"]
     args={"domain":domain,"config_id":key,"operation":a,**({} if a=="delete" else {"configuration":json.dumps(op["desired"],ensure_ascii=False)})}
     if operation(settings,args,io)!=op:raise BridgeError("STATE_CHANGED")
-    try:save_record(backups,id,op)
-    except OSError:raise BridgeError("BACKUP_FAILED") from None
+    save_verified_record(backups,id,op)
     if domain in metadata_editor.DOMAINS:io(domain,key,"POST",op["desired"],prior=op["prior"])
     else:io(domain,key,"DELETE" if a=="delete" else "POST",op["desired"])
     observed=read_config(settings,{"domain":domain,"config_id":key},io)["configuration"]
     if observed!=op["desired"]:raise BridgeError("WRITE_UNVERIFIED")
-    try:save_record(backups,id,{"operation_digest":record_digest(op),"after":observed},True)
-    except OSError:raise BridgeError("WRITE_UNVERIFIED") from None
+    save_verified_record(backups,id,{"operation_digest":record_digest(op),"after":observed},True)
     return {"configuration":observed,"backup_id":id,"verified":True}
