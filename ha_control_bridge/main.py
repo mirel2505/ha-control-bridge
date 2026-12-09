@@ -74,7 +74,28 @@ def resolve_managed_settings(raw, host):
     return validate_settings(raw | {"remote_host": host})
 
 
+def retryable_tunnel_error(code):
+    # Authentication, policy, invalid configuration and identity changes require
+    # local intervention. Retry only bounded transport failures.
+    return code in {"TAILSCALE_DAEMON_UNAVAILABLE", "TAILSCALE_DAEMON_START_FAILED",
+                    "TAILSCALE_STATUS_INVALID", "TAILSCALE_NOT_CONNECTED",
+                    "TAILSCALE_CONNECTION_LOST"} or code.endswith(("_TIMEOUT", "_NETWORK_OR_SOCKET_ERROR"))
+
+
 def run_remote(raw, stop, node_factory=DedicatedNode, server_factory=RemoteServer):
+    pinned = dict(raw)
+    delay = 5
+    while not stop.is_set():
+        retry = run_remote_once(pinned, stop, node_factory, server_factory)
+        if not retry or not managed(pinned) or stop.is_set():
+            return
+        report("Temporary Tailscale failure; reconnecting automatically", bridge.REMOTE_STATUS["endpoint"])
+        if stop.wait(delay):
+            return
+        delay = min(delay * 2, 60)
+
+
+def run_remote_once(raw, stop, node_factory=DedicatedNode, server_factory=RemoteServer):
     node = remote = None
     public_requested = False
     stage = "INITIALIZE"
@@ -96,6 +117,9 @@ def run_remote(raw, stop, node_factory=DedicatedNode, server_factory=RemoteServe
                 stop.wait()
                 return
             settings = resolve_managed_settings(raw, host)
+            if settings["enabled"]:
+                # Preserve the first authorized DNS identity across automatic retries.
+                raw["remote_host"] = host
             bind = "127.0.0.1"
         else:
             endpoint = ""
@@ -123,18 +147,21 @@ def run_remote(raw, stop, node_factory=DedicatedNode, server_factory=RemoteServe
                 try:
                     if node_host(node.status()) != host:
                         raise TunnelError("TAILSCALE_HOST_CHANGED")
-                except TunnelError:
-                    report("TAILSCALE_CONNECTION_LOST")
-                    break
+                except TunnelError as exc:
+                    code = str(exc)
+                    report(code if code == "TAILSCALE_HOST_CHANGED" else "TAILSCALE_CONNECTION_LOST", endpoint)
+                    return retryable_tunnel_error(code)
     except TunnelError as exc:
         code = str(exc)
         if not code or len(code) > 100 or not all(c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_" for c in code):
             code = "TAILSCALE_UNKNOWN_ERROR"
         report(stage + ": " + code, endpoint)
         print("Bridge remote setup: " + stage + ": " + code, flush=True)
+        return retryable_tunnel_error(code)
     except OSError:
         report(stage + ": REMOTE_IO_ERROR", endpoint)
         print("Bridge remote setup: " + stage + ": REMOTE_IO_ERROR", flush=True)
+        return True
     finally:
         if node and public_requested:
             try:
