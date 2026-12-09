@@ -67,7 +67,8 @@ class YamlEditorTests(unittest.TestCase):
             with self.subTest(raw=raw):
                 with self.assertRaises(BridgeError):y.validate_document(raw.encode())
         with self.assertRaises(BridgeError):y.read_exact(self.settings,"../secrets.yaml",self.root)
-        self.assertEqual(len(definitions(self.settings)),14)
+        self.assertEqual(len(definitions(self.settings)),15)
+        self.assertIn("bridge_read_core",[t["name"] for t in definitions(self.settings)])
         self.assertNotIn("bridge_approve_change",[t["name"] for t in definitions(self.settings)])
     def test_local_yaml_plan_keeps_raw_only_in_ingress_review(self):
         op=self.op()
