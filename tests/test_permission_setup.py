@@ -62,7 +62,7 @@ class PermissionSetupTests(unittest.TestCase):
         self.plans._save({"kind":"number"})
         with self.assertRaisesRegex(BridgeError,"PLAN_BLOCKED"):self.save(self.fields("approved"))
         self.plans=Plans()
-        self.options["remote_write_entities"]=["sensor.demo"]
+        self.options["remote_write_entities"]=["number.demo"]
         self.assertTrue(self.save(self.fields("selected")))
-        self.assertEqual(self.options["remote_write_entities"],["sensor.demo"])
+        self.assertEqual(self.options["remote_write_entities"],["number.demo"])
         self.assertEqual(self.options["remote_write_scope"],"selected")
