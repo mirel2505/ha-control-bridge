@@ -25,6 +25,20 @@ class YamlEditorTests(unittest.TestCase):
     def op(self):
         before=y.read_exact(self.settings,"configuration.yaml",self.root)
         return y.operation(self.settings,{"path":"configuration.yaml","sha256":before["sha256"],"content":"demo:\n  value: 2\n"},self.root)
+    def test_preflight_refuses_wrong_owner_before_backup(self):
+        op=self.op()
+        with patch("yaml_editor.os.geteuid",return_value=self.file.stat().st_uid+1):
+            with self.assertRaisesRegex(BridgeError,"YAML_PERMISSION_OR_FILE_TYPE"):
+                y.apply(self.settings,op,"e"*32,self.root,self.backups,lambda:True)
+        self.assertEqual(self.file.read_text(),op["prior"])
+        self.assertEqual(list(self.backups.iterdir()),[])
+    def test_preflight_refuses_unwritable_parent_before_backup(self):
+        op=self.op()
+        with patch("yaml_editor.os.access",return_value=False):
+            with self.assertRaisesRegex(BridgeError,"YAML_DIRECTORY_NOT_WRITABLE"):
+                y.apply(self.settings,op,"f"*32,self.root,self.backups,lambda:True)
+        self.assertEqual(self.file.read_text(),op["prior"])
+        self.assertEqual(list(self.backups.iterdir()),[])
     def test_exact_write_backup_and_restore(self):
         op=self.op(); id="a"*32
         result=y.apply(self.settings,op,id,self.root,self.backups,lambda:True)
