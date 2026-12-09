@@ -75,3 +75,25 @@ class CoreReads(unittest.TestCase):
             read.assert_called_once()
 
 if __name__=="__main__":unittest.main()
+
+class HealthEventsTests(unittest.TestCase):
+    def fixture(self,events):
+        ws=Mock()
+        ws.recv.side_effect=[json.dumps(x) for x in [{"type":"auth_required"},{"type":"auth_ok"},{"id":1,"type":"result","success":True}]+[{"id":1,"type":"event","event":e} for e in events]]
+        conn=Mock();conn.return_value.__enter__=Mock(return_value=ws);conn.return_value.__exit__=Mock(return_value=False)
+        return conn,ws
+    def test_consumes_subscription_and_only_projects_safe_facts(self):
+        from core_reads import local_ws
+        initial={"type":"initial","data":{"homeassistant":{"info":{"version":"core-2026.12.0","docker":True,"user":"private-value","config_dir":"/private/path"}},"cloud":{"manage_url":"https://private.example","info":{"remote_server":{"type":"pending"},"other":"private-value"}}}}
+        update={"type":"update","domain":"cloud","key":"remote_server","success":False,"error":{"type":"failed","error":"private-value"}}
+        conn,ws=self.fixture([initial,update,{"type":"finish"}])
+        result=local_ws("system_health/info",{},token="synthetic",connect=conn)
+        self.assertEqual(result,{"domains":[{"domain":"cloud","available":1,"failed":1},{"domain":"homeassistant","available":4,"failed":0}],"core":{"version":"core-2026.12.0","docker":True},"completed":True})
+        self.assertNotIn("private",json.dumps(result))
+        self.assertEqual(json.loads(ws.send.call_args_list[1].args[0]),{"id":1,"type":"system_health/info"})
+    def test_no_partial_success_on_finish_with_pending(self):
+        from core_reads import local_ws
+        conn,ws=self.fixture([{"type":"initial","data":{"cloud":{"info":{"server":{"type":"pending"}}}}},{"type":"finish"}])
+        with self.assertRaisesRegex(BridgeError,"HEALTH_UNVERIFIED"):
+            local_ws("system_health/info",{},token="synthetic",connect=conn)
+        with self.assertRaises(BridgeError):local_ws("system_health/info",{"url":"https://other.example"},token="synthetic",connect=conn)

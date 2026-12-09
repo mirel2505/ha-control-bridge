@@ -149,3 +149,11 @@ class TraceAndLogTests(unittest.TestCase):
         self.assertNotIn("private-value",json.dumps(a))
         self.assertEqual(ws.call_args.args,("system_log/list",{}))
         with self.assertRaises(BridgeError):admin_read(SETTINGS,{"dataset":"system_log","include_traceback":True},ws)
+
+class HealthAdminTests(unittest.TestCase):
+    def test_fixed_health_subscription_scope(self):
+        ws=Mock(return_value={"domains":[{"domain":"homeassistant","available":3,"failed":0}],"core":{"version":"core-2026.12.0"},"completed":True})
+        self.assertEqual(admin_read(SETTINGS,{"dataset":"system_health"},ws)["scope"],"health_check_availability")
+        self.assertEqual(ws.call_args.args,("system_health/info",{}))
+        with self.assertRaises(BridgeError):admin_read(SETTINGS,{"dataset":"system_health","limit":1},ws)
+        with self.assertRaises(BridgeError):admin_read({**SETTINGS,"read_scope":"selected"},{"dataset":"system_health"},ws)

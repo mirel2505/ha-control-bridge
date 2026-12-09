@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import time
 from urllib.parse import quote, urlencode
 from urllib.request import Request, build_opener, ProxyHandler
 from urllib.error import HTTPError, URLError
@@ -61,7 +62,7 @@ ADMIN_COMMANDS={
     "dashboards":"lovelace/dashboards/list","dashboard_config":"lovelace/config",
     "backups":"backup/info",
     "energy":"energy/get_prefs",
-    "repairs":"repairs/list_issues","statistics_metadata":"recorder/list_statistic_ids","blueprints":"blueprint/list","trace_list":"trace/list","trace_detail":"trace/get","system_log":"system_log/list",
+    "repairs":"repairs/list_issues","statistics_metadata":"recorder/list_statistic_ids","blueprints":"blueprint/list","trace_list":"trace/list","trace_detail":"trace/get","system_log":"system_log/list","system_health":"system_health/info",
     **{kind+"_configs":kind+"/list" for kind in ("input_number","input_boolean","input_datetime","input_select","input_button","input_text","timer","counter","schedule")},
 }
 def local_ws(command,parameters,token=None,connect=None):
@@ -89,14 +90,73 @@ def local_ws(command,parameters,token=None,connect=None):
         elif parameters:raise BridgeError("INVALID_ARGUMENTS")
     return _exchange(command,parameters,token,connect)
 
+HEALTH_FIELDS={"version","installation_type","dev","hassio","docker","container_arch","virtualenv","python_version","os_name","os_version","arch","timezone"}
+
+def health_events(message):
+    """Consume only the fixed HA system_health/info subscription to finish.
+    Report availability of checks, not a claim that the system is healthy.
+    """
+    domains=None
+    checks={}
+    core={}
+    def classify(value):
+        if isinstance(value,dict) and value.get("type") in ("pending","failed"):return value["type"]
+        return "available"
+    def fact(domain,key,value):
+        if domain!="homeassistant" or key not in HEALTH_FIELDS:return
+        if type(value) is bool:core[key]=value
+        elif isinstance(value,str):
+            filtered=safe_text(value)
+            if isinstance(filtered,str) and len(filtered)<=150 and filtered!=REDACTED:core[key]=filtered
+    for _ in range(5002):
+        event=message()
+        if event.get("type")!="event" or event.get("id")!=1 or not isinstance(event.get("event"),dict):raise BridgeError("HEALTH_UNVERIFIED")
+        body=event["event"]
+        kind=body.get("type")
+        if kind=="initial" and domains is None:
+            data=body.get("data")
+            if not isinstance(data,dict) or len(data)>200:raise BridgeError("HEALTH_UNVERIFIED")
+            domains=set()
+            for domain,entry in data.items():
+                if not isinstance(domain,str) or not DOMAIN.fullmatch(domain) or not isinstance(entry,dict) or not isinstance(entry.get("info"),dict):raise BridgeError("HEALTH_UNVERIFIED")
+                if SECRET.search(domain):continue
+                domains.add(domain)
+                for key,value in entry["info"].items():
+                    if not isinstance(key,str) or len(key)>250 or len(checks)>=5000:raise BridgeError("HEALTH_UNVERIFIED")
+                    if SECRET.search(key):continue
+                    checks[domain,key]=classify(value)
+                    fact(domain,key,value)
+        elif kind=="update" and domains is not None:
+            domain,key=body.get("domain"),body.get("key")
+            if not isinstance(domain,str) or not isinstance(key,str) or type(body.get("success")) is not bool:raise BridgeError("HEALTH_UNVERIFIED")
+            if SECRET.search(domain) or SECRET.search(key):continue
+            if checks.get((domain,key))!="pending":raise BridgeError("HEALTH_UNVERIFIED")
+            value=body.get("data") if body["success"] else {"type":"failed"}
+            state=classify(value)
+            if state=="pending":raise BridgeError("HEALTH_UNVERIFIED")
+            checks[domain,key]=state
+            fact(domain,key,value)
+        elif kind=="finish" and domains is not None:
+            if "pending" in checks.values():raise BridgeError("HEALTH_UNVERIFIED")
+            result=[]
+            for domain in sorted(domains):
+                states=[v for (d,k),v in checks.items() if d==domain]
+                result.append({"domain":domain,"available":states.count("available"),"failed":states.count("failed")})
+            return {"domains":result,"core":core,"completed":True}
+        else:raise BridgeError("HEALTH_UNVERIFIED")
+    raise BridgeError("RESPONSE_TOO_LARGE")
+
 def _exchange(command,parameters,token=None,connect=None):
     """Private transport. Call only from independently validated local adapters."""
     from websockets.sync.client import connect as ws_connect
     from websockets.exceptions import WebSocketException
     token=os.environ.get("SUPERVISOR_TOKEN") if token is None else token
     if not token:raise BridgeError("SUPERVISOR_TOKEN_MISSING")
+    deadline=time.monotonic()+12 if command=="system_health/info" else None
     def message(ws):
-        raw=ws.recv(timeout=8)
+        timeout=8 if deadline is None else min(8,deadline-time.monotonic())
+        if timeout<=0:raise BridgeError("HEALTH_UNVERIFIED")
+        raw=ws.recv(timeout=timeout)
         if not isinstance(raw,str):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
         obj=json.loads(raw)
         if not isinstance(obj,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
@@ -114,6 +174,7 @@ def _exchange(command,parameters,token=None,connect=None):
             result=message(ws)
             if result.get("type")!="result" or result.get("id")!=1:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
             if result.get("success") is not True:raise BridgeError("RECORDER_READ_FAILED" if command=="recorder/statistics_during_period" else "ADMIN_READ_FAILED")
+            if command=="system_health/info":return health_events(lambda:message(ws))
             return result.get("result")
     except (OSError,TimeoutError,WebSocketException):raise BridgeError("RECORDER_UNAVAILABLE" if command=="recorder/statistics_during_period" else "ADMIN_READ_UNAVAILABLE") from None
     except (ValueError,TypeError,RecursionError):raise BridgeError("INVALID_UPSTREAM_RESPONSE") from None
