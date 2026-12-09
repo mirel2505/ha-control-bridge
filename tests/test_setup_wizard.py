@@ -54,7 +54,7 @@ class SetupTests(unittest.TestCase):
         self.assertFalse(self.options["remote_enabled"])
     def test_fixed_self_api(self):
         opener=Mock()
-        opener.open.return_value.__enter__.return_value=io.BytesIO(b'{"result":"ok","data":{"options":{}}}')
+        opener.open.return_value=io.BytesIO(b'{"result":"ok","data":{"options":{}}}')
         self.assertEqual(w.request_self("info",token="synthetic",opener=opener),{"options":{}})
         self.assertEqual(opener.open.call_args.args[0].full_url,"http://supervisor/addons/self/info")
         with self.assertRaisesRegex(BridgeError,"SETUP_OPERATION_NOT_ALLOWED"):
