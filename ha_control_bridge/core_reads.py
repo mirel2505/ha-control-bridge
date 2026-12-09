@@ -60,6 +60,8 @@ ADMIN_COMMANDS={
     "labels":"config/label_registry/list","integrations":"config_entries/get",
     "dashboards":"lovelace/dashboards/list","dashboard_config":"lovelace/config",
     "backups":"backup/info",
+    "energy":"energy/get_prefs",
+    **{kind+"_configs":kind+"/list" for kind in ("input_number","input_boolean","input_datetime","input_select","input_button","input_text","timer","counter","schedule")},
 }
 def local_ws(command,parameters,token=None,connect=None):
     if command not in {*ADMIN_COMMANDS.values(),"recorder/statistics_during_period","supervisor/api"}:
