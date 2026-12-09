@@ -29,7 +29,8 @@ class BridgeWriteTests(unittest.TestCase):
     def test_opt_in_and_catalog(self):
         self.assertTrue(self.settings["writes_enabled"])
         names={v["name"]:v for v in definitions(self.settings)}
-        self.assertEqual(len(names),11)
+        self.assertEqual(len(names),12)
+        self.assertIn("bridge_read_core",names)
         self.assertFalse(names["bridge_execute_change"]["annotations"]["readOnlyHint"])
         self.assertTrue(names["bridge_change_status"]["annotations"]["readOnlyHint"])
         self.assertNotIn("bridge_approve_change",names)
