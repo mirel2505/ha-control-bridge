@@ -32,6 +32,11 @@ class SetupTests(unittest.TestCase):
         self.assertRegex(self.options["tailscale_hostname"],r"^ha-control-bridge-[a-f0-9]{8}$")
         with self.assertRaisesRegex(BridgeError,"SETUP_CONFIRMATION_EXPIRED"):
             w.save_fresh(self.fields,self.fake_supervisor)
+    def test_native_default_system_flag_does_not_break_fresh_setup(self):
+        self.options["remote_system_writes_enabled"]=False
+        self.assertTrue(w.fresh(self.options))
+        self.assertTrue(w.save_fresh(self.fields,self.fake_supervisor))
+        self.assertFalse(self.options["remote_system_writes_enabled"])
     def test_enable_write_per_plan_but_no_file_scope(self):
         self.fields["enable_write"]="on"
         w.save_fresh(self.fields,self.fake_supervisor)

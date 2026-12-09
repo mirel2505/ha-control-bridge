@@ -6,6 +6,7 @@
 <small>HA CONTROL / BRIDGE {{BRIDGE_VERSION}}</small><h1>HA Control Bridge</h1>
 <p>Your home. Your data. Your approval.</p>
 {{SETUP_WIZARD}}
+{{YAML_SCOPE}}
 <section class="panel"><h2>1 · Home Assistant connection</h2><p class="status">{{STATUS}}</p><p>Core version: {{CORE}}</p><p><small>Uses the internal Supervisor API. No manually entered token required for this local step.</small></p><form method="get" action="./"><button>Check connection</button></form></section>
 <section class="panel"><h2>2 · Entity discovery</h2>{{COUNTS}}<form method="get" action="./"><label for="entity">Read a sensor, binary sensor or climate entity</label><input id="entity" name="entity" placeholder="sensor.example" required maxlength="165"><button>Read state</button></form>{{ENTITY_RESULT}}</section>
 <section class="panel"><h2>3 · Tailscale connection</h2><p class="status">{{REMOTE_STATUS}}</p><p id="remote-endpoint" style="overflow-wrap:anywhere">{{REMOTE_ENDPOINT}}</p><button type="button" id="copy-endpoint">Copy endpoint</button><p id="endpoint-message" role="status" aria-live="polite"></p><form method="get" action="./"><button>Refresh status</button></form>

@@ -135,6 +135,23 @@ def render_setup():
             '<button type="submit">Save &amp; connect</button></form></section>')
 
 
+def render_yaml_scope():
+    from scope_setup import scope_form
+    try:
+        form=scope_form()
+    except BridgeError:
+        return ""
+    if form is None:return ""
+    return ('<section class="panel"><h2>YAML file permissions</h2>'
+            '<p>Authorize exact existing YAML paths, one per line. No wildcards or secret files. '
+            'Save freezes remote changes until Bridge restarts. Approve or resolve pending plans first.</p>'
+            '<form method="post" action="./yaml-scope" autocomplete="off">'
+            '<input type="hidden" name="nonce" value="'+escape(form["nonce"])+'">'
+            '<label for="yaml-paths">Authorized paths</label>'
+            '<textarea id="yaml-paths" name="paths" rows="5" maxlength="16000">'+escape("\n".join(form["paths"]))+'</textarea>'
+            '<p><label><input type="checkbox" name="consent" value="yes" required> I authorize these exact paths and a Bridge-only restart.</label></p>'
+            '<button type="submit">Save &amp; restart Bridge</button></form></section>')
+
 def render(query, nonce=""):
     status = connection()
     label = "Connected" if status["connected"] else status["error"]
@@ -158,6 +175,7 @@ def render(query, nonce=""):
     return (TEMPLATE.replace("{{SCRIPT_NONCE}}", escape(nonce))
             .replace("{{BRIDGE_VERSION}}", escape(VERSION))
             .replace("{{SETUP_WIZARD}}", render_setup())
+            .replace("{{YAML_SCOPE}}", render_yaml_scope())
             .replace("{{STATUS}}", escape(label))
             .replace("{{CORE}}", escape(core)).replace("{{COUNTS}}", counts)
             .replace("{{ENTITY_RESULT}}", "<pre>" + escape(value) + "</pre>" if value else "")
@@ -209,6 +227,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_payload(403, "Forbidden")
         if self.path == "/setup":
             return self.do_setup()
+        if self.path == "/yaml-scope":
+            return self.do_yaml_scope()
         if self.path != "/approve" or self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/x-www-form-urlencoded":
             return self.send_payload(400, "Invalid local approval")
         try:
@@ -224,6 +244,30 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_payload(200, '<!doctype html><meta charset="utf-8"><p>Decision recorded. <a href="./">Return to Bridge</a></p>', "text/html; charset=utf-8")
         except (ValueError,UnicodeError,BridgeError):
             return self.send_payload(400, "Invalid or expired local approval")
+
+    def do_yaml_scope(self):
+        if self.client_address[0] != INGRESS_IP or self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/x-www-form-urlencoded":
+            return self.send_payload(403,"Invalid local permissions request")
+        try:
+            if len(self.headers.get_all("Content-Length",[]))!=1:raise ValueError()
+            size=int(self.headers["Content-Length"])
+            if not 0<size<=32768:raise ValueError()
+            body=self.rfile.read(size)
+            if len(body)!=size:raise ValueError()
+            fields=parse_qs(body.decode("utf-8"),strict_parsing=True,keep_blank_values=True,max_num_fields=3)
+            if set(fields)!={"nonce","paths","consent"} or any(len(v)!=1 for v in fields.values()):raise ValueError()
+            from scope_setup import save_scope
+            from setup_wizard import request_self
+            save_scope({k:v[0] for k,v in fields.items()})
+        except (ValueError,TypeError,UnicodeError):
+            return self.send_payload(400,"Invalid permission form")
+        except BridgeError as exc:
+            code=str(exc)
+            if not re.fullmatch(r"[A-Z_]{1,80}",code):code="YAML_SCOPE_FAILED"
+            return self.send_payload(409,code)
+        self.send_payload(200,'<!doctype html><meta charset="utf-8"><p>Permissions saved. Remote changes are paused until Bridge restarts. If it does not reconnect, restart only Bridge in Home Assistant.</p><a href="./">Return to Bridge</a>',"text/html; charset=utf-8")
+        try:request_self("restart")
+        except BridgeError:pass
 
     def do_setup(self):
         # Only the local Supervisor ingress path; no remote MCP configuration API.

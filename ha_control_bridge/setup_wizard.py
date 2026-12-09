@@ -55,7 +55,7 @@ def fresh(options):
     expected={
         "remote_enabled":False,"remote_provider":"tailscale","remote_host":"",
         "remote_token":"","remote_entities":[],"remote_writes_enabled":False,
-        "remote_write_scope":"selected","remote_managed_files_enabled":False,"remote_config_writes_enabled":False,"remote_write_entities":[],
+        "remote_write_scope":"selected","remote_managed_files_enabled":False,"remote_config_writes_enabled":False,"remote_system_writes_enabled":False,"remote_write_entities":[],
         "remote_yaml_write_files":[],"tailscale_managed":False,
         "tailscale_hostname":"ha-control-bridge","tailscale_auth_key":"",
     }

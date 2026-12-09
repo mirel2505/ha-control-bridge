@@ -116,7 +116,7 @@ def write_core(op,token=None,opener=None):
 
 class Plans:
     def __init__(self,clock=time.time):
-        self.clock=clock; self.lock=threading.RLock(); self.rows={}; self.system_journal=None
+        self.clock=clock; self.lock=threading.RLock(); self.rows={}; self.system_journal=None; self.scope_change_pending=False
     def _system_row(self,record):
         return {"id":record["id"],"nonce":secrets.token_urlsafe(32),"stage":record["stage"],"expires":record["expires"],
                 "operation":record["operation"],"observed":record["observed"]}
@@ -170,6 +170,7 @@ class Plans:
         return self._save(op)
     def _save(self,op):
         with self.lock:
+            if self.scope_change_pending:raise BridgeError("SCOPE_RESTART_REQUIRED")
             for id in list(self.rows):
                 row=self._row(id)
                 if row["stage"] in {"expired","done","failed","acknowledged_uncertain"} and row["expires"]+TTL<self.clock():del self.rows[id]
@@ -199,6 +200,7 @@ class Plans:
             return self._safe(row)
     def execute(self,settings,id,read=read_core,write=write_core):
         with self.lock:
+            if self.scope_change_pending:raise BridgeError("SCOPE_RESTART_REQUIRED")
             row=self._row(id)
             if row["stage"]=="done":return self._safe(row)
             if row["stage"]!="approved":raise BridgeError("CONFIRMATION_REQUIRED")
