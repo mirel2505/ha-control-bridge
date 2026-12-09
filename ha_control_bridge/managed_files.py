@@ -23,6 +23,30 @@ FORBIDDEN={"custom_components","www","ssl","backups","backup","media","deps","tt
 def enabled(settings):
     return settings.get("managed_files") is True and settings.get("writes_enabled") is True and settings.get("write_scope")=="approved" and settings.get("read_scope")=="all"
 
+def initialize_workspace(uid,gid,root=ROOT,backups=BACKUPS):
+    # Only two fixed directories, never chown existing objects. A failed
+    # initialization disables this optional capability, not the whole app.
+    for path,mode in ((root,0o755),(backups,0o700)):
+        fd=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            created=False
+            try:
+                os.mkdir(path.name,0o700,dir_fd=fd)
+                created=True
+            except FileExistsError:pass
+            child=os.open(path.name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
+            try:
+                if created:
+                    os.fchown(child,uid,gid)
+                    os.fchmod(child,mode)
+                    os.fsync(child);os.fsync(fd)
+                m=os.fstat(child)
+                if m.st_uid!=uid or m.st_gid!=gid or stat.S_IMODE(m.st_mode)!=mode or os.listxattr(child):
+                    raise BridgeError("MANAGED_DIRECTORY_UNSAFE")
+            finally:os.close(child)
+        finally:os.close(fd)
+
+
 def relative(path,directory=False):
     if not isinstance(path,str) or not path.startswith(PREFIX):raise BridgeError("MANAGED_PATH_NOT_ALLOWED")
     name=path[len(PREFIX):]
