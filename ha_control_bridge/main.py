@@ -10,6 +10,7 @@ from pathlib import Path
 import bridge
 import yaml_broker
 import yaml_editor
+import managed_files
 from bridge import Handler, Server
 from mcp_server import RemoteServer, PORT, validate_settings
 from tailscale_provider import DedicatedNode, TunnelError, STATE_DIR, node_host
@@ -58,6 +59,14 @@ def prepare_and_drop(raw):
         meta=backup_dir.lstat()
         if not stat.S_ISDIR(meta.st_mode) or meta.st_uid!=user.pw_uid or meta.st_gid!=user.pw_gid or meta.st_mode&0o077:
             raise RuntimeError("UNSAFE_YAML_BACKUP_DIRECTORY")
+    if (raw.get("remote_enabled") is True and raw.get("remote_writes_enabled") is True
+            and raw.get("remote_managed_files_enabled") is True
+            and raw.get("remote_write_scope")=="approved"
+            and raw.get("remote_extended_read") is True and raw.get("remote_read_scope")=="all"):
+        try:managed_files.initialize_workspace(user.pw_uid,user.pw_gid)
+        except (OSError,bridge.BridgeError):
+            raw["remote_managed_files_enabled"]=False
+            print("Bridge managed workspace: MANAGED_DIRECTORY_UNSAFE",flush=True)
     os.setgroups([])
     os.setgid(user.pw_gid)
     os.setuid(user.pw_uid)
