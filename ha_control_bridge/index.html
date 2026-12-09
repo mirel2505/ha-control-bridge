@@ -3,11 +3,15 @@
 <title>HA Control Bridge</title><style>
 :root{color-scheme:light dark}body{font:15px system-ui,sans-serif;margin:0;padding:18px;max-width:760px;margin-inline:auto}h1{font-size:27px;letter-spacing:-.04em;margin:6px 0}h2{font-size:17px;margin:0 0 8px}p{line-height:1.45;margin:8px 0}small{opacity:.75}.panel{border:1px solid #80808066;border-radius:13px;padding:16px;margin-top:12px}.status{font-weight:700}button,input{font:inherit;padding:9px;border-radius:8px;border:1px solid #80808088}button{background:#16766a;color:white;cursor:pointer}input{max-width:95%;box-sizing:border-box;width:100%;margin:8px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}ul{padding-left:20px}a{color:inherit}
 </style></head><body>
-<small>HA CONTROL / BRIDGE 0.5.0</small><h1>HA Control Bridge</h1>
+<small>HA CONTROL / BRIDGE {{BRIDGE_VERSION}}</small><h1>HA Control Bridge</h1>
 <p>Your home. Your data. Your approval.</p>
 <section class="panel"><h2>1 · Home Assistant connection</h2><p class="status">{{STATUS}}</p><p>Core version: {{CORE}}</p><p><small>Uses the internal Supervisor API. No manually entered token required for this local step.</small></p><form method="get" action="./"><button>Check connection</button></form></section>
 <section class="panel"><h2>2 · Entity discovery</h2>{{COUNTS}}<form method="get" action="./"><label for="entity">Read a sensor, binary sensor or climate entity</label><input id="entity" name="entity" placeholder="sensor.example" required maxlength="165"><button>Read state</button></form>{{ENTITY_RESULT}}</section>
-<section class="panel"><h2>3 · Remote connection</h2><p class="status">{{REMOTE_STATUS}}</p><p style="overflow-wrap:anywhere">{{REMOTE_ENDPOINT}}</p><p>Use the app Configuration tab to select a dedicated Tailscale node or an external HTTPS proxy. Pair first with remote_enabled off, then configure the Bridge token and allowed entities before enabling remote access.</p><form method="get" action="./"><button>Refresh status</button></form><small>External reachability is not verified by this panel. Remote writes are disabled unless separately enabled; every write requires local approval.</small></section>
+<section class="panel"><h2>3 · Tailscale connection</h2><p class="status">{{REMOTE_STATUS}}</p><p id="remote-endpoint" style="overflow-wrap:anywhere">{{REMOTE_ENDPOINT}}</p><button type="button" id="copy-endpoint">Copy endpoint</button><p id="endpoint-message" role="status" aria-live="polite"></p><form method="get" action="./"><button>Refresh status</button></form>
+<details><summary>First-time setup</summary>
+<ol><li><a href="https://login.tailscale.com/start" target="_blank" rel="noopener noreferrer">Create or sign in to a Tailscale account</a>.</li><li><a href="https://login.tailscale.com/admin/settings/keys" target="_blank" rel="noopener noreferrer">Generate a Tailscale auth key</a>. Use a dedicated short-lived key. Ensure HTTPS and Funnel are permitted in your tailnet.</li><li>Generate a Bridge token below. In the app Configuration tab, enter both credentials and enable the managed Tailscale connection. Turn remote access on only when you intend to publish the token-protected MCP endpoint.</li><li>Save and restart the app. Copy the discovered endpoint and pair with your own HA Control panel.</li></ol><p><a href="https://tailscale.com/kb/1223/funnel" target="_blank" rel="noopener noreferrer">Funnel setup and requirements</a></p></details>
+<details><summary>Advanced connection options</summary><p>Existing custom HTTPS and Cloudflare configurations remain supported as externally configured transports. Their settings remain available in the app Configuration tab.</p></details>
+<small>External reachability is not verified by this panel. Every remote write requires explicit local approval.</small></section>
 <section class="panel"><h2>4 · Secure token generator</h2>
 <p>Generate a new 256-bit Bridge token in this browser. Paste it into <strong>remote_token</strong> in the app Configuration tab. Generating does not change or activate the current configuration.</p>
 <button type="button" id="generate-token">Generate secure token</button>
@@ -25,6 +29,20 @@
 const box = document.getElementById("token-box");
 const field = document.getElementById("generated-token");
 const message = document.getElementById("token-message");
+document.getElementById("copy-endpoint").addEventListener("click", async () => {
+  const value = document.getElementById("remote-endpoint").textContent.trim();
+  const result = document.getElementById("endpoint-message");
+  if (!value.startsWith("https://") || !value.endsWith("/mcp")) {
+    result.textContent = "No endpoint discovered yet.";
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(value);
+    result.textContent = "Endpoint copied.";
+  } catch (_) {
+    result.textContent = "Copy the endpoint displayed above.";
+  }
+});
 document.getElementById("generate-token").addEventListener("click", () => {
   try {
     const bytes = new Uint8Array(32);
