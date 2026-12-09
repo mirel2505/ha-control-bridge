@@ -37,11 +37,12 @@ class ConfigReadTests(unittest.TestCase):
         for domain,platform in (("automation","automation"),("script","script"),("scene","homeassistant")):
             with self.subTest(domain=domain):
                 entity=domain+".renamed"
-                ws=Mock(return_value=[{"entity_id":entity,"unique_id":"original_key","platform":platform}])
+                ws=Mock(return_value={"entity_id":entity,"unique_id":"original_key","platform":platform})
                 data={"alias":"Demo","sequence":[{"action":"input_number.set_value","target":{"entity_id":"input_number.demo"},"data":{"value":50,"password":"synthetic"}}],"description":"synthetic","message":"synthetic","entities":{"light.demo":{"state":"on","brightness":100},"input_text.demo":{"state":"synthetic"}}}
                 if domain!="script":data["id"]="original_key"
                 read=Mock(return_value=data)
                 result=admin_read(SETTINGS,{"dataset":domain+"_config","entity_id":entity},ws,read)
+                self.assertEqual(ws.call_args.args,("config/entity_registry/get",{"entity_id":entity}))
                 self.assertEqual(read.call_args.args,("config/"+domain+"/config/original_key",))
                 self.assertEqual(result["config_id"],"original_key")
                 self.assertFalse(result["editable"])
@@ -54,9 +55,9 @@ class ConfigReadTests(unittest.TestCase):
             with self.assertRaises(BridgeError):admin_read(SETTINGS,args,ws,read)
         with self.assertRaises(BridgeError):admin_read({**SETTINGS,"read_scope":"selected"},{"dataset":"energy"},ws,read)
         ws.assert_not_called();read.assert_not_called()
-        for rows in ([{"entity_id":"automation.demo","unique_id":"../bad","platform":"automation"}],[{"entity_id":"automation.demo","unique_id":"good","platform":"mqtt"}],[]):
+        for entry in ({"entity_id":"automation.demo","unique_id":"../bad","platform":"automation"},{"entity_id":"automation.demo","unique_id":"good","platform":"mqtt"},None):
             with self.assertRaisesRegex(BridgeError,"CONFIG_ID_UNVERIFIED"):
-                admin_read(SETTINGS,{"dataset":"automation_config","entity_id":"automation.demo"},lambda *_:rows,read)
+                admin_read(SETTINGS,{"dataset":"automation_config","entity_id":"automation.demo"},lambda *_:entry,read)
         read.assert_not_called()
         with self.assertRaises(BridgeError):local_ws("energy/save_prefs",{},token="synthetic",connect=ws)
         with self.assertRaises(BridgeError):local_ws("input_number/list",{"data":{}},token="synthetic",connect=ws)
