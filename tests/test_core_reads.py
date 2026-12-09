@@ -71,7 +71,7 @@ class CoreReads(unittest.TestCase):
         msg={"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bridge_read_core","arguments":{"dataset":"core"}}}
         with patch("mcp_server.core_read",return_value={"dataset":"core","result":{}}) as read:
             self.assertFalse(dispatch(msg,settings)["result"]["isError"])
-            self.assertTrue(dispatch(msg,{**settings,"core_reads":False})["result"]["isError"])
+            self.assertIn("error",dispatch(msg,{**settings,"core_reads":False}))
             read.assert_called_once()
 
 if __name__=="__main__":unittest.main()
