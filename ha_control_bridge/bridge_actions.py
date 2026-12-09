@@ -119,7 +119,7 @@ class Plans:
         self.clock=clock; self.lock=threading.RLock(); self.rows={}; self.system_journal=None; self.scope_change_pending=False
     def _system_row(self,record):
         return {"id":record["id"],"nonce":secrets.token_urlsafe(32),"stage":record["stage"],"expires":record["expires"],
-                "operation":record["operation"],"observed":record["observed"]}
+                "operation":record["operation"],"observed":record["observed"],"_projected":True}
     def attach_system_journal(self,journal):
         # Startup only: local approvals are never persisted or replayed.
         with self.lock:
@@ -146,7 +146,8 @@ class Plans:
         if row["stage"] in {"pending","approved"} and row["expires"]<=self.clock():row["stage"]="expired"
         return row
     def _safe(self,row):
-        result={k:copy.deepcopy(v) for k,v in row.items() if k!="nonce"}
+        result={k:copy.deepcopy(v) for k,v in row.items() if k not in ("nonce","_projected")}
+        if row.get("_projected"):return result
         if result["operation"].get("kind")=="yaml":
             result["operation"].pop("prior",None);result["operation"].pop("desired",None)
         elif result["operation"].get("kind")=="managed_file":
@@ -191,9 +192,8 @@ class Plans:
             if row["stage"]=="pending" and decision in {"approve","reject"}:
                 row["stage"]="approved" if decision=="approve" else "failed"
             elif row["stage"]=="uncertain" and decision=="acknowledge":
-                if row["operation"].get("kind")=="system":
-                    if self.system_journal is None:raise BridgeError("SYSTEM_JOURNAL_UNAVAILABLE")
-                    self.system_journal.acknowledge(id)
+                if self.system_journal is not None:self.system_journal.acknowledge(id)
+                elif row["operation"].get("kind")=="system":raise BridgeError("SYSTEM_JOURNAL_UNAVAILABLE")
                 row["stage"]="acknowledged_uncertain"
             else:raise BridgeError("PLAN_CONSUMED")
             row["nonce"]=secrets.token_urlsafe(32)
@@ -208,6 +208,14 @@ class Plans:
             op=copy.deepcopy(row["operation"])
             row["stage"]="running"
         stage="failed"
+        recorded=False
+        def begin():
+            nonlocal recorded
+            if self.system_journal is not None:
+                self.system_journal.begin_projected(id,self._safe(row)["operation"],row["expires"])
+                recorded=True
+        def finish(observed):
+            if recorded:self.system_journal.finish(id,"done",observed)
         try:
             if op["kind"]=="system":
                 import system_operations
@@ -232,8 +240,10 @@ class Plans:
                 import config_editor
                 editor={"yaml":yaml_editor,"managed_file":managed_files,"configuration":config_editor}[op["kind"]]
                 if row["expires"]<=self.clock():raise BridgeError("PLAN_EXPIRED")
+                begin()
                 stage="uncertain"
                 observed=editor.apply(settings,op,id)
+                finish(observed)
                 stage="done"
                 with self.lock:row["observed"]=observed
                 return {**self._safe(row),"stage":stage}
@@ -241,6 +251,7 @@ class Plans:
             if op["kind"]!="none":args["value"]=op["desired"]
             if operation(settings,args,read)!=op:raise BridgeError("STATE_CHANGED")
             if row["expires"]<=self.clock():raise BridgeError("PLAN_EXPIRED")
+            begin()
             stage="uncertain"
             write(op)
             observed=read("states/"+op["entity_id"])
@@ -249,11 +260,17 @@ class Plans:
                 value=observed_value(observed,op["kind"])
             except (KeyError,ValueError,TypeError):raise BridgeError("WRITE_UNVERIFIED") from None
             if (numeric(op["desired"]) and not numeric(value)) or value!=op["desired"]:raise BridgeError("WRITE_UNVERIFIED")
+            finish(value)
             stage="done"
             with self.lock: row["observed"]=value
             return {**self._safe(row),"stage":stage,"observed":value}
         finally:
             with self.lock:
                 row["stage"]=stage
+                if recorded and stage=="uncertain":
+                    # If the durable state cannot be updated, the running intent
+                    # still survives restart and blocks further writes.
+                    try:self.system_journal.finish(id,"uncertain",None)
+                    except BridgeError:pass
 
 PLANS=Plans()

@@ -96,3 +96,47 @@ class BridgeWriteTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+class DurableWriteTests(BridgeWriteTests):
+    def test_interrupted_entity_write_survives_restart(self):
+        import tempfile
+        from system_journal import Journal
+        with tempfile.TemporaryDirectory() as d:
+            journal=Journal(d)
+            self.plans.attach_system_journal(journal)
+            p=self.prepare();self.approve(p)
+            def interrupted(_):
+                self.calls+=1
+                raise BridgeError("WRITE_UNVERIFIED")
+            with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):
+                self.plans.execute(self.settings,p["id"],self.read,interrupted)
+            restarted=Plans(lambda:self.now)
+            restarted.attach_system_journal(Journal(d))
+            self.assertEqual(restarted.status(p["id"])["stage"],"uncertain")
+            with self.assertRaisesRegex(BridgeError,"PLAN_BLOCKED"):
+                restarted.prepare(self.settings,self.args,self.read)
+            local=restarted.local_pending()[0]
+            restarted.local_decision(p["id"],local["nonce"],"acknowledge")
+            self.assertEqual(Journal(d).status(p["id"])["stage"],"acknowledged_uncertain")
+            self.assertEqual(self.calls,1)
+    def test_recovered_running_projection_and_no_raw_yaml(self):
+        import tempfile
+        from system_journal import Journal
+        with tempfile.TemporaryDirectory() as d:
+            j=Journal(d)
+            op={"kind":"managed_file","action":"copy_file","path":"ha_control_managed/a.yaml","destination":"ha_control_managed/b.yaml","prior_hash":"a"*64,"desired_hash":"a"*64}
+            j.begin_projected("a"*32,op,1300)
+            restarted=Plans(lambda:self.now);restarted.attach_system_journal(Journal(d))
+            self.assertEqual(restarted.status("a"*32)["operation"],op)
+            self.assertEqual(restarted.status("a"*32)["stage"],"uncertain")
+            self.assertNotIn("_projected",restarted.status("a"*32))
+            with self.assertRaises(BridgeError):j.begin_projected("b"*32,{"kind":"yaml","prior":"raw"},1300)
+    def test_durable_completion_no_replay_after_restart(self):
+        import tempfile
+        from system_journal import Journal
+        with tempfile.TemporaryDirectory() as d:
+            self.plans.attach_system_journal(Journal(d))
+            p=self.prepare();self.approve(p);self.plans.execute(self.settings,p["id"],self.read,self.write)
+            restarted=Plans(lambda:self.now);restarted.attach_system_journal(Journal(d))
+            self.assertEqual(restarted.execute(self.settings,p["id"],self.read,self.write)["observed"],7)
+            self.assertEqual(self.calls,1)

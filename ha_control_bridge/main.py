@@ -85,7 +85,7 @@ def prepare_and_drop(raw):
         except (OSError,RuntimeError):
             raw["remote_config_writes_enabled"]=False
             print("Bridge config backup directory unavailable",flush=True)
-    if raw.get("remote_system_writes_enabled") is True or SYSTEM_DIR.exists() or SYSTEM_DIR.is_symlink():
+    if raw.get("remote_writes_enabled") is True or raw.get("remote_system_writes_enabled") is True or SYSTEM_DIR.exists() or SYSTEM_DIR.is_symlink():
         try:
             try:
                 SYSTEM_DIR.mkdir(mode=0o700)
@@ -228,7 +228,7 @@ def main():
     except BaseException:
         if broker:broker.close()
         raise
-    if raw.get("remote_system_writes_enabled") is True or SYSTEM_DIR.exists() or SYSTEM_DIR.is_symlink():
+    if raw.get("remote_writes_enabled") is True or raw.get("remote_system_writes_enabled") is True or SYSTEM_DIR.exists() or SYSTEM_DIR.is_symlink():
         try:PLANS.attach_system_journal(Journal(SYSTEM_DIR))
         except (OSError,bridge.BridgeError,ValueError):
             raw["remote_system_writes_enabled"]=False

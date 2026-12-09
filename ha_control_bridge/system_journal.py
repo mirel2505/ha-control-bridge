@@ -13,7 +13,7 @@ from bridge import BridgeError
 from system_operations import parse, PLAN
 
 MAX_RECORDS=500
-MAX_JSON=4096
+MAX_JSON=65536
 
 def fail(code):raise BridgeError(code)
 
@@ -64,7 +64,12 @@ class Journal:
     def begin(self,id,args,prior,expires):
         if not isinstance(id,str) or not PLAN.fullmatch(id):fail("INVALID_ARGUMENTS")
         if type(expires) is not int or expires<=0:fail("INVALID_ARGUMENTS")
-        op=encoded({"kind":"system",**parse(args),"prior":prior})
+        self.begin_projected(id,{"kind":"system",**parse(args),"prior":prior},expires)
+    def begin_projected(self,id,operation,expires):
+        if not isinstance(id,str) or not PLAN.fullmatch(id) or type(expires) is not int or expires<=0 or not isinstance(operation,dict):fail("INVALID_ARGUMENTS")
+        # Internal caller passes the public projection, never raw YAML, file content or approval nonce.
+        if operation.get("kind") in ("yaml","managed_file") and any(k in operation for k in ("prior","desired","content")):fail("INVALID_ARGUMENTS")
+        op=encoded(operation)
         with self._transaction() as db:
             if db.execute("SELECT 1 FROM operations WHERE id=?",(id,)).fetchone():fail("PLAN_CONSUMED")
             if db.execute("SELECT 1 FROM operations WHERE stage IN ('running','uncertain') LIMIT 1").fetchone():fail("PLAN_BLOCKED")
