@@ -43,10 +43,24 @@ class BrokerTests(unittest.TestCase):
         self.assertIsNone(b.start({},self.root))
         raw={"remote_enabled":True,"remote_writes_enabled":True,"remote_extended_read":True,"remote_yaml_files":["*"],"remote_yaml_write_files":["*"]}
         self.assertIsNone(b.start(raw,self.root))
+    def test_existing_unsafe_content_is_never_replaced(self):
+        old=b"shell_command: {demo: whoami}"
+        self.file.write_bytes(old)
+        with self.assertRaisesRegex(BridgeError,"YAML_EDIT_UNSAFE"):
+            b.handle(self.root,self.scope,self.request(expected=y.digest(old)))
+        self.assertEqual(self.file.read_bytes(),old)
+    def test_extended_metadata_is_not_silently_discarded(self):
+        try:os.setxattr(self.file,"user.ha_test",b"preserve")
+        except OSError:self.skipTest("filesystem does not support user xattrs")
+        with self.assertRaisesRegex(BridgeError,"YAML_METADATA_UNSUPPORTED"):
+            b.handle(self.root,self.scope,self.request())
+        self.assertEqual(os.getxattr(self.file,"user.ha_test"),b"preserve")
+        self.assertEqual(self.file.read_bytes(),b"value: 1")
     @unittest.skipUnless(os.geteuid()==0,"requires root container for real cross-UID test")
     def test_unprivileged_caller_preserves_foreign_owner_and_mode(self):
         self.root.chmod(0o755)
-        os.chown(self.file,65534,65534);self.file.chmod(0o640)
+        os.chown(self.file,65534,65534);self.file.chmod(0o644)
+        backups=self.root/"backup";backups.mkdir(mode=0o700);os.chown(backups,12345,12345)
         raw={"remote_enabled":True,"remote_writes_enabled":True,"remote_extended_read":True,"remote_yaml_files":["*"],"remote_yaml_write_files":["test.yaml"]}
         broker=b.start(raw,self.root)
         self.assertIsNotNone(broker)
@@ -56,9 +70,14 @@ class BrokerTests(unittest.TestCase):
                 try:
                     os.setgroups([]);os.setgid(12345);os.setuid(12345)
                     assert os.geteuid()==12345 and not os.access(self.root,os.W_OK)
-                    broker.preflight("test.yaml",self.hash)
-                    broker.replace("test.yaml",self.hash,b"value: 2")
-                    broker.replace("test.yaml",y.digest(b"value: 2"),b"value: 1")
+                    y.ROOT=self.root;y.FILESYSTEM_BROKER=broker
+                    settings={"writes_enabled":True,"yaml_write_files":self.scope}
+                    op=y.operation(settings,{"path":"test.yaml","sha256":self.hash,"content":"value: 2"},self.root)
+                    result=y.apply(settings,op,"a"*32,self.root,backups,lambda:True)
+                    assert result["backup_id"]=="a"*32
+                    assert self.file.read_bytes()==b"value: 2"
+                    restore=y.restore_operation(settings,{"backup_id":"a"*32},self.root,backups)
+                    y.apply(settings,restore,"b"*32,self.root,backups,lambda:True)
                     try:broker.replace("other.yaml",self.hash,b"value: 3")
                     except BridgeError as e:assert str(e)=="YAML_WRITE_NOT_ALLOWED"
                     else:raise AssertionError("scope bypass")
@@ -69,7 +88,7 @@ class BrokerTests(unittest.TestCase):
             self.assertEqual(os.waitstatus_to_exitcode(status),0)
             self.assertEqual(self.file.read_bytes(),b"value: 1")
             m=self.file.stat()
-            self.assertEqual((m.st_uid,m.st_gid,m.st_mode&0o777),(65534,65534,0o640))
+            self.assertEqual((m.st_uid,m.st_gid,m.st_mode&0o777),(65534,65534,0o644))
         finally:broker.close()
 
 if __name__=="__main__":unittest.main()
