@@ -55,7 +55,7 @@ def history_row(row,entity):
 
 # This internal allowlist is not a remote MCP argument.
 ADMIN_COMMANDS={
-    "entities":"config/entity_registry/list","devices":"config/device_registry/list",
+    "entities":"config/entity_registry/list","entity_detail":"config/entity_registry/get","devices":"config/device_registry/list",
     "areas":"config/area_registry/list","floors":"config/floor_registry/list",
     "labels":"config/label_registry/list","integrations":"config_entries/get",
     "dashboards":"lovelace/dashboards/list","dashboard_config":"lovelace/config",
@@ -71,7 +71,10 @@ def local_ws(command,parameters,token=None,connect=None):
     if command=="supervisor/api" and (set(parameters)!={"endpoint","method"} or parameters.get("method")!="get" or parameters.get("endpoint") not in ("/supervisor/info","/os/info","/host/info","/core/stats","/supervisor/stats","/addons")):
         raise BridgeError("OPERATION_NOT_ALLOWED")
     if command in ADMIN_COMMANDS.values():
-        if command=="lovelace/config":
+        if command=="config/entity_registry/get":
+            if set(parameters)!={"entity_id"} or not isinstance(parameters["entity_id"],str) or not re.fullmatch(r"(automation|script|scene)\.[a-z0-9_]{1,150}",parameters["entity_id"]) or SECRET.search(parameters["entity_id"]):
+                raise BridgeError("INVALID_ARGUMENTS")
+        elif command=="lovelace/config":
             if set(parameters)!={"url_path"} or (parameters["url_path"] is not None and (not isinstance(parameters["url_path"],str) or not re.fullmatch(r"[a-z0-9_-]{1,80}",parameters["url_path"]) or SECRET.search(parameters["url_path"]))):
                 raise BridgeError("INVALID_ARGUMENTS")
         elif parameters:raise BridgeError("INVALID_ARGUMENTS")
