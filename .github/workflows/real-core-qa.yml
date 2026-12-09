@@ -1,0 +1,46 @@
+name: Candidate real Core QA
+on:
+  push:
+    branches: ['development/0.6.0']
+    paths: ['.github/workflows/real-core-qa.yml','qa/real_core.py']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build candidate Bridge
+        run: docker build -t bridge-candidate-qa ha_control_bridge
+      - name: Create isolated Core fixture
+        run: |
+          config="$RUNNER_TEMP/bridge-core-qa"
+          mkdir -p "$config"
+          cat > "$config/configuration.yaml" <<'YAML'
+          default_config:
+          automation: !include automations.yaml
+          script: !include scripts.yaml
+          scene: !include scenes.yaml
+          input_number: !include qa_numbers.yaml
+          input_boolean:
+            qa_switch:
+              name: QA Switch
+              initial: false
+          YAML
+          printf '[]\n' > "$config/automations.yaml"
+          printf '{}\n' > "$config/scripts.yaml"
+          printf '[]\n' > "$config/scenes.yaml"
+          printf 'qa_number:\n  name: QA Number\n  min: 0\n  max: 10\n  step: 1\n  initial: 5\n' > "$config/qa_numbers.yaml"
+          docker run -d --name bridge-core-qa -p 127.0.0.1:18123:8123 -v "$config:/config" ghcr.io/home-assistant/home-assistant:2026.11.3
+      - name: Exercise packaged Bridge against real Core
+        run: |
+          docker run --rm --network host -e PYTHONPATH=/app -e GITHUB_ACTIONS=true -e HA_DISPOSABLE_BRIDGE_QA=1 -v "$RUNNER_TEMP/bridge-core-qa:/fixture" -v "$PWD/qa:/qa:ro" bridge-candidate-qa python -B /qa/real_core.py
+      - name: Destroy isolated fixture
+        if: always()
+        run: |
+          docker rm -f bridge-core-qa || true
+          sudo rm -rf "$RUNNER_TEMP/bridge-core-qa"
