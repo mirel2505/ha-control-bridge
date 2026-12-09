@@ -6,6 +6,7 @@ from datetime import datetime, timezone, timedelta
 import json
 import os
 import re
+import time
 from urllib.request import Request, build_opener, ProxyHandler
 from urllib.error import HTTPError, URLError
 from bridge import BridgeError, BASE, NoRedirect
@@ -57,11 +58,21 @@ def post(path,data,timeout=15,token=None,opener=None):
     except (HTTPError,URLError,OSError,TimeoutError):fail("SYSTEM_REQUEST_FAILED")
     except (ValueError,UnicodeError,RecursionError):fail("INVALID_UPSTREAM_RESPONSE")
 
-def app_state(target,ws):
+def app_state(target,ws,*,readback=False):
     v=ws("supervisor/api",{"endpoint":"/addons/"+target+"/info","method":"get"})
-    if not isinstance(v,dict) or v.get("slug")!=target or v.get("state") not in ("started","stopped") or v.get("system_managed") is not False or not isinstance(v.get("version"),str) or not 1<=len(v["version"])<=80 or safe_text(v["version"])==REDACTED:
+    if not isinstance(v,dict) or v.get("slug")!=target or v.get("state") not in (("started","stopped","startup","stopping","error","unknown") if readback else ("started","stopped")) or v.get("system_managed") is not False or not isinstance(v.get("version"),str) or not 1<=len(v["version"])<=80 or safe_text(v["version"])==REDACTED:
         fail("STATE_UNAVAILABLE")
     return {"slug":target,"state":v["state"],"version":v["version"]}
+
+def verify_app_state(target,expected,ws):
+    # A successful service response does not imply the final app state has
+    # already been published. Only reads are repeated. An actual error is
+    # never accepted as success; only the requested stable state qualifies.
+    for attempt in range(4):
+        observed=app_state(target,ws,readback=True)
+        if observed["state"]==expected:return observed
+        if attempt<3:time.sleep(1)
+    fail("WRITE_UNVERIFIED")
 
 def integration_state(target,ws):
     data=ws("config_entries/get_single",{"entry_id":target})
@@ -112,8 +123,7 @@ def dispatch(args,id,ws=_exchange,send=post,now=None):
         return "done",{"backup":slug,"verification":"service_response_and_inventory",**observed}
     if action.startswith("app_"):
         send("services/hassio/addon_"+action[4:],{"addon":op["target"]})
-        observed=app_state(op["target"],ws)
-        if observed["state"]!=("stopped" if action=="app_stop" else "started"):fail("WRITE_UNVERIFIED")
+        observed=verify_app_state(op["target"],"stopped" if action=="app_stop" else "started",ws)
         return ("uncertain" if action=="app_restart" else "done"),{**observed,"restart_verified":False}
     if action=="reload_integration":
         result=send("config/config_entries/entry/"+op["target"]+"/reload",{})

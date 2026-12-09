@@ -61,6 +61,29 @@ class SystemTests(unittest.TestCase):
         self.assertEqual(stage,"done");self.assertNotIn("data",obs)
         with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):s.dispatch({"action":"reload_integration","target":"demo"},ID,ws,Mock(return_value={"require_restart":True}))
 
+class AppReadbackTests(unittest.TestCase):
+    def test_transient_error_followed_by_stopped_never_reissues_write(self):
+        from unittest.mock import patch
+        row={"slug":"demo","version":"1.0","system_managed":False}
+        ws=Mock(side_effect=[{**row,"state":"error"},{**row,"state":"stopping"},{**row,"state":"stopped"}])
+        send=Mock()
+        with patch("system_operations.time.sleep"):
+            stage,obs=s.dispatch({"action":"app_stop","target":"demo"},ID,ws,send,NOW)
+        self.assertEqual((stage,obs["state"]),("done","stopped"))
+        send.assert_called_once_with("services/hassio/addon_stop",{"addon":"demo"})
+        self.assertEqual(ws.call_count,3)
+    def test_persistent_error_and_invalid_identity_fail_closed(self):
+        from unittest.mock import patch
+        row={"slug":"demo","version":"1.0","system_managed":False,"state":"error"}
+        ws=Mock(return_value=row);send=Mock()
+        with patch("system_operations.time.sleep"):
+            with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):s.dispatch({"action":"app_stop","target":"demo"},ID,ws,send,NOW)
+        self.assertEqual(ws.call_count,4);send.assert_called_once()
+        with self.assertRaisesRegex(BridgeError,"STATE_UNAVAILABLE"):s.inspect({"action":"app_stop","target":"demo"},ws=ws)
+        ws.reset_mock();send.reset_mock();ws.return_value={**row,"slug":"other"}
+        with self.assertRaisesRegex(BridgeError,"STATE_UNAVAILABLE"):s.dispatch({"action":"app_stop","target":"demo"},ID,ws,send,NOW)
+        ws.assert_called_once();send.assert_called_once()
+
 class JournalTests(unittest.TestCase):
     def test_restart_no_replay_and_local_ack(self):
         with tempfile.TemporaryDirectory() as d:
