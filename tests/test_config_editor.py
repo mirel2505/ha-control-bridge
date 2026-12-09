@@ -1,0 +1,89 @@
+import sys
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock,patch
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"ha_control_bridge"))
+import config_editor as c
+from bridge import BridgeError
+from bridge_actions import Plans
+from mcp_server import definitions,validate_settings
+
+SETTINGS={"writes_enabled":True,"read_scope":"all","write_scope":"approved","config_writes":True}
+SCRIPT={"alias":"Demo","sequence":[{"action":"input_number.set_value","target":{"entity_id":"input_number.demo"},"data":{"value":50}}],"mode":"single"}
+AUTO={"alias":"Demo","triggers":[{"trigger":"time","at":"12:00:00"}],"actions":[{"action":"light.turn_on","target":{"entity_id":"light.demo"}}]}
+SCENE={"name":"Demo","entities":{"light.demo":"on"}}
+class ConfigEditor(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.backups=Path(self.temp.name)
+        self.backups.chmod(0o700)
+        self.rows={}
+        self.calls=[]
+        self.seq=0
+    def io(self,domain,id,method="GET",value=None):
+        self.calls.append((domain,id,method))
+        key=(domain,id)
+        if method=="GET":return self.rows.get(key)
+        if method=="POST":self.rows[key]=value
+        if method=="DELETE":self.rows.pop(key)
+    def execute(self,op):
+        self.seq+=1
+        id=f"{self.seq:032x}"
+        return c.apply(SETTINGS,op,id,self.io,self.backups)
+    def plan(self,domain,action,value=None):
+        return c.operation(SETTINGS,{"domain":domain,"config_id":"demo","operation":action,**({} if action=="delete" else {"configuration":json.dumps(value)})},self.io)
+    def restore(self,id):
+        return self.execute(c.restore_operation(SETTINGS,{"backup_id":id},self.io,self.backups))
+    def test_create_update_delete_restore(self):
+        for domain,value in (("automation",AUTO),("script",SCRIPT),("scene",SCENE)):
+            with self.subTest(domain=domain):
+                created=self.execute(self.plan(domain,"create",value))
+                key="name" if domain=="scene" else "alias"
+                changed={**value,key:"Updated"}
+                updated=self.execute(self.plan(domain,"update",changed))
+                self.assertEqual(updated["configuration"],changed)
+                self.restore(updated["backup_id"])
+                self.assertEqual(self.rows[(domain,"demo")],value)
+                deleted=self.execute(self.plan(domain,"delete"))
+                self.assertIsNone(deleted["configuration"])
+                self.restore(deleted["backup_id"])
+                self.assertEqual(self.rows[(domain,"demo")],value)
+                self.restore(created["backup_id"])
+                self.assertNotIn((domain,"demo"),self.rows)
+        self.assertTrue(all(x.stat().st_mode&0o777==0o600 for x in self.backups.iterdir()))
+    def test_reject_unsafe_configuration_and_stale_plan(self):
+        for value in ({"alias":"Demo","sequence":[{"action":"shell_command.demo","target":{"entity_id":"shell_command.demo"}}]}, {**SCRIPT,"extra":"synthetic"}, {**SCRIPT,"sequence":[{"action":"input_number.set_value","target":{"entity_id":"input_number.demo"},"data":{"value":"{{ 50 }}"}}]}):
+            with self.assertRaises(BridgeError):self.plan("script","create",value)
+        op=self.plan("script","create",SCRIPT)
+        self.rows[("script","demo")]=SCRIPT
+        with self.assertRaises(BridgeError):self.execute(op)
+        self.assertTrue(all(x[2]=="GET" for x in self.calls))
+        self.rows[("script","demo")]={**SCRIPT,"variables":{"secret":"synthetic"}}
+        with self.assertRaisesRegex(BridgeError,"INVALID_CONFIGURATION"):self.plan("script","delete")
+    def test_unverified_write_cannot_restore(self):
+        op=self.plan("script","create",SCRIPT)
+        def io(domain,id,method="GET",value=None):
+            return None
+        with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):
+            c.apply(SETTINGS,op,"a"*32,io,self.backups)
+        with self.assertRaisesRegex(BridgeError,"BACKUP_INVALID"):
+            c.restore_operation(SETTINGS,{"backup_id":"a"*32},self.io,self.backups)
+    def test_local_approval_and_scope(self):
+        op=self.plan("script","create",SCRIPT)
+        plans=Plans()
+        with patch("config_editor.operation",return_value=op):p=plans.prepare_config(SETTINGS,{})
+        with self.assertRaisesRegex(BridgeError,"CONFIRMATION_REQUIRED"):plans.execute(SETTINGS,p["id"])
+        plans.local_decision(p["id"],plans.local_pending()[0]["nonce"],"approve")
+        with patch("config_editor.apply",return_value={"configuration":SCRIPT,"backup_id":p["id"],"verified":True}) as apply:
+            self.assertEqual(plans.execute(SETTINGS,p["id"])["stage"],"done")
+            self.assertEqual(plans.execute(SETTINGS,p["id"])["stage"],"done")
+            apply.assert_called_once()
+        with self.assertRaisesRegex(BridgeError,"CONFIG_WRITES_DISABLED"):c.read_config({**SETTINGS,"config_writes":False},{"domain":"script","config_id":"demo"},self.io)
+        raw={"remote_enabled":True,"remote_provider":"tailscale","remote_host":"demo.example.ts.net","remote_token":"a"*64,"remote_entities":[],"remote_extended_read":True,"remote_read_scope":"all","remote_writes_enabled":True,"remote_write_scope":"approved","remote_config_writes_enabled":True}
+        settings=validate_settings(raw)
+        self.assertIn("bridge_prepare_config_change",[x["name"] for x in definitions(settings)])
+        self.assertNotIn("bridge_prepare_config_change",[x["name"] for x in definitions({**settings,"config_writes":False})])
+if __name__=="__main__":unittest.main()
