@@ -118,7 +118,7 @@ def preflight(root,path,expected,*,preserve_owner=False):
             meta=os.fstat(src)
             if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or (meta.st_uid!=os.geteuid() and not preserve_owner) or meta.st_size>MAX_EDIT or meta.st_mode&0o7000:
                 raise BridgeError("YAML_PERMISSION_OR_FILE_TYPE")
-            if preserve_owner and os.listxattr(src):raise BridgeError("YAML_METADATA_UNSUPPORTED")
+            if os.listxattr(src):raise BridgeError("YAML_METADATA_UNSUPPORTED")
             with os.fdopen(src,"rb",closefd=False) as stream:
                 old=stream.read(MAX_EDIT+1)
         finally:os.close(src)
@@ -140,7 +140,7 @@ def atomic_replace(root,path,expected,data,*,preserve_owner=False):
             meta=os.fstat(src)
             if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or (meta.st_uid!=os.geteuid() and not preserve_owner) or meta.st_size>MAX_EDIT or meta.st_mode&0o7000:
                 raise BridgeError("YAML_PERMISSION_OR_FILE_TYPE")
-            if preserve_owner and os.listxattr(src):raise BridgeError("YAML_METADATA_UNSUPPORTED")
+            if os.listxattr(src):raise BridgeError("YAML_METADATA_UNSUPPORTED")
             with os.fdopen(src,"rb",closefd=False) as stream:old=stream.read(MAX_EDIT+1)
         finally:os.close(src)
         if digest(old)!=expected:raise BridgeError("STATE_CHANGED")
@@ -152,7 +152,7 @@ def atomic_replace(root,path,expected,data,*,preserve_owner=False):
             if preserve_owner:os.fchown(out,meta.st_uid,meta.st_gid)
             elif os.fstat(out).st_gid!=meta.st_gid:os.fchown(out,-1,meta.st_gid)
             os.fchmod(out,stat.S_IMODE(meta.st_mode)&0o777)
-            if preserve_owner and os.listxattr(out):raise BridgeError("YAML_METADATA_UNSUPPORTED")
+            if os.listxattr(out):raise BridgeError("YAML_METADATA_UNSUPPORTED")
             os.fsync(out)
         finally:os.close(out)
         # Recheck inode and content immediately before replace. There is no global

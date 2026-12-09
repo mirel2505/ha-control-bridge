@@ -39,6 +39,13 @@ class YamlEditorTests(unittest.TestCase):
                 y.apply(self.settings,op,"f"*32,self.root,self.backups,lambda:True)
         self.assertEqual(self.file.read_text(),op["prior"])
         self.assertEqual(list(self.backups.iterdir()),[])
+    def test_unprivileged_writer_rejects_extended_metadata(self):
+        op=self.op()
+        with patch("yaml_editor.os.listxattr",return_value=["user.demo"]):
+            with self.assertRaisesRegex(BridgeError,"YAML_METADATA_UNSUPPORTED"):
+                y.apply(self.settings,op,"e"*32,self.root,self.backups,lambda:True)
+        self.assertEqual(self.file.read_text(),op["prior"])
+        self.assertEqual(list(self.backups.iterdir()),[])
     def test_exact_write_backup_and_restore(self):
         op=self.op(); id="a"*32
         result=y.apply(self.settings,op,id,self.root,self.backups,lambda:True)

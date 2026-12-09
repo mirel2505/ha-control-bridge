@@ -16,7 +16,7 @@ from yaml_editor import validate_document, digest, HASH, BACKUP_ID, check_config
 ROOT=Path("/homeassistant/ha_control_managed")
 BACKUPS=Path("/data/ha-control-managed-backups")
 PREFIX="ha_control_managed/"
-ACTIONS=("create_file","delete_file","rename_file","create_directory","delete_directory")
+ACTIONS=("create_file","edit_file","delete_file","rename_file","create_directory","delete_directory")
 MAX_BYTES=12000
 FORBIDDEN={"custom_components","www","ssl","backups","backup","media","deps","tts","node_modules"}
 
@@ -103,31 +103,32 @@ def inspect(root,path,directory=False):
 
 def operation(settings,args,root=ROOT):
     if not enabled(settings):raise BridgeError("MANAGED_FILES_DISABLED")
-    if not isinstance(args,dict) or args.get("action") not in ACTIONS:raise BridgeError("INVALID_ARGUMENTS")
+    if not isinstance(args,dict) or not isinstance(args.get("action"),str) or args.get("action") not in ACTIONS:raise BridgeError("INVALID_ARGUMENTS")
     action=args["action"]
-    expected={"action","path"}|({"content"} if action=="create_file" else {"sha256"} if action=="delete_file" else {"sha256","destination"} if action=="rename_file" else set())
+    expected={"action","path"}|({"content"} if action=="create_file" else {"content","sha256"} if action=="edit_file" else {"sha256"} if action=="delete_file" else {"sha256","destination"} if action=="rename_file" else set())
     if set(args)!=expected:raise BridgeError("INVALID_ARGUMENTS")
     path=args["path"];directory=action.endswith("directory")
     prior=inspect(root,path,directory)
     if action.startswith("create"):
         if prior is not None:raise BridgeError("MANAGED_TARGET_EXISTS")
     elif prior is None:raise BridgeError("MANAGED_TARGET_MISSING")
-    if action in {"delete_file","rename_file"} and (not isinstance(args["sha256"],str) or not HASH.fullmatch(args["sha256"]) or prior["sha256"]!=args["sha256"]):
+    if action in {"edit_file","delete_file","rename_file"} and (not isinstance(args["sha256"],str) or not HASH.fullmatch(args["sha256"]) or prior["sha256"]!=args["sha256"]):
         raise BridgeError("STATE_CHANGED")
-    if action=="create_file":
+    if action in {"create_file","edit_file"}:
         if not isinstance(args["content"],str):raise BridgeError("INVALID_ARGUMENTS")
         validate_document(args["content"].encode("utf-8"))
+        if action=="edit_file" and digest(args["content"].encode("utf-8"))==prior["sha256"]:raise BridgeError("CONFIG_NO_CHANGE")
     if action=="rename_file":
         if inspect(root,args["destination"]) is not None:raise BridgeError("MANAGED_TARGET_EXISTS")
     return {"kind":"managed_file","action":action,"path":path,"prior":prior,
-            "desired_hash":digest(args["content"].encode("utf-8")) if action=="create_file" else prior["sha256"] if action=="rename_file" else None,
+            "desired_hash":digest(args["content"].encode("utf-8")) if action in {"create_file","edit_file"} else prior["sha256"] if action=="rename_file" else None,
             **({"destination":args["destination"]} if action=="rename_file" else {}),
-            **({"content":args["content"]} if action=="create_file" else {})}
+            **({"content":args["content"]} if action in {"create_file","edit_file"} else {})}
 
 def input_for(op):
     a=op["action"];args={"action":a,"path":op["path"]}
-    if a=="create_file":args["content"]=op["content"]
-    if a in {"rename_file","delete_file"}:args["sha256"]=op["prior"]["sha256"]
+    if a in {"create_file","edit_file"}:args["content"]=op["content"]
+    if a in {"edit_file","rename_file","delete_file"}:args["sha256"]=op["prior"]["sha256"]
     if a=="rename_file":args["destination"]=op["destination"]
     return args
 
@@ -164,6 +165,7 @@ def load_record(backups,id,receipt=False):
 def inverse(op):
     a=op["action"];path=op["path"]
     if a=="create_file":return {"action":"delete_file","path":path,"sha256":op["desired_hash"]}
+    if a=="edit_file":return {"action":"edit_file","path":path,"sha256":op["desired_hash"],"content":op["prior"]["content"]}
     if a=="delete_file":return {"action":"create_file","path":path,"content":op["prior"]["content"]}
     if a=="rename_file":return {"action":"rename_file","path":op["destination"],"destination":path,"sha256":op["desired_hash"]}
     return {"action":"delete_directory" if a=="create_directory" else "create_directory","path":path}
@@ -199,12 +201,40 @@ def create_file(fd,name,content):
     finally:os.unlink(tmp,dir_fd=fd)
     os.fsync(fd)
 
+def replace_file(fd,name,prior,content):
+    # Stage in the same trusted directory; never use the privileged broker.
+    temp=".ha-control-"+secrets.token_hex(16)+".tmp"
+    out=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
+    try:
+        try:
+            with os.fdopen(out,"wb",closefd=False) as stream:
+                stream.write(content);stream.flush()
+            os.fchmod(out,0o644)
+            if os.listxattr(out):raise BridgeError("MANAGED_FILE_UNSAFE")
+            os.fsync(out)
+        finally:os.close(out)
+        if snapshot(fd,name)!=prior:raise BridgeError("STATE_CHANGED")
+        os.replace(temp,name,src_dir_fd=fd,dst_dir_fd=fd)
+        temp=None
+        os.fsync(fd)
+    finally:
+        if temp is not None:os.unlink(temp,dir_fd=fd)
+
+def read_exact(settings,args,root=ROOT):
+    if not enabled(settings):raise BridgeError("MANAGED_FILES_DISABLED")
+    if not isinstance(args,dict) or set(args)!={"path"}:raise BridgeError("INVALID_ARGUMENTS")
+    current=inspect(root,args["path"])
+    if current is None:raise BridgeError("MANAGED_TARGET_MISSING")
+    return {"path":args["path"],"sha256":current["sha256"],"content":current["content"],"raw_content":True,"scope":"explicit_safe_subset"}
+
 def mutate(root,op):
     a=op["action"];directory=a.endswith("directory")
     fd,name=parent(root,op["path"],directory)
     try:
         if snapshot(fd,name,directory)!=op["prior"]:raise BridgeError("STATE_CHANGED")
         if a=="create_file":create_file(fd,name,op["content"].encode("utf-8"))
+        elif a=="edit_file":
+            replace_file(fd,name,op["prior"],op["content"].encode("utf-8"))
         elif a=="create_directory":os.mkdir(name,0o755,dir_fd=fd)
         elif a=="delete_file":os.unlink(name,dir_fd=fd)
         elif a=="delete_directory":os.rmdir(name,dir_fd=fd)

@@ -45,6 +45,22 @@ class ManagedFilesTests(unittest.TestCase):
         removed=self.execute({"action":"delete_directory","path":m.PREFIX+"folder"})
         self.restore(removed["backup_id"])
         self.assertTrue((self.root/"folder").is_dir())
+    def test_edit_read_restore_and_conflict(self):
+        self.execute({"action":"create_file","path":self.path,"content":self.data})
+        self.assertEqual(m.read_exact(self.settings,{"path":self.path},self.root)["sha256"],self.sha)
+        args={"action":"edit_file","path":self.path,"sha256":self.sha,"content":"value: 2"}
+        op=m.operation(self.settings,args,self.root)
+        self.assertNotIn("content",m.public_operation(op))
+        edited=self.execute(args)
+        self.assertEqual((self.root/"test.yaml").read_text(),"value: 2")
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):m.operation(self.settings,args,self.root)
+        self.restore(edited["backup_id"])
+        self.assertEqual((self.root/"test.yaml").read_text(),self.data)
+        with self.assertRaisesRegex(BridgeError,"CONFIG_NO_CHANGE"):
+            m.operation(self.settings,{**args,"content":self.data},self.root)
+        checks=iter((True,False,True))
+        with self.assertRaisesRegex(BridgeError,"YAML_ROLLED_BACK"):self.execute(args,lambda:next(checks))
+        self.assertEqual((self.root/"test.yaml").read_text(),self.data)
     def test_no_overwrite_unsafe_paths_or_disabled_scope(self):
         self.execute({"action":"create_file","path":self.path,"content":self.data})
         for path in ("configuration.yaml",m.PREFIX+"../configuration.yaml",m.PREFIX+"secrets.yaml",m.PREFIX+"custom_components/demo.yaml",m.PREFIX+"//demo.yaml"):

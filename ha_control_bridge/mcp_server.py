@@ -124,8 +124,10 @@ def definitions(settings=None):
         base += [write_tool("bridge_prepare_change","Prepare an explicitly allowed operation for local owner approval",{"entity_id":{"type":"string"},"service":{"type":"string","enum":list(RULES)},"value":{"anyOf":[{"type":"number"},{"type":"string"}]}},("entity_id","service")),
                  tool("bridge_change_status","Read exact Bridge plan status",plan_id,("id",)),
                  write_tool("bridge_execute_change","Execute a locally approved exact plan once",plan_id,("id",),True)]
+        if settings.get("yaml_write_files") or managed_files.enabled(settings):
+            base += [tool("bridge_yaml_read_exact","Read exact explicitly authorized or managed safe YAML file",{"path":{"type":"string"}},("path",))]
         if settings.get("yaml_write_files"):
-            base += [tool("bridge_yaml_read_exact","Read exact explicitly authorized safe YAML file",{"path":{"type":"string"}},("path",)),
+            base += [
                      write_tool("bridge_prepare_yaml_change","Prepare exact YAML replacement with hash and local approval",{"path":{"type":"string"},"sha256":{"type":"string"},"content":{"type":"string"}},("path","sha256","content")),
                      write_tool("bridge_prepare_yaml_restore","Prepare restoration of an exact path-bound YAML backup",{"backup_id":{"type":"string"}},("backup_id",))]
         if config_editor.enabled(settings):
@@ -195,8 +197,8 @@ def dispatch(message, settings, state_reader=entity_state, status_reader=connect
             elif settings.get("extended_read") and name in {"bridge_inventory_page","bridge_read_entity","bridge_yaml_list","bridge_yaml_read"}:
                 fn={"bridge_inventory_page":inventory_page,"bridge_read_entity":entity_details,"bridge_yaml_list":yaml_list,"bridge_yaml_read":yaml_read}[name]
                 result=tool_result(fn(settings,args))
-            elif settings.get("writes_enabled") and settings.get("yaml_write_files") and name=="bridge_yaml_read_exact" and set(args)=={"path"} and isinstance(args["path"],str):
-                result=tool_result(read_exact(settings,args["path"]))
+            elif settings.get("writes_enabled") and name=="bridge_yaml_read_exact" and set(args)=={"path"} and isinstance(args["path"],str):
+                result=tool_result(managed_files.read_exact(settings,args) if managed_files.enabled(settings) and args["path"].startswith(managed_files.PREFIX) else read_exact(settings,args["path"]))
             elif settings.get("writes_enabled") and settings.get("yaml_write_files") and name in {"bridge_prepare_yaml_change","bridge_prepare_yaml_restore"}:
                 result=tool_result(PLANS.prepare_yaml(settings,args,name=="bridge_prepare_yaml_restore"))
             elif config_editor.enabled(settings) and name=="bridge_read_editable_config":
