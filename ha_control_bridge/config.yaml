@@ -32,6 +32,7 @@ options:
   remote_yaml_files:
     - '*'
   remote_writes_enabled: false
+  remote_write_scope: selected
   remote_write_entities: []
   remote_yaml_write_files: []
   tailscale_managed: false
@@ -49,6 +50,7 @@ schema:
   remote_yaml_files:
     - str
   remote_writes_enabled: bool
+  remote_write_scope: list(selected|approved)
   remote_write_entities:
     - str
   remote_yaml_write_files:
