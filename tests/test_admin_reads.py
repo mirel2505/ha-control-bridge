@@ -90,3 +90,38 @@ class AdminTests(unittest.TestCase):
             read.assert_called_once()
 
 if __name__=="__main__":unittest.main()
+
+class DiagnosticReadTests(unittest.TestCase):
+    def test_repairs_filtered_and_sorted(self):
+        rows=[{"domain":"demo","issue_id":"a","severity":"warning","ignored":False,"is_fixable":True,"translation_placeholders":{"message":"private-value"},"learn_more_url":"https://private.example/"},{"domain":"demo","issue_id":"b","severity":"error","ignored":True,"is_fixable":False}]
+        ws=Mock(return_value={"issues":rows})
+        r=admin_read(SETTINGS,{"dataset":"repairs","domains":["demo"]},ws)
+        self.assertEqual(r["total"],1)
+        self.assertNotIn("private-value",json.dumps(r))
+        self.assertNotIn("https://",json.dumps(r))
+        self.assertEqual(admin_read(SETTINGS,{"dataset":"repairs","include_ignored":True,"severity":"error"},ws)["items"][0]["issue_id"],"b")
+        self.assertEqual(ws.call_args.args,("repairs/list_issues",{}))
+        for args in ({"domains":["../demo"]},{"include_ignored":"yes"},{"severity":"debug"}):
+            with self.assertRaises(BridgeError):admin_read(SETTINGS,{"dataset":"repairs",**args},ws)
+    def test_recorder_metadata(self):
+        rows=[{"statistic_id":"sensor.energy","name":"Energy","mean_type":0,"has_sum":True,"unit_class":"energy","statistics_unit_of_measurement":"kWh","private":"private-value"},{"statistic_id":"sensor.temp","name":"Temperature","has_mean":True,"has_sum":False,"unit_class":"temperature"},{"statistic_id":"sensor.api_key","mean_type":1,"has_sum":False}]
+        ws=Mock(return_value=rows)
+        a=admin_read(SETTINGS,{"dataset":"statistics_metadata","statistic_type":"sum","unit_class":"energy","query":"energy"},ws)
+        self.assertEqual(a["total"],1);self.assertEqual(a["items"][0]["statistic_id"],"sensor.energy")
+        self.assertNotIn("private-value",json.dumps(a))
+        self.assertEqual(ws.call_args.args,("recorder/list_statistic_ids",{"statistic_type":"sum"}))
+        self.assertEqual(admin_read(SETTINGS,{"dataset":"statistics_metadata","statistic_type":"mean"},ws)["items"][0]["mean_type"],1)
+    def test_blueprints_project_no_inputs_or_errors(self):
+        ws=Mock(return_value={"author/demo.yaml":{"metadata":{"name":"Demo","domain":"automation","description":"private-value","input":{"password":"private-value"}}},"author/invalid.yaml":{"error":"private-value"},"../secret.yaml":{"error":"private-value"}})
+        a=admin_read(SETTINGS,{"dataset":"blueprints","domain":"automation"},ws)
+        self.assertEqual(a["total"],2);self.assertNotIn("private-value",json.dumps(a))
+        self.assertEqual(a["items"][1]["status"],"invalid")
+        self.assertEqual(ws.call_args.args,("blueprint/list",{"domain":"automation"}))
+    def test_integrations_filters_and_no_writes(self):
+        ws=Mock(return_value=[{"entry_id":"one","domain":"demo","state":"setup_retry"},{"entry_id":"two","domain":"demo","state":"loaded"},{"entry_id":"three","domain":"other","state":"migration_error"}])
+        self.assertEqual(admin_read(SETTINGS,{"dataset":"integrations","domains":["demo"],"status":"error"},ws)["items"][0]["entry_id"],"one")
+        self.assertEqual(ws.call_args.args,("config_entries/get",{}))
+        connect=Mock()
+        for cmd,args in (("repairs/list_issues",{"domain":"demo"}),("blueprint/list",{"domain":"../"}),("recorder/list_statistic_ids",{"statistic_type":"bad"}),("recorder/clear_statistics",{})):
+            with self.assertRaises(BridgeError):local_ws(cmd,args,token="synthetic",connect=connect)
+        connect.assert_not_called()

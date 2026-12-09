@@ -5,7 +5,8 @@ import math
 import re
 from bridge import BridgeError
 from extended_read import safe_text, SECRET, REDACTED, page, paginate
-from core_reads import local_ws, ADMIN_COMMANDS, request
+from core_reads import local_ws, ADMIN_COMMANDS, request, STAT_ID, MASKED, instant, stamp
+from extended_read import DOMAIN
 from bridge import ALL_ENTITY
 
 REGISTRIES={
@@ -17,6 +18,9 @@ REGISTRIES={
     "integrations":("entry_id","domain","title","state","disabled_by","source","version","minor_version"),
     "dashboards":("id","url_path","title","icon","mode","show_in_sidebar","require_admin"),
     "apps":("slug","name","version","version_latest","update_available","state","boot","auto_update","watchdog","ingress","ingress_panel","system_managed"),
+    "repairs":("domain","issue_id","severity","ignored","is_fixable","breaks_in_ha_version","created"),
+    "statistics_metadata":("statistic_id","name","source","unit_class","statistics_unit_of_measurement","display_unit_of_measurement","mean_type","has_mean","has_sum"),
+    "blueprints":("domain","path","name","status","min_version"),
     "backups":("backup_id","slug","name","date","backup_type","type","size","size_bytes","status","state"),
 }
 DETAIL_DATASETS=("entities","devices","areas","floors","labels")
@@ -161,6 +165,88 @@ def catalog_snapshot(ws,read):
         if identifier(component):add("integrations",["component",component],component,component,{"kind":"loaded_component"})
     return {"dataset":"catalog_snapshot","items":result,"filtered":True,"scope":"filtered_metadata_only","automation_configs_included":False}
 
+ERROR_STATES=frozenset(("setup_error","migration_error","setup_retry","failed_unload"))
+ENTRY_STATES=ERROR_STATES|{"loaded","not_loaded","setup_in_progress","unload_in_progress"}
+BLUEPRINT_DOMAINS=("automation","script","template")
+PATH_PART=re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}\Z")
+
+def safe_identifier(value,pattern=IDENTIFIER):
+    return isinstance(value,str) and bool(pattern.fullmatch(value)) and not SECRET.search(value) and safe_text(value)==value
+
+def domain_filter(args):
+    domains=args.get("domains")
+    if "domains" in args and (not isinstance(domains,list) or not 1<=len(domains)<=30 or any(not safe_identifier(d,DOMAIN) for d in domains) or len(set(domains))!=len(domains)):
+        raise BridgeError("INVALID_ARGUMENTS")
+    return domains
+
+def rows_checked(data):
+    if not isinstance(data,list) or len(data)>50000 or any(not isinstance(row,dict) for row in data):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    return data
+
+def diagnostics_list(dataset,args,ws,offset,limit):
+    safe=[];seen=set()
+    if dataset=="repairs":
+        domains=domain_filter(args)
+        severity=args.get("severity")
+        ignored=args.get("include_ignored",False)
+        if ("severity" in args and severity not in ("critical","error","warning")) or type(ignored) is not bool:raise BridgeError("INVALID_ARGUMENTS")
+        data=ws(ADMIN_COMMANDS[dataset],{})
+        if not isinstance(data,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        for row in rows_checked(data.get("issues")):
+            domain,id=row.get("domain"),row.get("issue_id")
+            if not safe_identifier(domain,DOMAIN) or not safe_identifier(id):continue
+            if row.get("severity") not in ("critical","error","warning") or type(row.get("ignored")) is not bool or type(row.get("is_fixable")) is not bool:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            if domains and domain not in domains or severity and row["severity"]!=severity or not ignored and row["ignored"]:continue
+            key=(domain,id)
+            if key in seen:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            seen.add(key)
+            item=projection(row,REGISTRIES[dataset])
+            if "created" in item and item["created"] is not None:item["created"]=stamp(instant(item["created"]))
+            safe.append(item)
+        safe.sort(key=lambda r:(r["domain"],r["issue_id"]))
+    elif dataset=="statistics_metadata":
+        query=args.get("query","")
+        unit=args.get("unit_class")
+        kind=args.get("statistic_type")
+        if not isinstance(query,str) or len(query)>100 or SECRET.search(query) or ("unit_class" in args and not safe_identifier(unit,DOMAIN)) or ("statistic_type" in args and kind not in ("sum","mean")):raise BridgeError("INVALID_ARGUMENTS")
+        for row in rows_checked(ws(ADMIN_COMMANDS[dataset],{"statistic_type":kind} if kind else {})):
+            id=row.get("statistic_id")
+            if not safe_identifier(id,STAT_ID) or id.split(".")[0] in MASKED:continue
+            if type(row.get("has_sum")) is not bool:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            mean=row.get("mean_type")
+            if mean is None:
+                if type(row.get("has_mean")) is not bool:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+                mean=1 if row["has_mean"] else 0
+            if type(mean) is not int or mean not in (0,1,2):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            if kind=="sum" and not row["has_sum"] or kind=="mean" and mean==0:continue
+            if unit and row.get("unit_class")!=unit:continue
+            name=safe_text(row.get("name")) if isinstance(row.get("name"),str) else None
+            if query.casefold() not in id.casefold() and query.casefold() not in (name or "").casefold():continue
+            if id in seen:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            seen.add(id)
+            item=projection(row,REGISTRIES[dataset])
+            item["mean_type"]=mean
+            safe.append(item)
+        safe.sort(key=lambda r:r["statistic_id"])
+    else:
+        domain=args.get("domain","automation")
+        if domain not in BLUEPRINT_DOMAINS:raise BridgeError("INVALID_ARGUMENTS")
+        data=ws(ADMIN_COMMANDS[dataset],{"domain":domain})
+        if not isinstance(data,dict) or len(data)>50000:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        for path,row in sorted(data.items()):
+            if not isinstance(path,str) or len(path)>240 or SECRET.search(path) or not path.endswith((".yaml",".yml")) or any(not PATH_PART.fullmatch(p) or p in (".","..") for p in path.split("/")):continue
+            if not isinstance(row,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            if "error" in row:
+                safe.append({"domain":domain,"path":path,"status":"invalid"})
+                continue
+            meta=row.get("metadata")
+            if not isinstance(meta,dict) or meta.get("domain")!=domain or not isinstance(meta.get("name"),str):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            item={"domain":domain,"path":path,"name":safe_text(meta["name"]),"status":"available"}
+            if isinstance(meta.get("homeassistant"),dict) and isinstance(meta["homeassistant"].get("min_version"),str):
+                item["min_version"]=safe_text(meta["homeassistant"]["min_version"])
+            safe.append(item)
+    return {"dataset":dataset,**paginate(safe,offset,limit),"filtered":True}
+
 def admin_read(settings,args,ws=local_ws,read=request):
     if not settings.get("extended_read") or settings.get("read_scope")!="all":
         raise BridgeError("OPERATION_NOT_ALLOWED")
@@ -171,8 +257,13 @@ def admin_read(settings,args,ws=local_ws,read=request):
         if set(args)!={"dataset"}:raise BridgeError("INVALID_ARGUMENTS")
         return catalog_snapshot(ws,read)
     extra={"dashboard_config":("dashboard",),"helper_configs":("helper_type",),"automation_config":("entity_id",),"script_config":("entity_id",),"scene_config":("entity_id",)}
+    extra.update({"integrations":("domains","status"),"repairs":("domains","severity","include_ignored"),"statistics_metadata":("query","unit_class","statistic_type"),"blueprints":("domain",)})
     if dataset in DETAIL_DATASETS:extra[dataset]=("registry_id",)
     offset,limit=page(args,("dataset",*extra.get(dataset,())))
+    if dataset in {"repairs","statistics_metadata","blueprints"}:return diagnostics_list(dataset,args,ws,offset,limit)
+    domains=domain_filter(args) if dataset=="integrations" else None
+    status=args.get("status")
+    if dataset=="integrations" and "status" in args and status not in ("loaded","error","not_loaded"):raise BridgeError("INVALID_ARGUMENTS")
     lookup=args.get("registry_id")
     if "registry_id" in args and (not isinstance(lookup,str) or not IDENTIFIER.fullmatch(lookup) or SECRET.search(lookup) or dataset=="entities" and not ALL_ENTITY.fullmatch(lookup) or "offset" in args or "limit" in args):
         raise BridgeError("INVALID_ARGUMENTS")
@@ -229,6 +320,9 @@ def admin_read(settings,args,ws=local_ws,read=request):
     safe=[]
     for row in rows:
         projected=projection(row,REGISTRIES[dataset])
+        if dataset=="integrations":
+            if domains and row.get("domain") not in domains:continue
+            if status and row.get("state") not in (ERROR_STATES if status=="error" else {status}):continue
         key=PRIMARY.get(dataset)
         if key:
             identifier=projected.get(key)
