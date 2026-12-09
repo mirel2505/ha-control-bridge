@@ -1,6 +1,6 @@
 """Exact opt-in YAML editing for bounded non-secret files. Never follows links.
-The unprivileged process must already own the file and have directory write access.
-The legacy read-only mount remains supported; permission failures fail closed.
+The default writer is unprivileged. An explicitly enabled local filesystem broker
+may preserve foreign ownership for authorized files. Permission failures fail closed.
 """
 import hashlib
 import json
@@ -19,6 +19,7 @@ from extended_read import valid_path, open_yaml, safe_text, REDACTED, SECRET
 MAX_EDIT=12000
 ROOT=Path("/homeassistant")
 BACKUPS=Path("/data/ha-control-yaml-backups")
+FILESYSTEM_BROKER=None
 DANGEROUS=re.compile(r"^(?:shell_command|command_line|python_script|pyscript|rest_command|rest|notify|webhook|service_data|command|command_template|value_template|template|resource|resource_template|url|uri|headers|payload|code|pin|key|auth|ssid|username|password|mqtt|http|sql|secrets)$",re.I)
 KEY=re.compile(r"[a-zA-Z0-9_.-]{1,120}\Z")
 HASH=re.compile(r"[a-f0-9]{64}\Z")
@@ -89,7 +90,9 @@ def operation(settings,args,root=ROOT):
     validate_document(desired)
     new=digest(desired)
     if new==current["sha256"]:raise BridgeError("CONFIG_NO_CHANGE")
-    try:preflight(root,args["path"],current["sha256"])
+    try:
+        if FILESYSTEM_BROKER is not None and root==ROOT:FILESYSTEM_BROKER.preflight(args["path"],current["sha256"])
+        else:preflight(root,args["path"],current["sha256"])
     except OSError:raise BridgeError("YAML_WRITE_FAILED") from None
     return {"kind":"yaml","path":args["path"],"prior":current["content"],"desired":args["content"],"prior_hash":current["sha256"],"desired_hash":new}
 
@@ -106,25 +109,28 @@ def _parent(root,path):
     except BaseException:
         os.close(fd);raise
 
-def preflight(root,path,expected):
+def preflight(root,path,expected,*,preserve_owner=False):
     """Check permissions and identity without creating or changing any file."""
     fd,name=_parent(root,path)
     try:
         src=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
         try:
             meta=os.fstat(src)
-            if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or meta.st_uid!=os.geteuid() or meta.st_size>MAX_EDIT:
+            if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or (meta.st_uid!=os.geteuid() and not preserve_owner) or meta.st_size>MAX_EDIT or meta.st_mode&0o7000:
                 raise BridgeError("YAML_PERMISSION_OR_FILE_TYPE")
+            if preserve_owner and os.listxattr(src):raise BridgeError("YAML_METADATA_UNSUPPORTED")
             with os.fdopen(src,"rb",closefd=False) as stream:
                 old=stream.read(MAX_EDIT+1)
         finally:os.close(src)
         if digest(old)!=expected:raise BridgeError("STATE_CHANGED")
+        if preserve_owner:validate_document(old)
         if not os.access(".",os.W_OK|os.X_OK,dir_fd=fd,effective_ids=True):
             raise BridgeError("YAML_DIRECTORY_NOT_WRITABLE")
     finally:os.close(fd)
 
 
-def atomic_replace(root,path,expected,data):
+def atomic_replace(root,path,expected,data,*,preserve_owner=False):
+    if preserve_owner:validate_document(data)
     fd,name=_parent(root,path)
     temp=".ha-control-"+secrets.token_hex(16)+".tmp"
     created=False
@@ -132,7 +138,7 @@ def atomic_replace(root,path,expected,data):
         src=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
         try:
             meta=os.fstat(src)
-            if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or meta.st_uid!=os.geteuid() or meta.st_size>MAX_EDIT:
+            if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or (meta.st_uid!=os.geteuid() and not preserve_owner) or meta.st_size>MAX_EDIT or meta.st_mode&0o7000:
                 raise BridgeError("YAML_PERMISSION_OR_FILE_TYPE")
             with os.fdopen(src,"rb",closefd=False) as stream:old=stream.read(MAX_EDIT+1)
         finally:os.close(src)
@@ -141,14 +147,15 @@ def atomic_replace(root,path,expected,data):
         try:
             with os.fdopen(out,"wb",closefd=False) as stream:
                 stream.write(data);stream.flush();os.fsync(out)
+            if preserve_owner:os.fchown(out,meta.st_uid,meta.st_gid)
+            elif os.fstat(out).st_gid!=meta.st_gid:os.fchown(out,-1,meta.st_gid)
             os.fchmod(out,stat.S_IMODE(meta.st_mode)&0o777)
-            if os.fstat(out).st_gid!=meta.st_gid:os.fchown(out,-1,meta.st_gid)
             os.fsync(out)
         finally:os.close(out)
         # Recheck inode and content immediately before replace. There is no global
         # transaction with external HA file editors; do not overwrite detected changes.
         current=os.stat(name,dir_fd=fd,follow_symlinks=False)
-        if (current.st_dev,current.st_ino,current.st_mtime_ns,current.st_size)!=(meta.st_dev,meta.st_ino,meta.st_mtime_ns,meta.st_size) or digest(open_yaml(root,path))!=expected:
+        if (current.st_dev,current.st_ino,current.st_mtime_ns,current.st_ctime_ns,current.st_size,current.st_uid,current.st_gid,current.st_mode,current.st_nlink)!=(meta.st_dev,meta.st_ino,meta.st_mtime_ns,meta.st_ctime_ns,meta.st_size,meta.st_uid,meta.st_gid,meta.st_mode,meta.st_nlink) or digest(open_yaml(root,path))!=expected:
             raise BridgeError("STATE_CHANGED")
         os.replace(temp,name,src_dir_fd=fd,dst_dir_fd=fd);created=False
         os.fsync(fd)
@@ -211,6 +218,12 @@ def json_load(data):
     if not isinstance(v,dict):raise ValueError()
     return v
 
+def replace_authorized(root,path,expected,data):
+    if FILESYSTEM_BROKER is not None and root==ROOT:
+        return FILESYSTEM_BROKER.replace(path,expected,data)
+    return atomic_replace(root,path,expected,data)
+
+
 def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
     current=operation(settings,{"path":op["path"],"sha256":op["prior_hash"],"content":op["desired"]},root)
     if current!=op:raise BridgeError("STATE_CHANGED")
@@ -218,7 +231,7 @@ def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
     if check() is not True:raise BridgeError("INVALID_CONFIGURATION")
     try:save_backup(backups,id,op)
     except OSError:raise BridgeError("BACKUP_FAILED") from None
-    try:atomic_replace(root,op["path"],op["prior_hash"],new)
+    try:replace_authorized(root,op["path"],op["prior_hash"],new)
     except OSError:raise BridgeError("YAML_WRITE_FAILED") from None
     try:
         valid=check() is True
@@ -226,7 +239,7 @@ def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
     if not valid:
         # Never roll back over someone else's concurrent changes.
         try:
-            atomic_replace(root,op["path"],op["desired_hash"],old)
+            replace_authorized(root,op["path"],op["desired_hash"],old)
             restored=check() is True
         except (OSError,BridgeError):restored=False
         raise BridgeError("YAML_ROLLED_BACK" if restored else "YAML_ROLLBACK_UNVERIFIED")
