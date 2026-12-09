@@ -78,6 +78,10 @@ class BridgeTests(unittest.TestCase):
         self.assertIn("Copy token", page)
         self.assertNotIn("{{SCRIPT_NONCE}}", page)
         self.assertNotIn("Math.random", page)
+        self.assertIn("HA CONTROL / BRIDGE "+bridge.VERSION,page)
+        self.assertIn("Copy endpoint",page)
+        self.assertIn("https://login.tailscale.com/admin/settings/keys",page)
+        self.assertNotIn("{{BRIDGE_VERSION}}",page)
 
 if __name__ == "__main__":
     unittest.main()
