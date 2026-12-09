@@ -66,6 +66,13 @@ def local_ws(command,parameters,token=None,connect=None):
         raise BridgeError("OPERATION_NOT_ALLOWED")
     if not isinstance(parameters,dict) or set(parameters)&{"type","id","access_token"}:
         raise BridgeError("INVALID_ARGUMENTS")
+    if command=="supervisor/api" and (set(parameters)!={"endpoint","method"} or parameters.get("method")!="get" or parameters.get("endpoint") not in ("/supervisor/info","/os/info","/host/info","/core/stats","/supervisor/stats","/addons")):
+        raise BridgeError("OPERATION_NOT_ALLOWED")
+    if command in ADMIN_COMMANDS.values():
+        if command=="lovelace/config":
+            if set(parameters)!={"url_path"} or (parameters["url_path"] is not None and (not isinstance(parameters["url_path"],str) or not re.fullmatch(r"[a-z0-9_-]{1,80}",parameters["url_path"]) or SECRET.search(parameters["url_path"]))):
+                raise BridgeError("INVALID_ARGUMENTS")
+        elif parameters:raise BridgeError("INVALID_ARGUMENTS")
     from websockets.sync.client import connect as ws_connect
     from websockets.exceptions import WebSocketException
     token=os.environ.get("SUPERVISOR_TOKEN") if token is None else token
