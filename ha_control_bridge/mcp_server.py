@@ -12,6 +12,7 @@ from bridge_actions import PLANS, RULES, write_scope
 from yaml_editor import file_scope, read_exact
 import managed_files
 from core_reads import core_read, DATASETS
+from admin_reads import admin_read, DATASETS as ADMIN_DATASETS
 
 PROTOCOL = "2025-03-26"
 PORT = 8100
@@ -109,6 +110,9 @@ def definitions(settings=None):
     if (settings or {}).get("core_reads"):
         base += [tool("bridge_read_core","Read fixed Core REST and Recorder datasets, with local scope and filtered output",
             {**paging,"dataset":{"type":"string","enum":list(DATASETS)},"entity_id":{"type":"string"},"start_time":{"type":"string"},"end_time":{"type":"string"},"statistic_ids":{"type":"array","items":{"type":"string"}},"period":{"type":"string","enum":["5minute","hour","day","week","month","year"]}},("dataset",))]
+    if (settings or {}).get("core_reads") and (settings or {}).get("read_scope")=="all":
+        base += [tool("bridge_read_admin","Read filtered registry, dashboard, Supervisor and backup metadata",
+            {**paging,"dataset":{"type":"string","enum":list(ADMIN_DATASETS)},"dashboard":{"type":"string"}},("dataset",))]
     if (settings or {}).get("writes_enabled"):
         plan_id={"id":{"type":"string","pattern":"^[a-f0-9]{32}$"}}
         def write_tool(name,description,props,required,destructive=False):
@@ -175,6 +179,8 @@ def dispatch(message, settings, state_reader=entity_state, status_reader=connect
                 result = tool_result(state_reader(entity))
             elif settings.get("extended_read") and name=="bridge_read_capabilities" and not args:
                 result=tool_result({"read_scope":settings["read_scope"],"yaml_read":bool(settings["yaml_files"]),"yaml_raw":False,"writes_enabled":bool(settings.get("writes_enabled")),"page_size_max":100})
+            elif settings.get("core_reads") and settings.get("read_scope")=="all" and name=="bridge_read_admin":
+                result=tool_result(admin_read(settings,args))
             elif settings.get("core_reads") and name=="bridge_read_core":
                 result=tool_result(core_read(settings,args))
             elif settings.get("extended_read") and name in {"bridge_inventory_page","bridge_read_entity","bridge_yaml_list","bridge_yaml_read"}:
