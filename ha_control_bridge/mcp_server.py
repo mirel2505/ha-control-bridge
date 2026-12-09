@@ -117,7 +117,7 @@ def definitions(settings=None):
             {**paging,"dataset":{"type":"string","enum":list(DATASETS)},"entity_id":{"type":"string"},"start_time":{"type":"string"},"end_time":{"type":"string"},"statistic_ids":{"type":"array","items":{"type":"string"}},"period":{"type":"string","enum":["5minute","hour","day","week","month","year"]}},("dataset",))]
     if (settings or {}).get("core_reads") and (settings or {}).get("read_scope")=="all":
         base += [tool("bridge_read_admin","Read filtered registry, dashboard, Supervisor and backup metadata",
-            {**paging,"dataset":{"type":"string","enum":list(ADMIN_DATASETS)},"dashboard":{"type":"string"},"helper_type":{"type":"string"},"entity_id":{"type":"string"}},("dataset",))]
+            {**paging,"dataset":{"type":"string","enum":list(ADMIN_DATASETS)},"dashboard":{"type":"string"},"helper_type":{"type":"string"},"entity_id":{"type":"string"},"registry_id":{"type":"string"}},("dataset",))]
     if (settings or {}).get("writes_enabled"):
         plan_id={"id":{"type":"string","pattern":"^[a-f0-9]{32}$"}}
         def write_tool(name,description,props,required,destructive=False):

@@ -24,6 +24,19 @@ class AdminTests(unittest.TestCase):
                 self.assertNotIn("synthetic-private",json.dumps(result))
                 self.assertEqual(admin_read(SETTINGS,{"dataset":dataset,"offset":1,"limit":1},ws)["items"][0][key],"demo.two")
                 self.assertEqual(ws.call_args.args[1],{})
+    def test_exact_registry_detail_and_fail_closed(self):
+        for dataset,key in (("entities","entity_id"),("devices","id"),("areas","area_id"),("floors","floor_id"),("labels","label_id")):
+            identifier="sensor.demo" if dataset=="entities" else "demo"
+            args={"dataset":dataset,"registry_id":identifier}
+            ws=Mock(return_value=[{key:identifier,"name":"Demo","password":"synthetic-private"},{key:"other"}])
+            result=admin_read(SETTINGS,args,ws)
+            self.assertEqual(result["registry_id"],identifier)
+            self.assertEqual(result["result"],{key:identifier,"name":"Demo"})
+            for bad in ({**args,"registry_id":"../demo"},{**args,"registry_id":"api_key"},{**args,"offset":0}):
+                with self.assertRaises(BridgeError):admin_read(SETTINGS,bad,ws)
+            with self.assertRaisesRegex(BridgeError,"REGISTRY_ID_UNVERIFIED"):admin_read(SETTINGS,args,lambda *_:[])
+            with self.assertRaisesRegex(BridgeError,"REGISTRY_ID_UNVERIFIED"):admin_read(SETTINGS,args,lambda *_:[{key:identifier},{key:identifier}])
+        with self.assertRaises(BridgeError):admin_read(SETTINGS,{"dataset":"apps","registry_id":"demo"},Mock())
     def test_dashboard_only_allowed_keys_and_explicit_path(self):
         ws=Mock(return_value={"views":[{"title":"Main","cards":[{"type":"entities","entities":["sensor.demo"],"tap_action":{"service":"shell_command.demo"},"url":"https://example.org","password":"synthetic"}]}],"resources":[{"url":"private"}]})
         result=admin_read(SETTINGS,{"dataset":"dashboard_config","dashboard":"lovelace-demo"},ws)

@@ -17,6 +17,7 @@ REGISTRIES={
     "apps":("slug","name","version","version_latest","update_available","state","boot","auto_update","watchdog","ingress","ingress_panel","system_managed"),
     "backups":("backup_id","slug","name","date","backup_type","type","size","size_bytes","status","state"),
 }
+DETAIL_DATASETS=("entities","devices","areas","floors","labels")
 PRIMARY={"entities":"entity_id","devices":"id","areas":"area_id","floors":"floor_id","labels":"label_id","integrations":"entry_id","dashboards":"id","apps":"slug"}
 SUPERVISOR={
     "supervisor":"/supervisor/info","os":"/os/info","hardware":"/host/info",
@@ -113,7 +114,11 @@ def admin_read(settings,args,ws=local_ws,read=request):
         raise BridgeError("INVALID_ARGUMENTS")
     dataset=args["dataset"]
     extra={"dashboard_config":("dashboard",),"helper_configs":("helper_type",),"automation_config":("entity_id",),"script_config":("entity_id",),"scene_config":("entity_id",)}
+    if dataset in DETAIL_DATASETS:extra[dataset]=("registry_id",)
     offset,limit=page(args,("dataset",*extra.get(dataset,())))
+    lookup=args.get("registry_id")
+    if "registry_id" in args and (not isinstance(lookup,str) or not IDENTIFIER.fullmatch(lookup) or SECRET.search(lookup) or dataset=="entities" and not ALL_ENTITY.fullmatch(lookup) or "offset" in args or "limit" in args):
+        raise BridgeError("INVALID_ARGUMENTS")
     if dataset in {"automation_config","script_config","scene_config"}:
         return entity_configuration(dataset,args.get("entity_id"),ws,read)
     if dataset=="energy":
@@ -185,5 +190,8 @@ def admin_read(settings,args,ws=local_ws,read=request):
                     projected["size_bytes"]=sizes[0]
             failed=row.get("failed_agent_ids")
             if isinstance(failed,list):projected["failed_destinations"]=len(failed)
-        safe.append(projected)
+        if lookup is None or identifier==lookup:safe.append(projected)
+    if lookup is not None:
+        if len(safe)!=1:raise BridgeError("REGISTRY_ID_UNVERIFIED")
+        return {"dataset":dataset,"registry_id":lookup,"result":safe[0],"filtered":True}
     return {"dataset":dataset,**paginate(safe,offset,limit),"filtered":True}
