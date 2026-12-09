@@ -58,6 +58,7 @@ def read_log_sample(args,ws,fetch=fetch_log,now=None):
     if not isinstance(sources,list) or len(sources)!=1 or not log_source(sources[0]) or type(limit) is not int or not 1<=limit<=500 or ("level" in args and level not in ("debug","info","warning","error","critical")):
         raise BridgeError("INVALID_ARGUMENTS")
     source=sources[0]
+    if level is not None and source not in ("core","supervisor"):raise BridgeError("INVALID_ARGUMENTS")
     now=now or datetime.now(timezone.utc)
     end=instant(args["end_time"]) if "end_time" in args else now
     start=instant(args["start_time"]) if "start_time" in args else end-timedelta(minutes=15)

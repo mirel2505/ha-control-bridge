@@ -34,3 +34,6 @@ class SupervisorLogTests(unittest.TestCase):
         self.assertEqual(req.get_method(),"GET")
         self.assertTrue(req.get_header("Range").startswith("realtime="))
         self.assertEqual(req.get_header("Authorization"),"Bearer synthetic")
+
+    def test_level_filter_not_claimed_for_unknown_severity_source(self):
+        with self.assertRaises(BridgeError):read_log_sample({"dataset":"supervisor_log_sample","source":["host"],"level":"error"},Mock(),Mock(),NOW)
