@@ -95,9 +95,12 @@ def start(raw,root=y.ROOT):
     # Existing owner-enabled exact write scope is mandatory. Never use a wildcard.
     if os.geteuid()!=0 or raw.get("remote_enabled") is not True or raw.get("remote_writes_enabled") is not True or raw.get("remote_extended_read") is not True:
         return None
-    scope=y.file_scope(raw.get("remote_yaml_write_files",[]))
-    read_scope=raw.get("remote_yaml_files",[])
-    if not scope or not isinstance(read_scope,list) or (read_scope!=["*"] and not scope.issubset(read_scope)):
+    try:
+        scope=y.file_scope(raw.get("remote_yaml_write_files",[]))
+        from extended_read import yaml_scope
+        read_scope=yaml_scope(raw.get("remote_yaml_files",[]))
+    except BridgeError:return None
+    if not scope or (read_scope!=("*",) and not scope.issubset(read_scope)):
         return None
     parent,child=socket.socketpair()
     try:pid=os.fork()
