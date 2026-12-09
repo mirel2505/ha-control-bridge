@@ -1,0 +1,36 @@
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+from datetime import datetime,timezone
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"ha_control_bridge"))
+from bridge import BridgeError
+from supervisor_log_reads import read_log_sample,fetch_log
+
+NOW=datetime(2026,12,9,10,tzinfo=timezone.utc)
+class SupervisorLogTests(unittest.TestCase):
+    def test_fixed_source_and_sample_no_message(self):
+        fetch=Mock(return_value="2026-12-09 09:59:00.000+00:00 ERROR private-value\ncontinuation private-value\n2026-12-09 09:59:01.000+00:00 INFO private-value\n")
+        result=read_log_sample({"dataset":"supervisor_log_sample","source":["core"],"level":"error"},Mock(),fetch,NOW)
+        self.assertEqual(result["result"],[{"timestamp":"2026-12-09T09:59:00.000Z","level":"error"}])
+        self.assertEqual(result["unparsed_lines"],1)
+        self.assertFalse(result["complete"])
+        self.assertNotIn("private-value",str(result))
+        for args in ({"source":["../config"]},{"source":["core","host"]},{"contains":"secret"},{"start_time":"2026-12-07T10:00:00Z"}):
+            with self.assertRaises(BridgeError):read_log_sample({"dataset":"supervisor_log_sample",**args},Mock(),fetch,NOW)
+    def test_app_must_be_installed(self):
+        ws=Mock(return_value={"result":"ok","data":{"addons":[{"slug":"demo_app"}]}})
+        fetch=Mock(return_value="2026-12-09 09:59:00.000+00:00 private-value")
+        r=read_log_sample({"dataset":"supervisor_log_sample","source":["app:demo_app"]},ws,fetch,NOW)
+        self.assertEqual(r["result"][0]["level"],None)
+        self.assertEqual(ws.call_args.args,("supervisor/api",{"endpoint":"/addons","method":"get"}))
+        with self.assertRaisesRegex(BridgeError,"NOT_FOUND"):read_log_sample({"dataset":"supervisor_log_sample","source":["app:other"]},ws,fetch,NOW)
+    def test_transport_fixed_get_range_and_no_redirect(self):
+        response=Mock();response.headers={"Content-Type":"text/plain"};response.read.side_effect=[b"sample",b""]
+        opener=Mock();opener.open.return_value.__enter__=Mock(return_value=response);opener.open.return_value.__exit__=Mock(return_value=False)
+        self.assertEqual(fetch_log("core",NOW,NOW,token="synthetic",opener=opener),"sample")
+        req=opener.open.call_args.args[0]
+        self.assertTrue(req.full_url.endswith("/api/hassio/core/logs?format=timestamp&no_colors=1"))
+        self.assertEqual(req.get_method(),"GET")
+        self.assertTrue(req.get_header("Range").startswith("realtime="))
+        self.assertEqual(req.get_header("Authorization"),"Bearer synthetic")
