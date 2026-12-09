@@ -7,12 +7,17 @@ import json
 import os
 import sqlite3
 import stat
+import time
 from pathlib import Path
 from contextlib import contextmanager
 from bridge import BridgeError
 from system_operations import parse, PLAN
 
 MAX_RECORDS=500
+# Keep recent completed projections for reconciliation. Compact older records
+# into permanent consumed-ID tombstones (no operation data).
+RETAIN_SECONDS=86400
+MAX_TOMBSTONES=1000000
 MAX_JSON=65536
 
 def fail(code):raise BridgeError(code)
@@ -24,7 +29,8 @@ def encoded(value,limit=MAX_JSON):
     return out
 
 class Journal:
-    def __init__(self,directory):
+    def __init__(self,directory,clock=time.time):
+        self.clock=clock
         self.directory=Path(directory)
         self.path=self.directory/"system-operations.sqlite3"
         self._directory_check()
@@ -38,6 +44,18 @@ class Journal:
             finally:os.close(dfd)
         with self._transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, operation TEXT NOT NULL, expires INTEGER NOT NULL, stage TEXT NOT NULL CHECK(stage IN ('running','uncertain','done','acknowledged_uncertain')), observed TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS consumed_ids (id TEXT PRIMARY KEY)")
+            db.execute("CREATE INDEX IF NOT EXISTS operations_retention ON operations(stage,expires)")
+    def _compact(self,db):
+        # Same transaction as begin: never discard a consumed ID. Retain all
+        # unresolved operations, and only compact expired terminal records.
+        cutoff=int(self.clock())-RETAIN_SECONDS
+        rows=db.execute("SELECT id FROM operations WHERE stage IN ('done','acknowledged_uncertain') AND expires<=? ORDER BY expires,id LIMIT ?",(cutoff,MAX_RECORDS)).fetchall()
+        if not rows:return
+        if db.execute("SELECT count(*) FROM consumed_ids").fetchone()[0]+len(rows)>MAX_TOMBSTONES:
+            fail("SYSTEM_JOURNAL_LIMIT")
+        db.executemany("INSERT INTO consumed_ids(id) VALUES (?)",rows)
+        db.executemany("DELETE FROM operations WHERE id=? AND stage IN ('done','acknowledged_uncertain')",rows)
     def _directory_check(self):
         try:m=self.directory.lstat()
         except OSError:fail("SYSTEM_JOURNAL_UNAVAILABLE")
@@ -71,8 +89,10 @@ class Journal:
         if operation.get("kind") in ("yaml","managed_file") and any(k in operation for k in ("prior","desired","content")):fail("INVALID_ARGUMENTS")
         op=encoded(operation,4096 if operation.get("kind")=="system" else MAX_JSON)
         with self._transaction() as db:
-            if db.execute("SELECT 1 FROM operations WHERE id=?",(id,)).fetchone():fail("PLAN_CONSUMED")
+            if db.execute("SELECT 1 FROM operations WHERE id=? UNION ALL SELECT 1 FROM consumed_ids WHERE id=?",(id,id)).fetchone():fail("PLAN_CONSUMED")
             if db.execute("SELECT 1 FROM operations WHERE stage IN ('running','uncertain') LIMIT 1").fetchone():fail("PLAN_BLOCKED")
+            if db.execute("SELECT count(*) FROM operations").fetchone()[0]>=MAX_RECORDS:
+                self._compact(db)
             if db.execute("SELECT count(*) FROM operations").fetchone()[0]>=MAX_RECORDS:fail("SYSTEM_JOURNAL_LIMIT")
             db.execute("INSERT INTO operations VALUES (?,?,?,'running',NULL)",(id,op,expires))
     def finish(self,id,stage,observed):
@@ -90,6 +110,7 @@ class Journal:
     def status(self,id):
         with self._transaction() as db:
             row=db.execute("SELECT operation,expires,stage,observed FROM operations WHERE id=?",(id,)).fetchone()
+            if row is None and db.execute("SELECT 1 FROM consumed_ids WHERE id=?",(id,)).fetchone():fail("PLAN_ARCHIVED")
         if row is None:fail("PLAN_NOT_FOUND")
         return {"id":id,"operation":json.loads(row[0]),"expires":row[1],"stage":row[2],"observed":json.loads(row[3]) if row[3] is not None else None}
     def unresolved(self):

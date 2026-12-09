@@ -226,6 +226,7 @@ class Plans:
                 self.system_journal.begin(id,args,op['prior'],row['expires'])
                 stage="uncertain"
                 try:
+                    if row["expires"]<=self.clock():raise BridgeError("PLAN_EXPIRED")
                     final_stage,observed=system_operations.dispatch(args,id)
                 except BridgeError:
                     self.system_journal.finish(id,"uncertain",None)
@@ -242,6 +243,7 @@ class Plans:
                 if row["expires"]<=self.clock():raise BridgeError("PLAN_EXPIRED")
                 begin()
                 stage="uncertain"
+                if row["expires"]<=self.clock():raise BridgeError("PLAN_EXPIRED")
                 observed=editor.apply(settings,op,id)
                 finish(observed)
                 stage="done"
@@ -253,6 +255,7 @@ class Plans:
             if row["expires"]<=self.clock():raise BridgeError("PLAN_EXPIRED")
             begin()
             stage="uncertain"
+            if row["expires"]<=self.clock():raise BridgeError("PLAN_EXPIRED")
             write(op)
             observed=read("states/"+op["entity_id"])
             if not isinstance(observed,dict) or observed.get("entity_id")!=op["entity_id"]:raise BridgeError("WRITE_UNVERIFIED")

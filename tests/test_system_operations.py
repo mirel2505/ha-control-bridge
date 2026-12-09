@@ -128,3 +128,43 @@ class SystemPlanTests(unittest.TestCase):
                 with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):plans.execute(settings,id)
                 send.assert_not_called()
                 with self.assertRaisesRegex(BridgeError,"PLAN_NOT_FOUND"):journal.status(id)
+
+class JournalRetentionTests(unittest.TestCase):
+    def test_rotation_preserves_consumed_ids_and_recent_records(self):
+        from unittest.mock import patch
+        now=[200000]
+        with tempfile.TemporaryDirectory() as d,patch("system_journal.MAX_RECORDS",3):
+            j=Journal(d,clock=lambda:now[0])
+            ids=[format(i,"032x") for i in range(1,5)]
+            for id,expiry in zip(ids[:3],[100,200,199999]):
+                j.begin(id,{"action":"backup_full"},"valid",expiry)
+                j.finish(id,"done",{"backup":"demo"})
+            j.begin(ids[3],{"action":"backup_full"},"valid",200300)
+            j.finish(ids[3],"done",{"backup":"new"})
+            reopened=Journal(d,clock=lambda:now[0])
+            for id in ids[:2]:
+                with self.assertRaisesRegex(BridgeError,"PLAN_ARCHIVED"):reopened.status(id)
+                with self.assertRaisesRegex(BridgeError,"PLAN_CONSUMED"):reopened.begin(id,{"action":"backup_full"},"valid",200300)
+            self.assertEqual(reopened.status(ids[2])["stage"],"done")
+            self.assertEqual(reopened.status(ids[3])["observed"],{"backup":"new"})
+    def test_recent_records_and_uncertain_never_deleted(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d,patch("system_journal.MAX_RECORDS",1):
+            j=Journal(d,clock=lambda:200000)
+            j.begin(ID,{"action":"restart_core"},"valid",100)
+            j.recover()
+            with self.assertRaisesRegex(BridgeError,"PLAN_BLOCKED"):j.begin(OTHER,{"action":"backup_full"},"valid",200300)
+            self.assertEqual(j.status(ID)["stage"],"uncertain")
+            j.acknowledge(ID)
+            j.begin(OTHER,{"action":"backup_full"},"valid",200300)
+            j.finish(OTHER,"done",{"backup":"new"})
+            with self.assertRaisesRegex(BridgeError,"SYSTEM_JOURNAL_LIMIT"):j.begin("c"*32,{"action":"backup_full"},"valid",200300)
+            self.assertEqual(j.status(OTHER)["stage"],"done")
+    def test_tombstone_limit_fails_closed_without_deleting_record(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d,patch("system_journal.MAX_RECORDS",1),patch("system_journal.MAX_TOMBSTONES",0):
+            j=Journal(d,clock=lambda:200000)
+            j.begin(ID,{"action":"backup_full"},"valid",100)
+            j.finish(ID,"done",{"backup":"demo"})
+            with self.assertRaisesRegex(BridgeError,"SYSTEM_JOURNAL_LIMIT"):j.begin(OTHER,{"action":"backup_full"},"valid",200300)
+            self.assertEqual(j.status(ID)["stage"],"done")
