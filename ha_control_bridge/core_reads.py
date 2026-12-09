@@ -78,6 +78,10 @@ def local_ws(command,parameters,token=None,connect=None):
             if set(parameters)!={"url_path"} or (parameters["url_path"] is not None and (not isinstance(parameters["url_path"],str) or not re.fullmatch(r"[a-z0-9_-]{1,80}",parameters["url_path"]) or SECRET.search(parameters["url_path"]))):
                 raise BridgeError("INVALID_ARGUMENTS")
         elif parameters:raise BridgeError("INVALID_ARGUMENTS")
+    return _exchange(command,parameters,token,connect)
+
+def _exchange(command,parameters,token=None,connect=None):
+    """Private transport. Call only from independently validated local adapters."""
     from websockets.sync.client import connect as ws_connect
     from websockets.exceptions import WebSocketException
     token=os.environ.get("SUPERVISOR_TOKEN") if token is None else token
