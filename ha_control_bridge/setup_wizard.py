@@ -55,7 +55,7 @@ def fresh(options):
     expected={
         "remote_enabled":False,"remote_provider":"tailscale","remote_host":"",
         "remote_token":"","remote_entities":[],"remote_writes_enabled":False,
-        "remote_write_scope":"selected","remote_managed_files_enabled":False,"remote_write_entities":[],
+        "remote_write_scope":"selected","remote_managed_files_enabled":False,"remote_config_writes_enabled":False,"remote_write_entities":[],
         "remote_yaml_write_files":[],"tailscale_managed":False,
         "tailscale_hostname":"ha-control-bridge","tailscale_auth_key":"",
     }
@@ -78,7 +78,7 @@ def make_options(options,remote_token,auth_key,enable_write):
         "remote_token":remote_token,"remote_entities":[],
         "remote_extended_read":True,"remote_read_scope":"all","remote_yaml_files":["*"],
         "remote_writes_enabled":enable_write,"remote_write_scope":"approved" if enable_write else "selected",
-        "remote_managed_files_enabled":enable_write,
+        "remote_managed_files_enabled":enable_write,"remote_config_writes_enabled":enable_write,
         "remote_write_entities":[],"remote_yaml_write_files":[],
         "tailscale_managed":True,"tailscale_hostname":"ha-control-bridge-"+secrets.token_hex(4),
         "tailscale_auth_key":auth_key}
