@@ -118,8 +118,8 @@ class Plans:
     def __init__(self,clock=time.time):
         self.clock=clock; self.lock=threading.RLock(); self.rows={}; self.system_journal=None
     def _system_row(self,record):
-        return {"id":record["id"],"nonce":secrets.token_urlsafe(32),"stage":record["stage"],"expires":int(self.clock())+TTL,
-                "operation":{"kind":"system",**record["operation"],"recovered":True},"observed":record["observed"]}
+        return {"id":record["id"],"nonce":secrets.token_urlsafe(32),"stage":record["stage"],"expires":record["expires"],
+                "operation":record["operation"],"observed":record["observed"]}
     def attach_system_journal(self,journal):
         # Startup only: local approvals are never persisted or replayed.
         with self.lock:
@@ -213,7 +213,7 @@ class Plans:
                 args={k:v for k,v in op.items() if k not in {"kind","prior"}}
                 if system_operations.inspect(args)!=op["prior"]:raise BridgeError("STATE_CHANGED")
                 if row["expires"]<=self.clock():raise BridgeError("PLAN_EXPIRED")
-                self.system_journal.begin(id,args)
+                self.system_journal.begin(id,args,op['prior'],row['expires'])
                 stage="uncertain"
                 try:
                     final_stage,observed=system_operations.dispatch(args,id)

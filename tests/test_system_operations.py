@@ -64,17 +64,17 @@ class SystemTests(unittest.TestCase):
 class JournalTests(unittest.TestCase):
     def test_restart_no_replay_and_local_ack(self):
         with tempfile.TemporaryDirectory() as d:
-            j=Journal(d);j.begin(ID,{"action":"restart_core"})
+            j=Journal(d);j.begin(ID,{"action":"restart_core"},"valid",12345)
             self.assertEqual(j.status(ID)["stage"],"running")
             reopened=Journal(d)
             self.assertEqual(reopened.recover(),1)
             self.assertEqual(reopened.status(ID)["stage"],"uncertain")
-            with self.assertRaisesRegex(BridgeError,"PLAN_CONSUMED"):reopened.begin(ID,{"action":"restart_core"})
-            with self.assertRaisesRegex(BridgeError,"PLAN_BLOCKED"):reopened.begin(OTHER,{"action":"backup_full"})
-            reopened.acknowledge(ID);reopened.begin(OTHER,{"action":"backup_full"})
+            with self.assertRaisesRegex(BridgeError,"PLAN_CONSUMED"):reopened.begin(ID,{"action":"restart_core"},"valid",12345)
+            with self.assertRaisesRegex(BridgeError,"PLAN_BLOCKED"):reopened.begin(OTHER,{"action":"backup_full"},"valid",12345)
+            reopened.acknowledge(ID);reopened.begin(OTHER,{"action":"backup_full"},"valid",12345)
             reopened.finish(OTHER,"done",{"backup":"demo"})
             self.assertEqual(Journal(d).status(OTHER)["observed"],{"backup":"demo"})
-            with self.assertRaisesRegex(BridgeError,"PLAN_CONSUMED"):reopened.begin(OTHER,{"action":"backup_full"})
+            with self.assertRaisesRegex(BridgeError,"PLAN_CONSUMED"):reopened.begin(OTHER,{"action":"backup_full"},"valid",12345)
     def test_bad_directory_and_link(self):
         with tempfile.TemporaryDirectory() as d:
             os.chmod(d,0o755)
@@ -86,7 +86,7 @@ class JournalTests(unittest.TestCase):
             self.assertEqual(target.read_text(),"unchanged")
     def test_failed_finish_leaves_running(self):
         with tempfile.TemporaryDirectory() as d:
-            j=Journal(d);j.begin(ID,{"action":"backup_full"})
+            j=Journal(d);j.begin(ID,{"action":"backup_full"},"valid",12345)
             with self.assertRaisesRegex(BridgeError,"INVALID_ARGUMENTS"):j.finish(ID,"done",{"bad":"x"*5000})
             self.assertEqual(j.status(ID)["stage"],"running")
 
@@ -109,6 +109,8 @@ class SystemPlanTests(unittest.TestCase):
                 send.assert_called_once_with({"action":"restart_core"},id)
                 restarted=Plans();restarted.attach_system_journal(Journal(d))
                 self.assertEqual(restarted.status(id)["stage"],"uncertain")
+                self.assertEqual(restarted.status(id)["operation"],row["operation"])
+                self.assertEqual(restarted.status(id)["expires"],row["expires"])
                 with self.assertRaisesRegex(BridgeError,"PLAN_BLOCKED"):restarted.prepare_system(settings,{"action":"backup_full"})
                 with self.assertRaisesRegex(BridgeError,"CONFIRMATION_REQUIRED"):restarted.execute(settings,id)
                 restarted.local_decision(id,restarted.local_pending()[0]["nonce"],"acknowledge")

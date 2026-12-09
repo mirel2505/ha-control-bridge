@@ -37,7 +37,7 @@ class Journal:
             try:os.fsync(dfd)
             finally:os.close(dfd)
         with self._transaction() as db:
-            db.execute("CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, operation TEXT NOT NULL, stage TEXT NOT NULL CHECK(stage IN ('running','uncertain','done','acknowledged_uncertain')), observed TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, operation TEXT NOT NULL, expires INTEGER NOT NULL, stage TEXT NOT NULL CHECK(stage IN ('running','uncertain','done','acknowledged_uncertain')), observed TEXT)")
     def _directory_check(self):
         try:m=self.directory.lstat()
         except OSError:fail("SYSTEM_JOURNAL_UNAVAILABLE")
@@ -61,14 +61,15 @@ class Journal:
             fail("SYSTEM_JOURNAL_UNAVAILABLE")
         finally:
             if db is not None:db.close()
-    def begin(self,id,args):
+    def begin(self,id,args,prior,expires):
         if not isinstance(id,str) or not PLAN.fullmatch(id):fail("INVALID_ARGUMENTS")
-        op=encoded(parse(args))
+        if type(expires) is not int or expires<=0:fail("INVALID_ARGUMENTS")
+        op=encoded({"kind":"system",**parse(args),"prior":prior})
         with self._transaction() as db:
             if db.execute("SELECT 1 FROM operations WHERE id=?",(id,)).fetchone():fail("PLAN_CONSUMED")
             if db.execute("SELECT 1 FROM operations WHERE stage IN ('running','uncertain') LIMIT 1").fetchone():fail("PLAN_BLOCKED")
             if db.execute("SELECT count(*) FROM operations").fetchone()[0]>=MAX_RECORDS:fail("SYSTEM_JOURNAL_LIMIT")
-            db.execute("INSERT INTO operations VALUES (?,?,'running',NULL)",(id,op))
+            db.execute("INSERT INTO operations VALUES (?,?,?,'running',NULL)",(id,op,expires))
     def finish(self,id,stage,observed):
         if stage not in ("done","uncertain"):fail("INVALID_ARGUMENTS")
         # Only the fixed adapter's projected results may reach this internal method.
@@ -81,13 +82,13 @@ class Journal:
             return db.execute("UPDATE operations SET stage='uncertain' WHERE stage='running'").rowcount
     def status(self,id):
         with self._transaction() as db:
-            row=db.execute("SELECT operation,stage,observed FROM operations WHERE id=?",(id,)).fetchone()
+            row=db.execute("SELECT operation,expires,stage,observed FROM operations WHERE id=?",(id,)).fetchone()
         if row is None:fail("PLAN_NOT_FOUND")
-        return {"id":id,"operation":json.loads(row[0]),"stage":row[1],"observed":json.loads(row[2]) if row[2] is not None else None}
+        return {"id":id,"operation":json.loads(row[0]),"expires":row[1],"stage":row[2],"observed":json.loads(row[3]) if row[3] is not None else None}
     def unresolved(self):
         with self._transaction() as db:
-            rows=db.execute("SELECT id,operation,stage,observed FROM operations WHERE stage IN ('running','uncertain')").fetchall()
-        return [{"id":r[0],"operation":parse(json.loads(r[1])),"stage":r[2],"observed":json.loads(r[3]) if r[3] is not None else None} for r in rows]
+            rows=db.execute("SELECT id,operation,expires,stage,observed FROM operations WHERE stage IN ('running','uncertain')").fetchall()
+        return [{"id":r[0],"operation":json.loads(r[1]),"expires":r[2],"stage":r[3],"observed":json.loads(r[4]) if r[4] is not None else None} for r in rows]
     def acknowledge(self,id):
         # Reserved for a future locally authenticated decision; no remote caller.
         with self._transaction() as db:
