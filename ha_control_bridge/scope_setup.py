@@ -56,17 +56,21 @@ def save_scope(fields,request=request_self,plans=PLANS,root=ROOT,clock=time.mono
             except OSError:raise BridgeError("YAML_READ_FAILED") from None
         if not wanted and options.get("remote_write_scope","selected")=="selected" and not options.get("remote_write_entities"):
             raise BridgeError("INVALID_WRITE_SCOPE")
-        with plans.lock:
-            if plans.scope_change_pending:raise BridgeError("SCOPE_RESTART_REQUIRED")
-            if any(plans._row(id)["stage"] in {"pending","approved","running","uncertain"} for id in plans.rows):
-                raise BridgeError("PLAN_BLOCKED")
-            # Refuse stale native changes detected just before replacing options.
-            if fingerprint(stored_options(request))!=saved[1]:raise BridgeError("SETTINGS_CONFLICT")
-            new={**options,"remote_yaml_write_files":sorted(wanted)}
-            # Pause writes before contacting Supervisor, even if response is lost.
-            # The root broker only uses the new exact scope after restart.
-            plans.scope_change_pending=True
-            request("options",{"options":new})
-            if stored_options(request)!=new:raise BridgeError("SETUP_SAVE_UNVERIFIED")
-            NONCES.clear()
-            return True
+        new={**options,"remote_yaml_write_files":sorted(wanted)}
+        save_with_pause(options,new,request,plans)
+        NONCES.clear()
+        return True
+
+def save_with_pause(options,new,request,plans,*,disabling=False):
+    """Caller holds the shared local settings lock. No remote permission API."""
+    with plans.lock:
+        if plans.scope_change_pending:raise BridgeError("SCOPE_RESTART_REQUIRED")
+        active={"running","uncertain"} if disabling else {"pending","approved","running","uncertain"}
+        if any(plans._row(id)["stage"] in active for id in plans.rows):raise BridgeError("PLAN_BLOCKED")
+        if fingerprint(stored_options(request))!=fingerprint(options):raise BridgeError("SETTINGS_CONFLICT")
+        # Freeze new and approved writes before saving. For revocation, queued
+        # pending/approved requests cannot execute; in-flight ones cannot be undone.
+        plans.scope_change_pending=True
+        request("options",{"options":new})
+        if stored_options(request)!=new:raise BridgeError("SETUP_SAVE_UNVERIFIED")
+        return True

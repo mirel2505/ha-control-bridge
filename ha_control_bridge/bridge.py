@@ -152,14 +152,41 @@ def render_yaml_scope():
             '<p><label><input type="checkbox" name="consent" value="yes" required> I authorize these exact paths and a Bridge-only restart.</label></p>'
             '<button type="submit">Save &amp; restart Bridge</button></form></section>')
 
-def render_pairing():
-    from pairing import form, panel_url
+def configured_panel_link():
+    from pairing import panel_url
     from setup_wizard import stored_options
-    link=""
     try:
         url=panel_url(stored_options().get("control_panel_url",""))
-        if url:link='<p><a href="'+escape(url)+'" target="_blank" rel="noopener noreferrer">Open HA Control in ChatGPT</a></p>'
+        if url:return '<p><a href="'+escape(url)+'" target="_blank" rel="noopener noreferrer">Open configured HA Control panel ('+escape(url)+')</a></p>'
     except BridgeError:pass
+    return ""
+
+def render_permissions():
+    from permission_setup import form
+    try:info=form()
+    except BridgeError:return "<p>Permissions unavailable. Use the native Configuration tab.</p>"
+    if info is None:return "<p>Enable the remote extended-read connection first.</p>"
+    def checked(k):return " checked" if info[k] else ""
+    choices=[("read_only","Read only"),("selected","Selected entities and YAML files"),("approved","Full eligible write with exact local approval")]
+    modes="".join('<option value="'+key+'"'+(" selected" if info["mode"]==key else "")+'>'+label+'</option>' for key,label in choices)
+    return ('<section class="panel"><h2>Local access policy</h2><p>Saved read scope: '+escape(info["read_scope"])+' · Saved write policy: '+escape(info["mode"])+'</p>'
+            '<p>The ChatGPT account has its own independent access setting. Both gates must allow writes, and every exact change still requires local approval.</p>'
+            '<form method="post" action="./permissions" autocomplete="off">'
+            '<input type="hidden" name="nonce" value="'+escape(info["nonce"])+'">'
+            '<label for="write-mode">Write mode</label><select id="write-mode" name="mode">'+modes+'</select>'
+            '<p>Advanced permissions are active only with approved write and full eligible read. Change these options only in approved mode.</p>'
+            '<p><label><input type="checkbox" name="managed"'+checked("managed")+'> Managed files</label></p>'
+            '<p><label><input type="checkbox" name="config"'+checked("config")+'> Structured configuration</label></p>'
+            '<p><label><input type="checkbox" name="system"'+checked("system")+'> System operations (backup, restart, restore)</label></p>'
+            '<label for="app-slugs">Eligible app option slugs (one per line)</label>'
+            '<textarea id="app-slugs" name="app_slugs" rows="3" maxlength="1700">'+escape("\n".join(info["app_slugs"]))+'</textarea>'
+            '<p><small>Never enter passwords or tokens here. Selected mode retains the existing exact entity/file lists; read-only retains but disables the saved write policy. A running or uncertain operation must be resolved first.</small></p>'
+            '<p><label><input type="checkbox" name="consent" value="yes" required> I authorize the displayed policy and a Bridge-only restart.</label></p>'
+            '<button type="submit">Save access policy</button></form></section>')
+
+def render_pairing():
+    from pairing import form
+    link=configured_panel_link()
     info=form()
     if info is None:return '<p>Start the remote connection first. Then return here to pair with your account.</p>'+link
     return ('<p>Transport: '+escape(info["mode"])+' · Read scope: '+escape(info["read_scope"])+' · Local writes: '+("enabled, exact approval required" if info["writes_enabled"] else "disabled")+'</p>'
@@ -174,7 +201,7 @@ def render_pairing_export(bundle,nonce):
             '<title>Private connection bundle</title><style>body{font:16px system-ui;margin:20px;max-width:760px}textarea{width:100%;box-sizing:border-box}button{padding:10px;margin:6px}</style>'
             '<h1>Private connection bundle</h1><p>This contains your existing long-lived Bridge token. Do not send it in chat, email or screenshots. The export confirmation was one-time; the credential itself does not expire here.</p>'
             '<input id="bundle" type="password" style="width:100%;box-sizing:border-box" readonly autocomplete="off" spellcheck="false" value="'+escape(bundle)+'">'
-            '<button id="copy" type="button">Copy bundle</button><button id="clear" type="button">Clear</button><p id="message" role="status"></p><p><a href="./">Return to Control Panel</a></p>'
+            '<button id="copy" type="button">Copy bundle</button><button id="clear" type="button">Clear</button><p id="message" role="status"></p><p><a href="./">Return to Control Panel</a></p>'+configured_panel_link()+
             '<script nonce="'+escape(nonce)+'">"use strict";const f=document.getElementById("bundle"),m=document.getElementById("message");'
             'document.getElementById("copy").onclick=async()=>{if(!f.value)return;try{await navigator.clipboard.writeText(f.value);m.textContent="Copied. Paste into your authenticated HA Control panel, then clear the clipboard.";}catch{f.type="text";f.focus();f.select();m.textContent="Clipboard unavailable. The private bundle is now visible; select and copy it manually.";}};'
             'document.getElementById("clear").onclick=()=>{f.value="";f.removeAttribute("value");f.type="password";m.textContent="Cleared from this page, not from the clipboard or saved settings.";};'
@@ -205,6 +232,7 @@ def render(query, nonce=""):
             .replace("{{SETUP_WIZARD}}", render_setup())
             .replace("{{YAML_SCOPE}}", render_yaml_scope())
             .replace("{{PAIRING}}", render_pairing())
+            .replace("{{PERMISSIONS}}", render_permissions())
             .replace("{{STATUS}}", escape(label))
             .replace("{{CORE}}", escape(core)).replace("{{COUNTS}}", counts)
             .replace("{{ENTITY_RESULT}}", "<pre>" + escape(value) + "</pre>" if value else "")
@@ -260,6 +288,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.do_yaml_scope()
         if self.path == "/pairing":
             return self.do_pairing()
+        if self.path == "/permissions":
+            return self.do_permissions()
         if self.path != "/approve" or self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/x-www-form-urlencoded":
             return self.send_payload(400, "Invalid local approval")
         try:
@@ -275,6 +305,30 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_payload(200, '<!doctype html><meta charset="utf-8"><p>Decision recorded. <a href="./">Return to Bridge</a></p>', "text/html; charset=utf-8")
         except (ValueError,UnicodeError,BridgeError):
             return self.send_payload(400, "Invalid or expired local approval")
+
+    def do_permissions(self):
+        if self.client_address[0]!=INGRESS_IP or self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/x-www-form-urlencoded":
+            return self.send_payload(403,"Invalid local permissions")
+        try:
+            if len(self.headers.get_all("Content-Length",[]))!=1:raise ValueError()
+            size=int(self.headers["Content-Length"])
+            if not 0<size<=8192:raise ValueError()
+            body=self.rfile.read(size)
+            if len(body)!=size:raise ValueError()
+            fields=parse_qs(body.decode("utf-8"),strict_parsing=True,keep_blank_values=True,max_num_fields=7)
+            if any(len(v)!=1 for v in fields.values()):raise ValueError()
+            from permission_setup import save
+            from setup_wizard import request_self
+            save({k:v[0] for k,v in fields.items()})
+        except (ValueError,TypeError,UnicodeError):
+            return self.send_payload(400,"Invalid access policy")
+        except BridgeError as exc:
+            code=str(exc)
+            if not re.fullmatch(r"[A-Z_]{1,80}",code):code="PERMISSION_SAVE_FAILED"
+            return self.send_payload(409,code)
+        self.send_payload(200,'<!doctype html><meta charset="utf-8"><p>Access policy saved. Remote changes are paused until Bridge restarts. If it does not reconnect, restart only Bridge in Home Assistant.</p><a href="./">Return to Control Panel</a>',"text/html; charset=utf-8")
+        try:request_self("restart")
+        except BridgeError:pass
 
     def do_pairing(self):
         if self.client_address[0]!=INGRESS_IP or self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/x-www-form-urlencoded":

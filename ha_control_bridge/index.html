@@ -1,14 +1,14 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>HA Control Bridge</title><style>
-:root{color-scheme:light dark}body{font:15px system-ui,sans-serif;margin:0;padding:18px;max-width:760px;margin-inline:auto}h1{font-size:27px;letter-spacing:-.04em;margin:6px 0}h2{font-size:17px;margin:0 0 8px}p{line-height:1.45;margin:8px 0}small{opacity:.75}.panel{border:1px solid #80808066;border-radius:13px;padding:16px;margin-top:12px}.status{font-weight:700}button,input{font:inherit;padding:9px;border-radius:8px;border:1px solid #80808088}button{background:#16766a;color:white;cursor:pointer}input[type=checkbox]{width:auto;margin:0 6px 0 0;vertical-align:middle}input{max-width:95%;box-sizing:border-box;width:100%;margin:8px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}ul{padding-left:20px}a{color:inherit}
+:root{color-scheme:light dark}body{font:15px system-ui,sans-serif;margin:0;padding:18px;max-width:760px;margin-inline:auto}h1{font-size:27px;letter-spacing:-.04em;margin:6px 0}h2{font-size:17px;margin:0 0 8px}p{line-height:1.45;margin:8px 0}small{opacity:.75}.panel{border:1px solid #80808066;border-radius:13px;padding:16px;margin-top:12px}.status{font-weight:700}button,input,select,textarea{font:inherit;padding:9px;border-radius:8px;border:1px solid #80808088}button{background:#16766a;color:white;cursor:pointer}input[type=checkbox]{width:auto;margin:0 6px 0 0;vertical-align:middle}input{max-width:95%;box-sizing:border-box;width:100%;margin:8px 0}textarea,select{width:100%;box-sizing:border-box;margin:8px 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}ul{padding-left:20px}a{color:inherit}
 </style></head><body>
 <small>HA CONTROL / BRIDGE {{BRIDGE_VERSION}}</small><h1>HA Control Panel</h1>
 <p>Your home. Your data. Your approval.</p>
 <nav aria-label="Control panel" style="display:flex;flex-wrap:wrap;gap:12px;margin:14px 0"><a href="#connection">Connection</a><a href="#pair">ChatGPT pairing</a><a href="#permissions">Permissions</a><a href="#approvals">Approvals</a><a href="#diagnostics">Diagnostics</a></nav>
 {{SETUP_WIZARD}}
 <section class="panel" id="pair"><h2>Connect to ChatGPT</h2>{{PAIRING}}</section>
-<div id="permissions">{{YAML_SCOPE}}</div>
+<div id="permissions">{{PERMISSIONS}}{{YAML_SCOPE}}</div>
 <section class="panel" id="connection"><h2>Home Assistant connection</h2><p class="status">{{STATUS}}</p><p>Core version: {{CORE}}</p><p><small>Uses the internal Supervisor API. No manually entered token required for this local step.</small></p><form method="get" action="./"><button>Check connection</button></form></section>
 <section class="panel" id="diagnostics"><h2>Entity discovery</h2>{{COUNTS}}<form method="get" action="./"><label for="entity">Read a sensor, binary sensor or climate entity</label><input id="entity" name="entity" placeholder="sensor.example" required maxlength="165"><button>Read state</button></form>{{ENTITY_RESULT}}</section>
 <section class="panel"><h2>Remote connection</h2><p class="status">{{REMOTE_STATUS}}</p><p id="remote-endpoint" style="overflow-wrap:anywhere">{{REMOTE_ENDPOINT}}</p><button type="button" id="copy-endpoint">Copy endpoint</button><p id="endpoint-message" role="status" aria-live="polite"></p><form method="get" action="./"><button>Refresh status</button></form>
