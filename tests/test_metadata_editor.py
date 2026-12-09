@@ -130,3 +130,27 @@ class AppOptionTests(unittest.TestCase):
                 m.inspect_app_options("demo_app",lambda *a:{**row,**change})
         for v in (["self"],["demo_ha_control_bridge"],["*"],["demo","demo"],[None]):
             with self.assertRaises(BridgeError):m.app_option_scope(v)
+
+    def test_two_safe_select_options_restore_without_opaque_siblings(self):
+        settings={**SETTINGS,"app_option_slugs":frozenset({"demo_app"})}
+        state={"log_level":"info","log_format":"plain"}
+        schema=[{"name":"log_level","type":"select","options":["info","warning","debug"]},{"name":"log_format","type":"select","options":["plain","json"]}]
+        def ws(cmd,args):
+            if args["method"]=="get":
+                return {"slug":"demo_app","state":"started","protected":True,"system_managed":False,"version":"1.0","options":copy.deepcopy(state),"schema":schema}
+            self.assertEqual(set(args["data"]["options"]),{"log_level","log_format"})
+            state.update(args["data"]["options"]);return {"result":"ok"}
+        def io(domain,id,method="GET",value=None,prior=None):
+            return m.read(domain,id,ws) if method=="GET" else m.update(domain,id,prior,value,ws)
+        with tempfile.TemporaryDirectory() as d:
+            backups=Path(d)
+            args={"domain":"supervisor_app_options","config_id":"demo_app"}
+            old=c.read_config(settings,args,io)["configuration"]
+            desired={**old,"log_format":"json"}
+            op=c.operation(settings,{**args,"operation":"update","configuration":json.dumps(desired)},io)
+            self.assertEqual(c.apply(settings,op,"c"*32,io,backups)["configuration"],desired)
+            reverse=c.restore_operation(settings,{"backup_id":"c"*32},io,backups)
+            self.assertEqual(c.apply(settings,reverse,"d"*32,io,backups)["configuration"],old)
+            self.assertEqual(state,{"log_level":"info","log_format":"plain"})
+            for bad in ({**desired,"allowed_formats":["json"]},{**desired,"log_format":"xml"},{**desired,"password":"synthetic"}):
+                with self.assertRaises(BridgeError):c.operation(settings,{**args,"operation":"update","configuration":json.dumps(bad)},io)

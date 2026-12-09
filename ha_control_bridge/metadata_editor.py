@@ -21,6 +21,7 @@ RULES={
 APP_FIELDS=("auto_update","boot","ingress_panel","watchdog")
 DOMAINS=("dashboard",*RULES,"supervisor_app","supervisor_app_options")
 SAFE_LEVELS=frozenset(("info","notice","warning","warn","error","critical","fatal"))
+SAFE_FORMATS=frozenset(("plain","text","json"))
 
 def invalid():raise BridgeError("INVALID_CONFIGURATION")
 def text(v):return isinstance(v,str) and 0<len(v)<=120 and safe_text(v)!=REDACTED
@@ -48,12 +49,21 @@ def app_option_scope(value):
     return frozenset(value)
 
 def normalize_app_options(value):
-    keys(value,("log_level","version","allowed_levels"),("log_level","version","allowed_levels"))
+    keys(value,("log_level","version","allowed_levels","log_format","allowed_formats"),("log_level","version","allowed_levels"))
+    if ("log_format" in value)!=("allowed_formats" in value):invalid()
     levels=value["allowed_levels"]
     if (not text(value["version"]) or len(value["version"])>80 or not isinstance(levels,list) or not 1<=len(levels)<=len(SAFE_LEVELS)
         or any(not isinstance(x,str) or x not in SAFE_LEVELS for x in levels) or len(set(levels))!=len(levels)
         or not isinstance(value["log_level"],str) or value["log_level"] not in levels):invalid()
-    return {"log_level":value["log_level"],"version":value["version"],"allowed_levels":sorted(levels)}
+    result={"log_level":value["log_level"],"version":value["version"],"allowed_levels":sorted(levels)}
+    if "log_format" in value:
+        formats=value["allowed_formats"]
+        if not isinstance(formats,list) or not 1<=len(formats)<=len(SAFE_FORMATS) or any(not isinstance(x,str) or x not in SAFE_FORMATS for x in formats) or len(set(formats))!=len(formats) or not isinstance(value["log_format"],str) or value["log_format"] not in formats:invalid()
+        result.update(log_format=value["log_format"],allowed_formats=sorted(formats))
+    return result
+
+def app_schema(value):
+    return {k:value[k] for k in ("version","allowed_levels","allowed_formats") if k in value}
 
 def field(kind,v):
     if kind.startswith("nullable_"):
@@ -144,19 +154,21 @@ def inspect_app_options(id,ws):
     if raw.get("slug")!=id or raw.get("state") not in ("started","stopped") or raw.get("system_managed") is not False or raw.get("protected") is not True:
         raise BridgeError("APP_OPTIONS_UNSUPPORTED")
     options,schema=raw.get("options"),raw.get("schema")
-    # Supervisor exposes merged defaults; writing a full options object can pin
-    # unrelated defaults. Only a single eligible scalar option is supported.
-    # No opaque options or secrets are copied, persisted or returned.
-    if not isinstance(options,dict) or set(options)!={"log_level"} or not isinstance(schema,list) or len(schema)!=1:
+    # Entire current options object must consist of known safe scalars.
+    # No opaque options or secret-bearing siblings may be rewritten.
+    if not isinstance(options,dict) or set(options) not in ({"log_level"},{"log_level","log_format"}) or not isinstance(schema,list) or len(schema)!=len(options):
         raise BridgeError("APP_OPTIONS_UNSUPPORTED")
-    node=schema[0]
-    if not isinstance(node,dict) or node.get("name")!="log_level" or node.get("type")!="select" or node.get("multiple",False) is not False or "format" in node:
-        raise BridgeError("APP_OPTIONS_UNSUPPORTED")
-    levels=node.get("options")
-    if not isinstance(levels,list) or not 1<=len(levels)<=30 or any(not isinstance(x,str) or len(x)>40 for x in levels):
-        raise BridgeError("APP_OPTIONS_UNSUPPORTED")
-    allowed=sorted(SAFE_LEVELS.intersection(levels))
-    try:return normalize_app_options({"log_level":options["log_level"],"version":raw.get("version"),"allowed_levels":allowed})
+    result={"version":raw.get("version")};seen=set()
+    for node in schema:
+        if not isinstance(node,dict) or not isinstance(node.get("name"),str) or node["name"] not in options or node["name"] in seen or node.get("type")!="select" or node.get("multiple",False) is not False or "format" in node:
+            raise BridgeError("APP_OPTIONS_UNSUPPORTED")
+        key=node["name"];seen.add(key)
+        choices=node.get("options")
+        if not isinstance(choices,list) or not 1<=len(choices)<=30 or any(not isinstance(x,str) or len(x)>40 for x in choices):
+            raise BridgeError("APP_OPTIONS_UNSUPPORTED")
+        result[key]=options[key]
+        result["allowed_levels" if key=="log_level" else "allowed_formats"]=sorted((SAFE_LEVELS if key=="log_level" else SAFE_FORMATS).intersection(choices))
+    try:return normalize_app_options(result)
     except BridgeError:raise BridgeError("APP_OPTIONS_UNSUPPORTED") from None
 
 def inspect(domain,id,ws):
@@ -203,8 +215,8 @@ def update(domain,id,prior,desired,ws=_exchange):
     if domain=="dashboard":
         ws("lovelace/config/save",{"url_path":None if id=="default" else id,"config":new})
     elif domain=="supervisor_app_options":
-        if old["version"]!=new["version"] or old["allowed_levels"]!=new["allowed_levels"]:invalid()
-        result=ws("supervisor/api",{"endpoint":"/addons/"+id+"/options","method":"post","data":{"options":{"log_level":new["log_level"]}}})
+        if app_schema(old)!=app_schema(new):invalid()
+        result=ws("supervisor/api",{"endpoint":"/addons/"+id+"/options","method":"post","data":{"options":{k:new[k] for k in ("log_level","log_format") if k in new}}})
         if isinstance(result,dict) and result.get("result")=="error":raise BridgeError("WRITE_UNVERIFIED")
     elif domain=="supervisor_app":
         changes={k:v for k,v in new.items() if old[k]!=v}

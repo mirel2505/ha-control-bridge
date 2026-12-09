@@ -159,7 +159,7 @@ def operation(settings,args,io=request):
         except (ValueError,TypeError,RecursionError):invalid()
     prior=read_config(settings,{"domain":domain,"config_id":id},io)["configuration"]
     if (a=="create")!=(prior is None):raise BridgeError("CONFIG_CONFLICT")
-    if domain=="supervisor_app_options" and (prior["version"]!=desired["version"] or prior["allowed_levels"]!=desired["allowed_levels"]):invalid()
+    if domain=="supervisor_app_options" and (metadata_editor.app_schema(prior)!=metadata_editor.app_schema(desired)):invalid()
     if prior==desired:raise BridgeError("CONFIG_NO_CHANGE")
     return {"kind":"configuration","domain":domain,"config_id":id,"action":a,"prior":prior,"desired":desired}
 
