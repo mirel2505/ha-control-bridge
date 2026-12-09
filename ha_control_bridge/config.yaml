@@ -27,9 +27,10 @@ options:
   remote_host: ""
   remote_token: ""
   remote_entities: []
-  remote_extended_read: false
-  remote_read_scope: selected
-  remote_yaml_files: []
+  remote_extended_read: true
+  remote_read_scope: all
+  remote_yaml_files:
+    - '*'
   remote_writes_enabled: false
   remote_write_entities: []
   remote_yaml_write_files: []
