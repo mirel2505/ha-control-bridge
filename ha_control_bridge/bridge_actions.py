@@ -95,6 +95,9 @@ class Plans:
         result={k:copy.deepcopy(v) for k,v in row.items() if k!="nonce"}
         if result["operation"].get("kind")=="yaml":
             result["operation"].pop("prior",None);result["operation"].pop("desired",None)
+        elif result["operation"].get("kind")=="managed_file":
+            import managed_files
+            result["operation"]=managed_files.public_operation(result["operation"])
         return result
     def prepare(self,settings,args,read=read_core):
         op=operation(settings,args,read)
@@ -102,6 +105,10 @@ class Plans:
     def prepare_yaml(self,settings,args,restore=False):
         import yaml_editor
         op=(yaml_editor.restore_operation if restore else yaml_editor.operation)(settings,args)
+        return self._save(op)
+    def prepare_managed(self,settings,args,restore=False):
+        import managed_files
+        op=(managed_files.restore_operation if restore else managed_files.operation)(settings,args)
         return self._save(op)
     def _save(self,op):
         with self.lock:
@@ -139,11 +146,13 @@ class Plans:
             row["stage"]="running"
         stage="failed"
         try:
-            if op["kind"]=="yaml":
+            if op["kind"] in {"yaml","managed_file"}:
                 import yaml_editor
+                import managed_files
+                editor=yaml_editor if op["kind"]=="yaml" else managed_files
                 if row["expires"]<=self.clock():raise BridgeError("PLAN_EXPIRED")
                 stage="uncertain"
-                observed=yaml_editor.apply(settings,op,id)
+                observed=editor.apply(settings,op,id)
                 stage="done"
                 with self.lock:row["observed"]=observed
                 return {**self._safe(row),"stage":stage}
