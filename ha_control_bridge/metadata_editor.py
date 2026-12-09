@@ -131,7 +131,8 @@ def inspect(domain,id,ws):
     if domain=="supervisor_app":
         raw=response_data(ws("supervisor/api",{"endpoint":"/addons/"+id+"/info","method":"get"}))
         if raw.get("slug")!=id or raw.get("state") not in ("started","stopped","startup","error") or raw.get("system_managed") is not False or raw.get("boot_config") not in ("auto","manual","manual_only") or type(raw.get("ingress")) is not bool:invalid()
-        state=normalize(domain,id,{k:raw.get(k) for k in APP_FIELDS})
+        if not set(APP_FIELDS)<=set(raw):invalid()
+        state=normalize(domain,id,{k:raw[k] for k in APP_FIELDS})
         if not raw["ingress"] and state["ingress_panel"] not in (False,None):invalid()
         return state,{"boot_config":raw["boot_config"],"ingress":raw["ingress"]}
     key,read,_,fields=RULES[domain]
