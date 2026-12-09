@@ -21,7 +21,7 @@ MAX_BYTES=12000
 FORBIDDEN={"custom_components","www","ssl","backups","backup","media","deps","tts","node_modules"}
 
 def enabled(settings):
-    return settings.get("writes_enabled") is True and settings.get("write_scope")=="approved" and settings.get("read_scope")=="all"
+    return settings.get("managed_files") is True and settings.get("writes_enabled") is True and settings.get("write_scope")=="approved" and settings.get("read_scope")=="all"
 
 def relative(path,directory=False):
     if not isinstance(path,str) or not path.startswith(PREFIX):raise BridgeError("MANAGED_PATH_NOT_ALLOWED")
@@ -36,7 +36,7 @@ def relative(path,directory=False):
 
 def trusted_dir(fd):
     m=os.fstat(fd)
-    if not stat.S_ISDIR(m.st_mode) or m.st_uid!=os.geteuid() or m.st_mode&0o022:
+    if not stat.S_ISDIR(m.st_mode) or m.st_uid!=os.geteuid() or m.st_mode&0o7022 or os.listxattr(fd):
         raise BridgeError("MANAGED_DIRECTORY_UNSAFE")
 
 def parent(root,path,directory=False):
@@ -61,18 +61,21 @@ def snapshot(fd,name,directory=False):
         m=os.fstat(f)
         if directory:
             trusted_dir(f)
+            if stat.S_IMODE(m.st_mode)!=0o755:raise BridgeError("MANAGED_DIRECTORY_UNSAFE")
             if os.listdir(f):raise BridgeError("MANAGED_DIRECTORY_NOT_EMPTY")
             return {"identity":[m.st_dev,m.st_ino],"mode":stat.S_IMODE(m.st_mode)}
-        if not stat.S_ISREG(m.st_mode) or m.st_nlink!=1 or m.st_uid!=os.geteuid() or m.st_mode&0o7022 or m.st_size>MAX_BYTES or os.listxattr(f):
+        if not stat.S_ISREG(m.st_mode) or m.st_nlink!=1 or m.st_uid!=os.geteuid() or stat.S_IMODE(m.st_mode)!=0o644 or m.st_size>MAX_BYTES or os.listxattr(f):
             raise BridgeError("MANAGED_FILE_UNSAFE")
         with os.fdopen(f,"rb",closefd=False) as stream:data=stream.read(MAX_BYTES+1)
         return {"sha256":digest(data),"content":validate_document(data),"identity":[m.st_dev,m.st_ino],"mode":stat.S_IMODE(m.st_mode)}
     finally:os.close(f)
 
 def inspect(root,path,directory=False):
-    fd,name=parent(root,path,directory)
-    try:return snapshot(fd,name,directory)
-    finally:os.close(fd)
+    try:
+        fd,name=parent(root,path,directory)
+        try:return snapshot(fd,name,directory)
+        finally:os.close(fd)
+    except OSError:raise BridgeError("MANAGED_FILES_IO_FAILED") from None
 
 def operation(settings,args,root=ROOT):
     if not enabled(settings):raise BridgeError("MANAGED_FILES_DISABLED")
@@ -104,14 +107,14 @@ def input_for(op):
     if a=="rename_file":args["destination"]=op["destination"]
     return args
 
-def save_backup(backups,id,op):
-    if not BACKUP_ID.fullmatch(id):raise BridgeError("INVALID_ARGUMENTS")
+def save_record(backups,id,op,receipt=False):
+    if not isinstance(id,str) or not BACKUP_ID.fullmatch(id):raise BridgeError("INVALID_ARGUMENTS")
     fd=os.open(backups,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
     try:
         trusted_dir(fd)
         if os.fstat(fd).st_mode&0o077:raise BridgeError("UNSAFE_BACKUP_DIRECTORY")
         data=json.dumps(op,ensure_ascii=False,allow_nan=False).encode("utf-8")
-        out=os.open(id+".json",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
+        out=os.open(id+(".done.json" if receipt else ".json"),os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
         try:
             with os.fdopen(out,"wb",closefd=False) as stream:
                 stream.write(data);stream.flush();os.fsync(out)
@@ -119,20 +122,19 @@ def save_backup(backups,id,op):
         os.fsync(fd)
     finally:os.close(fd)
 
-def load_backup(backups,id):
+def load_record(backups,id,receipt=False):
     if not isinstance(id,str) or not BACKUP_ID.fullmatch(id):raise BridgeError("INVALID_ARGUMENTS")
     fd=os.open(backups,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
     try:
         trusted_dir(fd)
         if os.fstat(fd).st_mode&0o077:raise BridgeError("UNSAFE_BACKUP_DIRECTORY")
-        f=os.open(id+".json",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
+        f=os.open(id+(".done.json" if receipt else ".json"),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
         try:
             m=os.fstat(f)
             if not stat.S_ISREG(m.st_mode) or m.st_uid!=os.geteuid() or m.st_nlink!=1 or m.st_mode&0o077 or m.st_size>65536:raise BridgeError("BACKUP_INVALID")
             with os.fdopen(f,"rb",closefd=False) as stream:op=json_load(stream.read(65537))
         finally:os.close(f)
     finally:os.close(fd)
-    if op.get("kind")!="managed_file" or op.get("action") not in ACTIONS:raise BridgeError("BACKUP_INVALID")
     return op
 
 def inverse(op):
@@ -144,8 +146,18 @@ def inverse(op):
 
 def restore_operation(settings,args,root=ROOT,backups=BACKUPS):
     if not isinstance(args,dict) or set(args)!={"backup_id"}:raise BridgeError("INVALID_ARGUMENTS")
-    try:return operation(settings,inverse(load_backup(backups,args["backup_id"])),root)
+    try:
+        op=load_record(backups,args["backup_id"])
+        receipt=load_record(backups,args["backup_id"],True)
+        if op.get("kind")!="managed_file" or op.get("action") not in ACTIONS or receipt.get("operation_digest")!=record_digest(op):
+            raise BridgeError("BACKUP_INVALID")
+        reverse=operation(settings,inverse(op),root)
+        if reverse["prior"]!=receipt.get("after"):raise BridgeError("STATE_CHANGED")
+        return reverse
     except (OSError,ValueError,TypeError,KeyError):raise BridgeError("BACKUP_INVALID") from None
+
+def record_digest(op):
+    return digest(json.dumps(op,sort_keys=True,ensure_ascii=False,allow_nan=False).encode("utf-8"))
 
 def create_file(fd,name,content):
     # Publish a fully flushed file without replacing an existing destination.
@@ -155,7 +167,9 @@ def create_file(fd,name,content):
         try:
             with os.fdopen(out,"wb",closefd=False) as stream:
                 stream.write(content);stream.flush()
-            os.fchmod(out,0o644);os.fsync(out)
+            os.fchmod(out,0o644)
+            if os.listxattr(out):raise BridgeError("MANAGED_FILE_UNSAFE")
+            os.fsync(out)
         finally:os.close(out)
         os.link(tmp,name,src_dir_fd=fd,dst_dir_fd=fd,follow_symlinks=False)
     finally:os.unlink(tmp,dir_fd=fd)
@@ -192,7 +206,7 @@ def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
     try:
         if operation(settings,input_for(op),root)!=op:raise BridgeError("STATE_CHANGED")
         if check() is not True:raise BridgeError("INVALID_CONFIGURATION")
-        save_backup(backups,id,op)
+        save_record(backups,id,op)
         mutate(root,op)
         a=op["action"];target=op.get("destination",op["path"])
         observed=inspect(root,target,a.endswith("directory"))
@@ -204,10 +218,12 @@ def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
         if not valid:
             try:
                 reverse=operation(settings,inverse(op),root)
+                if reverse["prior"]!=observed:raise BridgeError("STATE_CHANGED")
                 mutate(root,reverse)
                 restored=check() is True
             except (BridgeError,OSError):restored=False
             raise BridgeError("YAML_ROLLED_BACK" if restored else "YAML_ROLLBACK_UNVERIFIED")
+        save_record(backups,id,{"operation_digest":record_digest(op),"after":observed},True)
         return {"action":a,"path":target,"sha256":op["desired_hash"],"backup_id":id,"configuration_valid":True,"reload_required":True}
     except OSError:raise BridgeError("MANAGED_FILES_IO_FAILED") from None
 
