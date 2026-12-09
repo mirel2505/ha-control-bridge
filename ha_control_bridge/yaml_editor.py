@@ -104,6 +104,24 @@ def _parent(root,path):
     except BaseException:
         os.close(fd);raise
 
+def preflight(root,path,expected):
+    """Check permissions and identity without creating or changing any file."""
+    fd,name=_parent(root,path)
+    try:
+        src=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
+        try:
+            meta=os.fstat(src)
+            if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or meta.st_uid!=os.geteuid() or meta.st_size>MAX_EDIT:
+                raise BridgeError("YAML_PERMISSION_OR_FILE_TYPE")
+            with os.fdopen(src,"rb",closefd=False) as stream:
+                old=stream.read(MAX_EDIT+1)
+        finally:os.close(src)
+        if digest(old)!=expected:raise BridgeError("STATE_CHANGED")
+        if not os.access(".",os.W_OK|os.X_OK,dir_fd=fd,effective_ids=True):
+            raise BridgeError("YAML_DIRECTORY_NOT_WRITABLE")
+    finally:os.close(fd)
+
+
 def atomic_replace(root,path,expected,data):
     fd,name=_parent(root,path)
     temp=".ha-control-"+secrets.token_hex(16)+".tmp"
@@ -195,6 +213,8 @@ def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
     current=operation(settings,{"path":op["path"],"sha256":op["prior_hash"],"content":op["desired"]},root)
     if current!=op:raise BridgeError("STATE_CHANGED")
     old=op["prior"].encode("utf-8");new=op["desired"].encode("utf-8")
+    try:preflight(root,op["path"],op["prior_hash"])
+    except OSError:raise BridgeError("YAML_WRITE_FAILED") from None
     if check() is not True:raise BridgeError("INVALID_CONFIGURATION")
     try:save_backup(backups,id,op)
     except OSError:raise BridgeError("BACKUP_FAILED") from None
