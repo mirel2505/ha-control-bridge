@@ -61,7 +61,7 @@ ADMIN_COMMANDS={
     "dashboards":"lovelace/dashboards/list","dashboard_config":"lovelace/config",
     "backups":"backup/info",
     "energy":"energy/get_prefs",
-    "repairs":"repairs/list_issues","statistics_metadata":"recorder/list_statistic_ids","blueprints":"blueprint/list",
+    "repairs":"repairs/list_issues","statistics_metadata":"recorder/list_statistic_ids","blueprints":"blueprint/list","trace_list":"trace/list","trace_detail":"trace/get","system_log":"system_log/list",
     **{kind+"_configs":kind+"/list" for kind in ("input_number","input_boolean","input_datetime","input_select","input_button","input_text","timer","counter","schedule")},
 }
 def local_ws(command,parameters,token=None,connect=None):
@@ -77,6 +77,10 @@ def local_ws(command,parameters,token=None,connect=None):
                 raise BridgeError("INVALID_ARGUMENTS")
         elif command=="lovelace/config":
             if set(parameters)!={"url_path"} or (parameters["url_path"] is not None and (not isinstance(parameters["url_path"],str) or not re.fullmatch(r"[a-z0-9_-]{1,80}",parameters["url_path"]) or SECRET.search(parameters["url_path"]))):
+                raise BridgeError("INVALID_ARGUMENTS")
+        elif command in ("trace/list","trace/get"):
+            expected={"domain","item_id"}|({"run_id"} if command=="trace/get" else set())
+            if set(parameters)!=expected or parameters["domain"] not in ("automation","script") or not isinstance(parameters["item_id"],str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,149}",parameters["item_id"]) or SECRET.search(parameters["item_id"]) or (command=="trace/get" and (not isinstance(parameters["run_id"],str) or not re.fullmatch(r"[a-f0-9]{32}",parameters["run_id"]))):
                 raise BridgeError("INVALID_ARGUMENTS")
         elif command=="recorder/list_statistic_ids":
             if parameters and (set(parameters)!={"statistic_type"} or parameters["statistic_type"] not in ("mean","sum")):raise BridgeError("INVALID_ARGUMENTS")

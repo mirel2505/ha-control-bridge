@@ -125,3 +125,27 @@ class DiagnosticReadTests(unittest.TestCase):
         for cmd,args in (("repairs/list_issues",{"domain":"demo"}),("blueprint/list",{"domain":"../"}),("recorder/list_statistic_ids",{"statistic_type":"bad"}),("recorder/clear_statistics",{})):
             with self.assertRaises(BridgeError):local_ws(cmd,args,token="synthetic",connect=connect)
         connect.assert_not_called()
+
+class TraceAndLogTests(unittest.TestCase):
+    def test_trace_binds_registry_id_and_omits_raw_steps(self):
+        run="a"*32
+        row={"domain":"automation","item_id":"original","run_id":run,"timestamp":{"start":"2026-01-01T10:00:00+00:00","finish":"2026-01-01T10:00:01+00:00"},"state":"stopped","script_execution":"finished","error":"private-value","last_step":"action/0"}
+        entry={"entity_id":"automation.renamed","platform":"automation","unique_id":"original"}
+        ws=Mock(side_effect=[entry,[row],entry,{**row,"trace":{"action/0":[{"path":"action/0","timestamp":row["timestamp"]["start"],"changed_variables":{"secret":"private-value"},"result":{"password":"private-value"}}]},"config":{"secret":"private-value"}}])
+        r=admin_read(SETTINGS,{"dataset":"trace_list","entity_id":"automation.renamed"},ws)
+        self.assertEqual(r["result"][0]["trace_id"],"automation.renamed:"+run)
+        self.assertEqual(ws.call_args.args,("trace/list",{"domain":"automation","item_id":"original"}))
+        detail=admin_read(SETTINGS,{"dataset":"trace_detail","trace_id":"automation.renamed:"+run},ws)
+        self.assertEqual(detail["result"]["steps"][0]["has_result"],True)
+        self.assertNotIn("private-value",json.dumps(detail))
+        self.assertEqual(ws.call_args.args,("trace/get",{"domain":"automation","item_id":"original","run_id":run}))
+        with self.assertRaisesRegex(BridgeError,"TRACE_ID_UNVERIFIED"):admin_read(SETTINGS,{"dataset":"trace_list","entity_id":"automation.renamed"},Mock(return_value={**entry,"entity_id":"automation.other"}))
+        with self.assertRaises(BridgeError):admin_read(SETTINGS,{"dataset":"trace_detail","trace_id":"automation.renamed:short"},Mock())
+    def test_log_metadata_only(self):
+        rows=[{"name":"homeassistant.components.demo","level":"ERROR","count":3,"timestamp":1767261600.0,"first_occurred":1767261590.0,"message":["private-value"],"exception":"private-value","source":["private-value",1]},{"name":"other","level":"WARNING","count":1,"timestamp":1767261600.0,"first_occurred":1767261600.0}]
+        ws=Mock(return_value=rows)
+        a=admin_read(SETTINGS,{"dataset":"system_log","level":"error","logger":"demo"},ws)
+        self.assertEqual(a["total"],1);self.assertEqual(a["items"][0]["count"],3)
+        self.assertNotIn("private-value",json.dumps(a))
+        self.assertEqual(ws.call_args.args,("system_log/list",{}))
+        with self.assertRaises(BridgeError):admin_read(SETTINGS,{"dataset":"system_log","include_traceback":True},ws)

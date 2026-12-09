@@ -6,6 +6,7 @@ import re
 from bridge import BridgeError
 from extended_read import safe_text, SECRET, REDACTED, page, paginate
 from core_reads import local_ws, ADMIN_COMMANDS, request, STAT_ID, MASKED, instant, stamp
+from datetime import datetime, timezone
 from extended_read import DOMAIN
 from bridge import ALL_ENTITY
 
@@ -18,6 +19,7 @@ REGISTRIES={
     "integrations":("entry_id","domain","title","state","disabled_by","source","version","minor_version"),
     "dashboards":("id","url_path","title","icon","mode","show_in_sidebar","require_admin"),
     "apps":("slug","name","version","version_latest","update_available","state","boot","auto_update","watchdog","ingress","ingress_panel","system_managed"),
+    "system_log":("name","level","count","timestamp","first_occurred","has_exception"),
     "repairs":("domain","issue_id","severity","ignored","is_fixable","breaks_in_ha_version","created"),
     "statistics_metadata":("statistic_id","name","source","unit_class","statistics_unit_of_measurement","display_unit_of_measurement","mean_type","has_mean","has_sum"),
     "blueprints":("domain","path","name","status","min_version"),
@@ -37,7 +39,7 @@ HELPER_FIELDS=("id","name","icon","min","max","step","mode","unit_of_measurement
 ENERGY_FIELDS=frozenset(("energy_sources","device_consumption","device_consumption_water","type","name","flow_from","flow_to","stat_energy_from","stat_energy_to","stat_cost","stat_compensation","stat_consumption","stat_rate","entity_energy_price","entity_energy_price_from","entity_energy_price_to","number_energy_price","number_energy_price_from","number_energy_price_to","cost_adjustment_day","config_entry_solar_forecast","included_in_stat"))
 CONFIG_FIELDS=frozenset(("id","alias","mode","max","max_exceeded","initial_state","trigger","triggers","condition","conditions","action","actions","sequence","platform","entity_id","device_id","domain","type","event_type","from","to","above","below","for","hours","minutes","seconds","at","before","after","weekday","enabled","service","target","data","value","temperature","hvac_mode","brightness","percentage","option","state","delay","choose","default","if","then","else","parallel","repeat","count","while","until","name","entities"))
 CONFIG_ID=re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,149}\Z")
-DATASETS=tuple(REGISTRIES)+tuple(k for k in SUPERVISOR if k!="apps")+("dashboard_config","helpers","helper_configs","energy","automation_config","script_config","scene_config","catalog_snapshot")
+DATASETS=tuple(REGISTRIES)+tuple(k for k in SUPERVISOR if k!="apps")+("dashboard_config","helpers","helper_configs","energy","automation_config","script_config","scene_config","catalog_snapshot","trace_list","trace_detail")
 DASH_ID=re.compile(r"[a-z0-9_-]{1,80}\Z")
 IDENTIFIER=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,179}\Z")
 
@@ -247,19 +249,104 @@ def diagnostics_list(dataset,args,ws,offset,limit):
             safe.append(item)
     return {"dataset":dataset,**paginate(safe,offset,limit),"filtered":True}
 
+RUN_ID=re.compile(r"[a-f0-9]{32}\Z")
+TRACE_ID=re.compile(r"((?:automation|script)\.[a-z0-9_]{1,150}):([a-f0-9]{32})\Z")
+STEP_PATH=re.compile(r"[a-z0-9_]+(?:/[a-z0-9_]+){0,30}\Z")
+EXECUTIONS=("finished","error","aborted","cancelled","failed_conditions","condition_failed","stopped","running","not_triggered")
+
+def trace_path(value):
+    if value is None:return None
+    if isinstance(value,str) and len(value)<=240 and STEP_PATH.fullmatch(value) and not SECRET.search(value):return value
+    return None
+
+def trace_summary(row,entity,domain,item):
+    if not isinstance(row,dict) or row.get("domain")!=domain or row.get("item_id")!=item or not isinstance(row.get("run_id"),str) or not RUN_ID.fullmatch(row["run_id"]):raise BridgeError("TRACE_ID_UNVERIFIED")
+    ts=row.get("timestamp")
+    if not isinstance(ts,dict) or not isinstance(ts.get("start"),str):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    start=instant(ts["start"])
+    finish=instant(ts["finish"]) if ts.get("finish") is not None else None
+    if finish is not None and finish<start:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    state=row.get("state")
+    execution=row.get("script_execution")
+    return {"trace_id":entity+":"+row["run_id"],"start":stamp(start),"finish":stamp(finish) if finish is not None else None,
+            "state":state if state in ("running","stopped") else None,"script_execution":execution if execution in EXECUTIONS else None,
+            "last_step":trace_path(row.get("last_step")),"has_error":bool(row.get("error")),"not_triggered":row.get("not_triggered") is True}
+
+def read_trace(dataset,args,ws):
+    if dataset=="trace_list":
+        if set(args)!={"dataset","entity_id"}:raise BridgeError("INVALID_ARGUMENTS")
+        entity=args["entity_id"]
+        run=None
+    else:
+        if set(args)!={"dataset","trace_id"} or not isinstance(args["trace_id"],str):raise BridgeError("INVALID_ARGUMENTS")
+        match=TRACE_ID.fullmatch(args["trace_id"])
+        if not match:raise BridgeError("INVALID_ARGUMENTS")
+        entity,run=match.groups()
+    if not isinstance(entity,str) or not re.fullmatch(r"(automation|script)\.[a-z0-9_]{1,150}",entity) or SECRET.search(entity):raise BridgeError("INVALID_ARGUMENTS")
+    domain=entity.split(".")[0]
+    entry=ws(ADMIN_COMMANDS["entity_detail"],{"entity_id":entity})
+    if not isinstance(entry,dict) or entry.get("entity_id")!=entity or entry.get("platform")!=domain or not safe_identifier(entry.get("unique_id"),CONFIG_ID):raise BridgeError("TRACE_ID_UNVERIFIED")
+    item=entry["unique_id"]
+    params={"domain":domain,"item_id":item}
+    if run is None:
+        data=rows_checked(ws(ADMIN_COMMANDS["trace_list"],params))
+        if len(data)>200:raise BridgeError("RESPONSE_TOO_LARGE")
+        traces=[trace_summary(r,entity,domain,item) for r in data]
+        if len({r["trace_id"] for r in traces})!=len(traces):raise BridgeError("TRACE_ID_UNVERIFIED")
+        return {"dataset":dataset,"entity_id":entity,"result":sorted(traces,key=lambda r:r["start"],reverse=True),"filtered":True,"scope":"trace_metadata_only"}
+    raw=ws(ADMIN_COMMANDS["trace_detail"],{**params,"run_id":run})
+    summary=trace_summary(raw,entity,domain,item)
+    if summary["trace_id"]!=args["trace_id"]:raise BridgeError("TRACE_ID_UNVERIFIED")
+    trace=raw.get("trace")
+    if not isinstance(trace,dict) or len(trace)>500:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    steps=[]
+    for path,elements in trace.items():
+        valid=trace_path(path)
+        if valid is None or not isinstance(elements,list):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        for step in elements:
+            if len(steps)>=1000:raise BridgeError("RESPONSE_TOO_LARGE")
+            if not isinstance(step,dict) or step.get("path")!=path or not isinstance(step.get("timestamp"),str):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            steps.append({"path":valid,"timestamp":stamp(instant(step["timestamp"])),"has_error":bool(step.get("error")) or bool(step.get("template_errors")),"has_result":"result" in step})
+    return {"dataset":dataset,"entity_id":entity,"trace_id":args["trace_id"],"result":{**summary,"steps":sorted(steps,key=lambda r:r["timestamp"])},"filtered":True,"scope":"trace_metadata_only"}
+
+def system_log(args,ws,offset,limit):
+    level=args.get("level")
+    logger=args.get("logger","")
+    if ("level" in args and level not in ("warning","error","critical")) or not isinstance(logger,str) or len(logger)>100 or SECRET.search(logger) or ("include_traceback" in args and args["include_traceback"] is not False):raise BridgeError("INVALID_ARGUMENTS")
+    safe=[]
+    for row in rows_checked(ws(ADMIN_COMMANDS["system_log"],{})):
+        name=row.get("name")
+        if not safe_identifier(name,re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,179}\Z")):continue
+        rowlevel=row.get("level")
+        if not isinstance(rowlevel,str) or rowlevel.lower() not in ("warning","error","critical"):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        if level and rowlevel.lower()!=level or logger.casefold() not in name.casefold():continue
+        count=row.get("count")
+        if type(count) is not int or count<1 or count>2**53-1:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        def log_time(v):
+            if type(v) not in (int,float) or not math.isfinite(v):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            try:return datetime.fromtimestamp(v,tz=timezone.utc)
+            except (ValueError,OverflowError,OSError):raise BridgeError("INVALID_UPSTREAM_RESPONSE") from None
+        timestamp,first=log_time(row.get("timestamp")),log_time(row.get("first_occurred"))
+        if first>timestamp:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        safe.append({"name":name,"level":rowlevel.lower(),"count":count,"timestamp":stamp(timestamp),"first_occurred":stamp(first),"has_exception":bool(row.get("exception"))})
+    safe.sort(key=lambda r:r["timestamp"],reverse=True)
+    return {"dataset":"system_log",**paginate(safe,offset,limit),"filtered":True,"scope":"log_metadata_only"}
+
 def admin_read(settings,args,ws=local_ws,read=request):
     if not settings.get("extended_read") or settings.get("read_scope")!="all":
         raise BridgeError("OPERATION_NOT_ALLOWED")
     if not isinstance(args,dict) or not isinstance(args.get("dataset"),str) or args["dataset"] not in DATASETS:
         raise BridgeError("INVALID_ARGUMENTS")
     dataset=args["dataset"]
+    if dataset in ("trace_list","trace_detail"):return read_trace(dataset,args,ws)
     if dataset=="catalog_snapshot":
         if set(args)!={"dataset"}:raise BridgeError("INVALID_ARGUMENTS")
         return catalog_snapshot(ws,read)
     extra={"dashboard_config":("dashboard",),"helper_configs":("helper_type",),"automation_config":("entity_id",),"script_config":("entity_id",),"scene_config":("entity_id",)}
-    extra.update({"integrations":("domains","status"),"repairs":("domains","severity","include_ignored"),"statistics_metadata":("query","unit_class","statistic_type"),"blueprints":("domain",)})
+    extra.update({"integrations":("domains","status"),"repairs":("domains","severity","include_ignored"),"statistics_metadata":("query","unit_class","statistic_type"),"blueprints":("domain",),"system_log":("level","logger","include_traceback")})
     if dataset in DETAIL_DATASETS:extra[dataset]=("registry_id",)
     offset,limit=page(args,("dataset",*extra.get(dataset,())))
+    if dataset=="system_log":return system_log(args,ws,offset,limit)
     if dataset in {"repairs","statistics_metadata","blueprints"}:return diagnostics_list(dataset,args,ws,offset,limit)
     domains=domain_filter(args) if dataset=="integrations" else None
     status=args.get("status")
