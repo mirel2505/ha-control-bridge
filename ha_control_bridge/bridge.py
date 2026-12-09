@@ -130,6 +130,7 @@ def render(query, nonce=""):
         except BridgeError as e:
             value = str(e)
     return (TEMPLATE.replace("{{SCRIPT_NONCE}}", escape(nonce))
+            .replace("{{BRIDGE_VERSION}}", escape(VERSION))
             .replace("{{STATUS}}", escape(label))
             .replace("{{CORE}}", escape(core)).replace("{{COUNTS}}", counts)
             .replace("{{ENTITY_RESULT}}", "<pre>" + escape(value) + "</pre>" if value else "")
