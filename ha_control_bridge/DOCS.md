@@ -18,3 +18,14 @@ The wizard reads and saves only its own app options through the documented Super
 Reference: https://contributors.home-assistant.io/apps/supervisor-api/apps/ and https://contributors.home-assistant.io/apps/guides/options/
 
 The candidate is not yet a production release. The privileged local YAML filesystem broker has an exact startup-pinned scope and does not expose a network listener; a security review and real Supervisor validation are required. The Docker tests use synthetic files and mocked HA validation; they do not prove a live HAOS installation works.
+
+
+### Development candidate: reversible structured configurations
+
+The Bridge-only connection can read an exact validated automation, script or scene configuration by its configuration ID, and prepare create, update, delete and restore operations. These are enabled only with full read, the approved write scope, and the explicit structured configuration write option. The fresh setup wizard opts in when the owner enables writing; existing installations are not silently expanded.
+
+Only a bounded supported schema is editable: simple state, numeric state and fixed-time triggers, simple state conditions, supported switch/light/fan/boolean actions, numeric helper actions, and simple on/off scenes. Complex templates, arbitrary services, unknown fields, custom action payloads and secret-bearing objects are refused rather than silently filtered and overwritten. Use filtered administrative reads for inspection only.
+
+Every change requires exact local approval, a fresh comparison of the current object, and an exclusive private backup before execution. Successful changes are verified by reading the configuration again; a separate receipt is required for restoration. Uncertain changes must be reconciled manually. Backups of these validated objects are not complete HA backups, and automatic rollback after an uncertain API response is not attempted. The private configuration backup directory is initialized without changing ownership of existing files. System operations and other structured domains are not yet migrated by this candidate.
+
+Tests use synthetic configurations and mocked Core API responses. Real HAOS validation is still required before release.
