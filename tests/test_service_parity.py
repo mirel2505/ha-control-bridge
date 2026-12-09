@@ -24,7 +24,7 @@ CASES=[
 ]
 class ServiceParity(unittest.TestCase):
     def test_exact_approved_operations_and_readback(self):
-        self.assertEqual(len(RULES),26)
+        self.assertEqual(len(RULES),27)
         for service,initial,attrs,desired,observed_attr,data_key in CASES:
             with self.subTest(service=service):
                 entity=service.split(".")[0]+".demo"
