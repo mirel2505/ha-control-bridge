@@ -17,10 +17,10 @@ MAX_JSON=65536
 
 def fail(code):raise BridgeError(code)
 
-def encoded(value):
+def encoded(value,limit=MAX_JSON):
     try:out=json.dumps(value,sort_keys=True,separators=(",",":"),allow_nan=False)
     except (TypeError,ValueError,RecursionError):fail("INVALID_ARGUMENTS")
-    if len(out.encode())>MAX_JSON:fail("INVALID_ARGUMENTS")
+    if len(out.encode())>limit:fail("INVALID_ARGUMENTS")
     return out
 
 class Journal:
@@ -69,7 +69,7 @@ class Journal:
         if not isinstance(id,str) or not PLAN.fullmatch(id) or type(expires) is not int or expires<=0 or not isinstance(operation,dict):fail("INVALID_ARGUMENTS")
         # Internal caller passes the public projection, never raw YAML, file content or approval nonce.
         if operation.get("kind") in ("yaml","managed_file") and any(k in operation for k in ("prior","desired","content")):fail("INVALID_ARGUMENTS")
-        op=encoded(operation)
+        op=encoded(operation,4096 if operation.get("kind")=="system" else MAX_JSON)
         with self._transaction() as db:
             if db.execute("SELECT 1 FROM operations WHERE id=?",(id,)).fetchone():fail("PLAN_CONSUMED")
             if db.execute("SELECT 1 FROM operations WHERE stage IN ('running','uncertain') LIMIT 1").fetchone():fail("PLAN_BLOCKED")
@@ -78,8 +78,10 @@ class Journal:
     def finish(self,id,stage,observed):
         if stage not in ("done","uncertain"):fail("INVALID_ARGUMENTS")
         # Only the fixed adapter's projected results may reach this internal method.
-        value=encoded(observed)
         with self._transaction() as db:
+            row=db.execute("SELECT operation FROM operations WHERE id=? AND stage='running'",(id,)).fetchone()
+            if row is None:fail("PLAN_CONSUMED")
+            value=encoded(observed,4096 if json.loads(row[0]).get("kind")=="system" else MAX_JSON)
             if db.execute("UPDATE operations SET stage=?, observed=? WHERE id=? AND stage='running'",(stage,value,id)).rowcount!=1:fail("PLAN_CONSUMED")
     def recover(self):
         # Startup only, before serving requests; not while an executor is alive.
