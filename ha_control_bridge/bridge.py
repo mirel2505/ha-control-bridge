@@ -109,6 +109,32 @@ def render_write_plans():
     return "".join(cards) or "<p>No pending local approvals.</p>"
 
 
+def render_setup():
+    from setup_wizard import fresh, stored_options, issue_nonce
+    try:
+        if not fresh(stored_options()):return ""
+    except BridgeError:
+        return '<section class="panel"><h2>Setup</h2><p>Cannot read configuration from Supervisor. Use the native Configuration tab.</p></section>'
+    nonce=escape(issue_nonce())
+    return ('<section class="panel"><h2>Get started</h2>'
+            '<p>Configure a dedicated Tailscale connection. Full eligible read access is enabled after pairing.</p>'
+            '<form method="post" action="./setup" autocomplete="off">'
+            '<input type="hidden" name="nonce" value="'+nonce+'">'
+            '<label for="setup-token">Remote Token</label>'
+            '<input id="setup-token" name="remote_token" type="password" minlength="43" maxlength="128" required autocomplete="new-password" spellcheck="false">'
+            '<button type="button" id="generate-setup-token">Generate secure token</button> '
+            '<button type="button" id="copy-setup-token">Copy token</button>'
+            '<p id="setup-token-message" role="status"></p>'
+            '<label for="setup-key">Tailscale Auth Key</label>'
+            '<input id="setup-key" name="tailscale_auth_key" type="password" maxlength="267" required autocomplete="new-password" spellcheck="false">'
+            '<p><a href="https://login.tailscale.com/admin/settings/keys" target="_blank" rel="noopener noreferrer">Generate Tailscale Auth Key</a> · '
+            '<a href="https://tailscale.com/kb/1223/funnel" target="_blank" rel="noopener noreferrer">Funnel requirements</a></p>'
+            '<p><label><input type="checkbox" name="enable_write" value="on"> Enable Write</label><br>'
+            '<small>Allow supported entity changes after exact local approval. File writes still require an explicit file scope.</small></p>'
+            '<p><label><input type="checkbox" name="consent" value="yes" required> I authorize the token-protected MCP endpoint through Tailscale Funnel.</label></p>'
+            '<button type="submit">Save &amp; connect</button></form></section>')
+
+
 def render(query, nonce=""):
     status = connection()
     label = "Connected" if status["connected"] else status["error"]
@@ -131,6 +157,7 @@ def render(query, nonce=""):
             value = str(e)
     return (TEMPLATE.replace("{{SCRIPT_NONCE}}", escape(nonce))
             .replace("{{BRIDGE_VERSION}}", escape(VERSION))
+            .replace("{{SETUP_WIZARD}}", render_setup())
             .replace("{{STATUS}}", escape(label))
             .replace("{{CORE}}", escape(core)).replace("{{COUNTS}}", counts)
             .replace("{{ENTITY_RESULT}}", "<pre>" + escape(value) + "</pre>" if value else "")
@@ -180,6 +207,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.client_address[0] != INGRESS_IP:
             return self.send_payload(403, "Forbidden")
+        if self.path == "/setup":
+            return self.do_setup()
         if self.path != "/approve" or self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/x-www-form-urlencoded":
             return self.send_payload(400, "Invalid local approval")
         try:
@@ -195,6 +224,34 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_payload(200, '<!doctype html><meta charset="utf-8"><p>Decision recorded. <a href="./">Return to Bridge</a></p>', "text/html; charset=utf-8")
         except (ValueError,UnicodeError,BridgeError):
             return self.send_payload(400, "Invalid or expired local approval")
+
+    def do_setup(self):
+        # Only the local Supervisor ingress path; no remote MCP configuration API.
+        if self.client_address[0] != INGRESS_IP or self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/x-www-form-urlencoded":
+            return self.send_payload(403, "Invalid local setup")
+        try:
+            if len(self.headers.get_all("Content-Length", []))!=1:raise ValueError()
+            size=int(self.headers["Content-Length"])
+            if not 0<size<=2048:raise ValueError()
+            body=self.rfile.read(size)
+            if len(body)!=size:raise ValueError()
+            fields=parse_qs(body.decode("utf-8"),strict_parsing=True,max_num_fields=5)
+            if any(len(v)!=1 for v in fields.values()):raise ValueError()
+            from setup_wizard import save_fresh, request_self
+            save_fresh({k:v[0] for k,v in fields.items()})
+        except (ValueError,TypeError,UnicodeError):
+            return self.send_payload(400,"Invalid setup form")
+        except BridgeError as exc:
+            code=str(exc)
+            if not re.fullmatch(r"[A-Z_]{1,80}",code):code="SETUP_FAILED"
+            return self.send_payload(409,code)
+        self.send_payload(200,'<!doctype html><meta charset="utf-8"><p>Configuration saved. A Bridge restart is being requested. Reopen this panel to check pairing. If it does not reconnect, restart only Bridge in Home Assistant.</p><a href="./">Return to Bridge</a>',"text/html; charset=utf-8")
+        try:
+            request_self("restart")
+        except BridgeError:
+            # The save is already verified; the app may stop before receiving the
+            # restart response. Never retry a restart automatically.
+            pass
 
     def reject(self):
         return self.send_payload(405, "Method not allowed")
