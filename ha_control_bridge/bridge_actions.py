@@ -141,6 +141,10 @@ class Plans:
         import managed_files
         op=(managed_files.restore_operation if restore else managed_files.operation)(settings,args)
         return self._save(op)
+    def prepare_config(self,settings,args,restore=False):
+        import config_editor
+        op=(config_editor.restore_operation if restore else config_editor.operation)(settings,args)
+        return self._save(op)
     def _save(self,op):
         with self.lock:
             for id in list(self.rows):
@@ -177,10 +181,11 @@ class Plans:
             row["stage"]="running"
         stage="failed"
         try:
-            if op["kind"] in {"yaml","managed_file"}:
+            if op["kind"] in {"yaml","managed_file","configuration"}:
                 import yaml_editor
                 import managed_files
-                editor=yaml_editor if op["kind"]=="yaml" else managed_files
+                import config_editor
+                editor={"yaml":yaml_editor,"managed_file":managed_files,"configuration":config_editor}[op["kind"]]
                 if row["expires"]<=self.clock():raise BridgeError("PLAN_EXPIRED")
                 stage="uncertain"
                 observed=editor.apply(settings,op,id)
