@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import Mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ha_control_bridge"))
 from tailscale_provider import node_host, validate_node, TunnelError, command_env, DedicatedNode, classify_cli_failure
-from main import managed, resolve_managed_settings
+from main import managed, resolve_managed_settings, run_remote, retryable_tunnel_error
 from unittest.mock import patch
 
 class TransportTests(unittest.TestCase):
@@ -53,6 +53,31 @@ class TransportTests(unittest.TestCase):
     def test_error_does_not_leak_stderr(self):
         self.assertEqual(classify_cli_failure(b"invalid auth key SECRET"), "AUTH_KEY_REJECTED")
         self.assertEqual(classify_cli_failure(b"arbitrary secret"), "COMMAND_FAILED")
+
+    def test_retry_classification_is_fail_closed(self):
+        for code in ("TAILSCALE_STATUS_TIMEOUT","TAILSCALE_CONNECTION_LOST","TAILSCALE_UP_NETWORK_OR_SOCKET_ERROR"):
+            self.assertTrue(retryable_tunnel_error(code))
+        for code in ("TAILSCALE_HOST_CHANGED","TAILSCALE_UP_AUTH_KEY_REJECTED","TAILSCALE_FUNNEL_POLICY_OR_FEATURE_DENIED","TAILSCALE_DEVICE_APPROVAL_REQUIRED","INVALID_TAILSCALE_HOSTNAME"):
+            self.assertFalse(retryable_tunnel_error(code))
+    def test_retry_backoff_preserves_identity_without_mutating_original(self):
+        raw={"remote_provider":"tailscale","tailscale_managed":True,"remote_host":""}
+        stop=Mock();stop.is_set.return_value=False;stop.wait.return_value=False
+        seen=[]
+        def attempt(pinned,*_):
+            seen.append(pinned["remote_host"])
+            pinned["remote_host"]="bridge.example.ts.net"
+            return len(seen)<4
+        with patch("main.run_remote_once",side_effect=attempt):
+            run_remote(raw,stop)
+        self.assertEqual(seen,["","bridge.example.ts.net","bridge.example.ts.net","bridge.example.ts.net"])
+        self.assertEqual([x.args[0] for x in stop.wait.call_args_list],[5,10,20])
+        self.assertEqual(raw["remote_host"],"")
+    def test_external_proxy_is_not_automatically_restarted(self):
+        stop=Mock();stop.is_set.return_value=False
+        with patch("main.run_remote_once",return_value=True) as attempt:
+            run_remote({"remote_provider":"custom_https"},stop)
+        attempt.assert_called_once()
+        stop.wait.assert_not_called()
 
     def test_reset_dedicated_funnel(self):
         node = DedicatedNode({})
