@@ -3,6 +3,8 @@
 This intentionally does not extend the privileged YAML broker to arbitrary paths.
 Only bounded safe YAML files and empty directories are supported.
 """
+import ctypes
+import errno
 import json
 import os
 import re
@@ -16,7 +18,7 @@ from yaml_editor import validate_document, digest, HASH, BACKUP_ID, check_config
 ROOT=Path("/homeassistant/ha_control_managed")
 BACKUPS=Path("/data/ha-control-managed-backups")
 PREFIX="ha_control_managed/"
-ACTIONS=("create_file","edit_file","delete_file","rename_file","create_directory","delete_directory")
+ACTIONS=("create_file","edit_file","delete_file","rename_file","copy_file","create_directory","delete_directory","rename_directory")
 MAX_BYTES=12000
 FORBIDDEN={"custom_components","www","ssl","backups","backup","media","deps","tts","node_modules"}
 
@@ -105,31 +107,31 @@ def operation(settings,args,root=ROOT):
     if not enabled(settings):raise BridgeError("MANAGED_FILES_DISABLED")
     if not isinstance(args,dict) or not isinstance(args.get("action"),str) or args.get("action") not in ACTIONS:raise BridgeError("INVALID_ARGUMENTS")
     action=args["action"]
-    expected={"action","path"}|({"content"} if action=="create_file" else {"content","sha256"} if action=="edit_file" else {"sha256"} if action=="delete_file" else {"sha256","destination"} if action=="rename_file" else set())
+    expected={"action","path"}|({"content"} if action=="create_file" else {"content","sha256"} if action=="edit_file" else {"sha256"} if action=="delete_file" else {"sha256","destination"} if action in ("rename_file","copy_file") else {"destination"} if action=="rename_directory" else set())
     if set(args)!=expected:raise BridgeError("INVALID_ARGUMENTS")
     path=args["path"];directory=action.endswith("directory")
     prior=inspect(root,path,directory)
     if action.startswith("create"):
         if prior is not None:raise BridgeError("MANAGED_TARGET_EXISTS")
     elif prior is None:raise BridgeError("MANAGED_TARGET_MISSING")
-    if action in {"edit_file","delete_file","rename_file"} and (not isinstance(args["sha256"],str) or not HASH.fullmatch(args["sha256"]) or prior["sha256"]!=args["sha256"]):
+    if action in {"edit_file","delete_file","rename_file","copy_file"} and (not isinstance(args["sha256"],str) or not HASH.fullmatch(args["sha256"]) or prior["sha256"]!=args["sha256"]):
         raise BridgeError("STATE_CHANGED")
     if action in {"create_file","edit_file"}:
         if not isinstance(args["content"],str):raise BridgeError("INVALID_ARGUMENTS")
         validate_document(args["content"].encode("utf-8"))
         if action=="edit_file" and digest(args["content"].encode("utf-8"))==prior["sha256"]:raise BridgeError("CONFIG_NO_CHANGE")
-    if action=="rename_file":
-        if inspect(root,args["destination"]) is not None:raise BridgeError("MANAGED_TARGET_EXISTS")
+    if action in ("rename_file","copy_file","rename_directory"):
+        if path==args["destination"] or inspect(root,args["destination"],directory) is not None:raise BridgeError("MANAGED_TARGET_EXISTS")
     return {"kind":"managed_file","action":action,"path":path,"prior":prior,
-            "desired_hash":digest(args["content"].encode("utf-8")) if action in {"create_file","edit_file"} else prior["sha256"] if action=="rename_file" else None,
-            **({"destination":args["destination"]} if action=="rename_file" else {}),
+            "desired_hash":digest(args["content"].encode("utf-8")) if action in {"create_file","edit_file"} else prior["sha256"] if action in ("rename_file","copy_file") else None,
+            **({"destination":args["destination"]} if action in ("rename_file","copy_file","rename_directory") else {}),
             **({"content":args["content"]} if action in {"create_file","edit_file"} else {})}
 
 def input_for(op):
     a=op["action"];args={"action":a,"path":op["path"]}
     if a in {"create_file","edit_file"}:args["content"]=op["content"]
-    if a in {"edit_file","rename_file","delete_file"}:args["sha256"]=op["prior"]["sha256"]
-    if a=="rename_file":args["destination"]=op["destination"]
+    if a in {"edit_file","rename_file","delete_file","copy_file"}:args["sha256"]=op["prior"]["sha256"]
+    if a in ("rename_file","copy_file","rename_directory"):args["destination"]=op["destination"]
     return args
 
 def save_record(backups,id,op,receipt=False):
@@ -168,6 +170,8 @@ def inverse(op):
     if a=="edit_file":return {"action":"edit_file","path":path,"sha256":op["desired_hash"],"content":op["prior"]["content"]}
     if a=="delete_file":return {"action":"create_file","path":path,"content":op["prior"]["content"]}
     if a=="rename_file":return {"action":"rename_file","path":op["destination"],"destination":path,"sha256":op["desired_hash"]}
+    if a=="copy_file":return {"action":"delete_file","path":op["destination"],"sha256":op["desired_hash"]}
+    if a=="rename_directory":return {"action":"rename_directory","path":op["destination"],"destination":path}
     return {"action":"delete_directory" if a=="create_directory" else "create_directory","path":path}
 
 def restore_operation(settings,args,root=ROOT,backups=BACKUPS):
@@ -227,6 +231,20 @@ def read_exact(settings,args,root=ROOT):
     if current is None:raise BridgeError("MANAGED_TARGET_MISSING")
     return {"path":args["path"],"sha256":current["sha256"],"content":current["content"],"raw_content":True,"scope":"explicit_safe_subset"}
 
+def rename_empty_no_replace(fd,name,dst,target):
+    # Linux renameat2 with RENAME_NOREPLACE: never replace an existing
+    # empty destination, including one created between inspection and move.
+    libc=ctypes.CDLL(None,use_errno=True)
+    fn=getattr(libc,"renameat2",None)
+    if fn is None:raise BridgeError("MANAGED_RENAME_UNSUPPORTED")
+    fn.argtypes=(ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint)
+    fn.restype=ctypes.c_int
+    if fn(fd,os.fsencode(name),dst,os.fsencode(target),1)!=0:
+        code=ctypes.get_errno()
+        if code==errno.EEXIST:raise BridgeError("MANAGED_TARGET_EXISTS")
+        if code in (errno.ENOSYS,errno.EINVAL,errno.EOPNOTSUPP):raise BridgeError("MANAGED_RENAME_UNSUPPORTED")
+        raise OSError(code,"managed directory rename failed")
+
 def mutate(root,op):
     a=op["action"];directory=a.endswith("directory")
     fd,name=parent(root,op["path"],directory)
@@ -238,6 +256,15 @@ def mutate(root,op):
         elif a=="create_directory":os.mkdir(name,0o755,dir_fd=fd)
         elif a=="delete_file":os.unlink(name,dir_fd=fd)
         elif a=="delete_directory":os.rmdir(name,dir_fd=fd)
+        elif a in ("copy_file","rename_directory"):
+            dst,target=parent(root,op["destination"],directory)
+            try:
+                if snapshot(dst,target,directory) is not None:raise BridgeError("MANAGED_TARGET_EXISTS")
+                if snapshot(fd,name,directory)!=op["prior"]:raise BridgeError("STATE_CHANGED")
+                if a=="copy_file":create_file(dst,target,op["prior"]["content"].encode("utf-8"))
+                else:rename_empty_no_replace(fd,name,dst,target)
+                os.fsync(dst)
+            finally:os.close(dst)
         else:
             dst,target=parent(root,op["destination"])
             try:
@@ -264,7 +291,9 @@ def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
         mutate(root,op)
         a=op["action"];target=op.get("destination",op["path"])
         observed=inspect(root,target,a.endswith("directory"))
-        if a=="rename_file" and inspect(root,op["path"]) is not None:raise BridgeError("WRITE_UNVERIFIED")
+        if a in ("rename_file","rename_directory") and inspect(root,op["path"],a.endswith("directory")) is not None:raise BridgeError("WRITE_UNVERIFIED")
+        if a=="rename_directory" and observed!=op["prior"]:raise BridgeError("WRITE_UNVERIFIED")
+        if a=="copy_file" and inspect(root,op["path"])!=op["prior"]:raise BridgeError("WRITE_UNVERIFIED")
         if a.startswith("delete") and observed is not None or not a.startswith("delete") and observed is None or op["desired_hash"] is not None and observed.get("sha256")!=op["desired_hash"]:
             raise BridgeError("WRITE_UNVERIFIED")
         try:valid=check() is True

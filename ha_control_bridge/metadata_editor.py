@@ -14,6 +14,8 @@ RULES={
  "entity_registry":("entity_id","config/entity_registry/get","config/entity_registry/update",{"name":"nullable_text","icon":"nullable_icon","area_id":"nullable_id","disabled_by":"disabled"}),
  "device_registry":("device_id","config/device_registry/list","config/device_registry/update",{"name_by_user":"nullable_text","area_id":"nullable_id"}),
  "area_registry":("area_id","config/area_registry/list","config/area_registry/update",{"name":"text","icon":"nullable_icon"}),
+ "floor_registry":("floor_id","config/floor_registry/list","config/floor_registry/update",{"name":"text","icon":"nullable_icon","level":"nullable_level"}),
+ "label_registry":("label_id","config/label_registry/list","config/label_registry/update",{"name":"text","icon":"nullable_icon"}),
  "integration":("entry_id","config_entries/get_single","config_entries/update",{"title":"text","pref_disable_new_entities":"bool","pref_disable_polling":"bool"}),
 }
 APP_FIELDS=("auto_update","boot","ingress_panel","watchdog")
@@ -59,6 +61,7 @@ def field(kind,v):
     if kind=="text":return text(v)
     if kind=="icon":return icon(v)
     if kind=="id":return isinstance(v,str) and ID.fullmatch(v) is not None
+    if kind=="level":return type(v) is int and -100<=v<=100
     if kind=="bool":return type(v) is bool
     if kind=="disabled":return v is None or v=="user"
     return False

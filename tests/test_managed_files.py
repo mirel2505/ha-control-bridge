@@ -45,6 +45,27 @@ class ManagedFilesTests(unittest.TestCase):
         removed=self.execute({"action":"delete_directory","path":m.PREFIX+"folder"})
         self.restore(removed["backup_id"])
         self.assertTrue((self.root/"folder").is_dir())
+    def test_copy_and_empty_directory_rename_with_restore(self):
+        self.execute({"action":"create_file","path":self.path,"content":self.data})
+        self.execute({"action":"create_directory","path":m.PREFIX+"folder"})
+        copy=self.execute({"action":"copy_file","path":self.path,"destination":m.PREFIX+"folder/copy.yaml","sha256":self.sha})
+        self.assertEqual((self.root/"folder/copy.yaml").read_text(),self.data)
+        self.assertEqual((self.root/"test.yaml").read_text(),self.data)
+        self.restore(copy["backup_id"])
+        self.assertFalse((self.root/"folder/copy.yaml").exists())
+        move=self.execute({"action":"rename_directory","path":m.PREFIX+"folder","destination":m.PREFIX+"new_folder"})
+        self.assertFalse((self.root/"folder").exists())
+        self.assertTrue((self.root/"new_folder").is_dir())
+        self.restore(move["backup_id"])
+        self.assertTrue((self.root/"folder").is_dir())
+        with self.assertRaises(BridgeError):m.operation(self.settings,{"action":"copy_file","path":self.path,"destination":self.path,"sha256":self.sha},self.root)
+        self.execute({"action":"create_directory","path":m.PREFIX+"existing"})
+        with self.assertRaises(BridgeError):m.operation(self.settings,{"action":"rename_directory","path":m.PREFIX+"folder","destination":m.PREFIX+"existing"},self.root)
+        # Direct primitive must not overwrite an existing destination.
+        fd=os.open(self.root,os.O_RDONLY|os.O_DIRECTORY)
+        try:
+            with self.assertRaisesRegex(BridgeError,"MANAGED_TARGET_EXISTS"):m.rename_empty_no_replace(fd,"folder",fd,"existing")
+        finally:os.close(fd)
     def test_edit_read_restore_and_conflict(self):
         self.execute({"action":"create_file","path":self.path,"content":self.data})
         self.assertEqual(m.read_exact(self.settings,{"path":self.path},self.root)["sha256"],self.sha)

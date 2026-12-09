@@ -18,6 +18,8 @@ CASES=[
  ("device_registry","device_demo",{"name_by_user":None,"area_id":None},{"name_by_user":"Demo","area_id":"room"}),
  ("area_registry","room",{"name":"Room","icon":None},{"name":"Updated","icon":"mdi:home"}),
  ("integration","entry_demo",{"title":"Demo","pref_disable_new_entities":False,"pref_disable_polling":False},{"title":"Updated","pref_disable_new_entities":True,"pref_disable_polling":False}),
+ ("floor_registry","floor_demo",{"name":"First","icon":None,"level":1},{"name":"Second","icon":"mdi:home","level":2}),
+ ("label_registry","label_demo",{"name":"Demo","icon":None},{"name":"Updated","icon":"mdi:tag"}),
  ("supervisor_app","demo_app",{"auto_update":False,"boot":"manual","ingress_panel":False,"watchdog":False},{"auto_update":False,"boot":"auto","ingress_panel":True,"watchdog":True}),
 ]
 def fixture(domain,id,state):
@@ -42,14 +44,14 @@ def fixture(domain,id,state):
             key,read,write,_=m.RULES[domain]
             if command==read:
                 row={("id" if domain=="device_registry" else key):id,**live,"data":{"token":"synthetic"}}
-                return {"config_entry":row} if domain=="integration" else [row] if domain in ("device_registry","area_registry") else row
+                return {"config_entry":row} if domain=="integration" else [row] if domain in ("device_registry","area_registry","floor_registry","label_registry") else row
             if command==write:
                 assert args[key]==id
                 live.update({k:v for k,v in args.items() if k!=key});return None
         raise AssertionError((command,args))
     return ws,calls
 class MetadataEditorTests(unittest.TestCase):
-    def test_exact_updates_and_verified_backup_restores_all_six(self):
+    def test_exact_updates_and_verified_backup_restores_all_eight(self):
         for i,(domain,id,old,new) in enumerate(CASES):
             with self.subTest(domain=domain),tempfile.TemporaryDirectory() as tmp:
                 backup=Path(tmp);backup.chmod(0o700)
