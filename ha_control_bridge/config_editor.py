@@ -141,6 +141,7 @@ def read_config(settings,args,io=request):
     keys(args,("domain","config_id"),("domain","config_id"))
     domain,id=args["domain"],args["config_id"]
     target(domain,id)
+    if domain=="supervisor_app_options" and id not in settings.get("app_option_slugs",()):raise BridgeError("OPERATION_NOT_ALLOWED")
     result=io(domain,id)
     return {"domain":domain,"config_id":id,"configuration":None if result is None else normalize(domain,id,result),"scope":"validated_subset"}
 

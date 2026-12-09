@@ -12,6 +12,7 @@ from bridge_actions import PLANS, RULES, write_scope
 from yaml_editor import file_scope, read_exact
 import managed_files
 import config_editor
+from metadata_editor import app_option_scope
 import system_operations
 from core_reads import core_read, DATASETS
 from admin_reads import admin_read, DATASETS as ADMIN_DATASETS
@@ -54,6 +55,8 @@ def validate_settings(raw):
         yaml_write_files = file_scope(raw.get("remote_yaml_write_files",[]))
     except BridgeError:
         return {"enabled": False, "reason": "INVALID_YAML_SCOPE"}
+    try:app_options=app_option_scope(raw.get("remote_app_option_slugs",[]))
+    except BridgeError:return {"enabled":False,"reason":"INVALID_APP_OPTION_SCOPE"}
     writes = raw.get("remote_writes_enabled",False) is True
     write_mode = raw.get("remote_write_scope","selected")
     if write_mode not in {"selected","approved"} or (write_mode=="approved" and scope!="all"):
@@ -72,7 +75,7 @@ def validate_settings(raw):
     return {"enabled": True, "provider": provider, "token": token,
             "host": host, "entities": frozenset(e for e in entities if ENTITY.fullmatch(e)),
             "extended_entities": frozenset(entities), "extended_read": extended, "core_reads":extended,
-            "read_scope": scope, "yaml_files": files,"writes_enabled":writes,"write_scope":write_mode,"managed_files":raw.get("remote_managed_files_enabled") is True,"config_writes":raw.get("remote_config_writes_enabled") is True,"system_writes":raw.get("remote_system_writes_enabled") is True,"write_entities":write_entities,"yaml_write_files":yaml_write_files}
+            "read_scope": scope, "yaml_files": files,"writes_enabled":writes,"write_scope":write_mode,"managed_files":raw.get("remote_managed_files_enabled") is True,"config_writes":raw.get("remote_config_writes_enabled") is True,"system_writes":raw.get("remote_system_writes_enabled") is True,"app_option_slugs":app_options,"write_entities":write_entities,"yaml_write_files":yaml_write_files}
 
 
 def authorized(settings, authorization, host, origin):

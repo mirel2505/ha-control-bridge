@@ -89,3 +89,40 @@ class MetadataEditorTests(unittest.TestCase):
             self.assertEqual(ws.call_count,1)
         with self.assertRaises(BridgeError):m.target("supervisor_app","self")
 if __name__=="__main__":unittest.main()
+
+class AppOptionTests(unittest.TestCase):
+    def test_single_safe_option_and_exact_restore(self):
+        from unittest.mock import patch
+        settings={**SETTINGS,"app_option_slugs":frozenset({"demo_app"})}
+        state={"log_level":"info"}
+        calls=[]
+        def ws(cmd,args):
+            calls.append((cmd,copy.deepcopy(args)))
+            if args["method"]=="get":
+                return {"slug":"demo_app","state":"started","protected":True,"system_managed":False,"version":"1.0","options":copy.deepcopy(state),"schema":[{"name":"log_level","type":"select","options":["debug","info","warning","error"],"required":True}]}
+            self.assertEqual(args["data"],{"options":{"log_level":args["data"]["options"]["log_level"]}})
+            state.update(args["data"]["options"])
+            return {"result":"ok"}
+        # The I/O seam calls the real metadata adapter with the fake local WS.
+        def io(domain,id,method="GET",value=None,prior=None):
+            return m.read(domain,id,ws) if method=="GET" else m.update(domain,id,prior,value,ws)
+        with tempfile.TemporaryDirectory() as d:
+            backups=Path(d)
+            args={"domain":"supervisor_app_options","config_id":"demo_app"}
+            with self.assertRaisesRegex(BridgeError,"OPERATION_NOT_ALLOWED"):c.read_config(SETTINGS,args,io)
+            self.assertEqual(calls,[])
+            old=c.read_config(settings,args,io)["configuration"]
+            self.assertEqual(old,{"log_level":"info","version":"1.0","allowed_levels":["error","info","warning"]})
+            desired={**old,"log_level":"warning"}
+            op=c.operation(settings,{**args,"operation":"update","configuration":json.dumps(desired)},io)
+            self.assertEqual(c.apply(settings,op,"a"*32,io,backups)["configuration"],desired)
+            restore=c.restore_operation(settings,{"backup_id":"a"*32},io,backups)
+            self.assertEqual(c.apply(settings,restore,"b"*32,io,backups)["configuration"],old)
+            self.assertEqual(state,{"log_level":"info"})
+    def test_reject_other_options_and_unsafe_levels(self):
+        row={"slug":"demo_app","state":"started","protected":True,"system_managed":False,"version":"1.0","options":{"log_level":"info"},"schema":[{"name":"log_level","type":"select","options":["debug","info","error"]}]}
+        for change in ({"options":{"log_level":"info","password":"synthetic"}},{"options":{}},{"protected":False},{"system_managed":True},{"options":{"log_level":"debug"}},{"schema":[{"name":"log_level","type":"string"}]}):
+            with self.subTest(change=change),self.assertRaisesRegex(BridgeError,"APP_OPTIONS_UNSUPPORTED"):
+                m.inspect_app_options("demo_app",lambda *a:{**row,**change})
+        for v in (["self"],["demo_ha_control_bridge"],["*"],["demo","demo"],[None]):
+            with self.assertRaises(BridgeError):m.app_option_scope(v)

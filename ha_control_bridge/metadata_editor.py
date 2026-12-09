@@ -17,7 +17,8 @@ RULES={
  "integration":("entry_id","config_entries/get_single","config_entries/update",{"title":"text","pref_disable_new_entities":"bool","pref_disable_polling":"bool"}),
 }
 APP_FIELDS=("auto_update","boot","ingress_panel","watchdog")
-DOMAINS=("dashboard",*RULES,"supervisor_app")
+DOMAINS=("dashboard",*RULES,"supervisor_app","supervisor_app_options")
+SAFE_LEVELS=frozenset(("info","notice","warning","warn","error","critical","fatal"))
 
 def invalid():raise BridgeError("INVALID_CONFIGURATION")
 def text(v):return isinstance(v,str) and 0<len(v)<=120 and safe_text(v)!=REDACTED
@@ -33,7 +34,24 @@ def target(domain,id):
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",id):invalid()
     elif not ID.fullmatch(id):invalid()
     if domain=="dashboard" and id!="default" and ("-" not in id or not text(id)):invalid()
-    if domain=="supervisor_app" and (len(id)>80 or id=="self"):invalid()
+    if domain in ("supervisor_app","supervisor_app_options") and (len(id)>80 or id=="self"):invalid()
+    if domain=="supervisor_app_options" and (id=="ha_control_bridge" or id.endswith("_ha_control_bridge")):invalid()
+
+def app_option_scope(value):
+    if not isinstance(value,list) or len(value)>20:raise BridgeError("INVALID_APP_OPTION_SCOPE")
+    try:
+        for id in value:target("supervisor_app_options",id)
+        if len(set(value))!=len(value):invalid()
+    except BridgeError:raise BridgeError("INVALID_APP_OPTION_SCOPE") from None
+    return frozenset(value)
+
+def normalize_app_options(value):
+    keys(value,("log_level","version","allowed_levels"),("log_level","version","allowed_levels"))
+    levels=value["allowed_levels"]
+    if (not text(value["version"]) or len(value["version"])>80 or not isinstance(levels,list) or not 1<=len(levels)<=len(SAFE_LEVELS)
+        or any(not isinstance(x,str) or x not in SAFE_LEVELS for x in levels) or len(set(levels))!=len(levels)
+        or not isinstance(value["log_level"],str) or value["log_level"] not in levels):invalid()
+    return {"log_level":value["log_level"],"version":value["version"],"allowed_levels":sorted(levels)}
 
 def field(kind,v):
     if kind.startswith("nullable_"):
@@ -101,6 +119,7 @@ def normalize(domain,id,value):
         common(value);seq(value["views"],view,20,1)
         paths=[v["path"] for v in value["views"] if "path" in v]
         if len(set(paths))!=len(paths):invalid()
+    elif domain=="supervisor_app_options":return normalize_app_options(value)
     elif domain=="supervisor_app":
         keys(value,APP_FIELDS,APP_FIELDS)
         if value["boot"] not in ("auto","manual") or type(value["auto_update"]) is not bool or type(value["watchdog"]) is not bool or value["ingress_panel"] is not None and type(value["ingress_panel"]) is not bool:invalid()
@@ -117,6 +136,26 @@ def response_data(v):
     if not isinstance(data,dict):invalid()
     return data
 
+def inspect_app_options(id,ws):
+    raw=response_data(ws("supervisor/api",{"endpoint":"/addons/"+id+"/info","method":"get"}))
+    if raw.get("slug")!=id or raw.get("state") not in ("started","stopped") or raw.get("system_managed") is not False or raw.get("protected") is not True:
+        raise BridgeError("APP_OPTIONS_UNSUPPORTED")
+    options,schema=raw.get("options"),raw.get("schema")
+    # Supervisor exposes merged defaults; writing a full options object can pin
+    # unrelated defaults. Only a single eligible scalar option is supported.
+    # No opaque options or secrets are copied, persisted or returned.
+    if not isinstance(options,dict) or set(options)!={"log_level"} or not isinstance(schema,list) or len(schema)!=1:
+        raise BridgeError("APP_OPTIONS_UNSUPPORTED")
+    node=schema[0]
+    if not isinstance(node,dict) or node.get("name")!="log_level" or node.get("type")!="select" or node.get("multiple",False) is not False or "format" in node:
+        raise BridgeError("APP_OPTIONS_UNSUPPORTED")
+    levels=node.get("options")
+    if not isinstance(levels,list) or not 1<=len(levels)<=30 or any(not isinstance(x,str) or len(x)>40 for x in levels):
+        raise BridgeError("APP_OPTIONS_UNSUPPORTED")
+    allowed=sorted(SAFE_LEVELS.intersection(levels))
+    try:return normalize_app_options({"log_level":options["log_level"],"version":raw.get("version"),"allowed_levels":allowed})
+    except BridgeError:raise BridgeError("APP_OPTIONS_UNSUPPORTED") from None
+
 def inspect(domain,id,ws):
     target(domain,id)
     if domain=="dashboard":
@@ -128,6 +167,8 @@ def inspect(domain,id,ws):
             matches=[x for x in rows if isinstance(x,dict) and x.get("url_path")==id]
             if len(matches)!=1 or matches[0].get("mode")!="storage":invalid()
         return normalize(domain,id,ws("lovelace/config",{"url_path":None if id=="default" else id})),{}
+    if domain=="supervisor_app_options":
+        return inspect_app_options(id,ws),{}
     if domain=="supervisor_app":
         raw=response_data(ws("supervisor/api",{"endpoint":"/addons/"+id+"/info","method":"get"}))
         if raw.get("slug")!=id or raw.get("state") not in ("started","stopped","startup","error") or raw.get("system_managed") is not False or raw.get("boot_config") not in ("auto","manual","manual_only") or type(raw.get("ingress")) is not bool:invalid()
@@ -158,6 +199,10 @@ def update(domain,id,prior,desired,ws=_exchange):
     if old==new:raise BridgeError("CONFIG_NO_CHANGE")
     if domain=="dashboard":
         ws("lovelace/config/save",{"url_path":None if id=="default" else id,"config":new})
+    elif domain=="supervisor_app_options":
+        if old["version"]!=new["version"] or old["allowed_levels"]!=new["allowed_levels"]:invalid()
+        result=ws("supervisor/api",{"endpoint":"/addons/"+id+"/options","method":"post","data":{"options":{"log_level":new["log_level"]}}})
+        if isinstance(result,dict) and result.get("result")=="error":raise BridgeError("WRITE_UNVERIFIED")
     elif domain=="supervisor_app":
         changes={k:v for k,v in new.items() if old[k]!=v}
         if "boot" in changes and capabilities["boot_config"]=="manual_only" or "ingress_panel" in changes and (not capabilities["ingress"] or old["ingress_panel"] is None or type(changes["ingress_panel"]) is not bool):invalid()
