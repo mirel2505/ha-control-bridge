@@ -15,7 +15,7 @@ ACTIVE=None
 NONCES={}
 TTL=120
 MAX_NONCES=32
-PREFIX="HA-CONTROL-PAIR/1\n"
+PREFIX="HA-CONTROL-PAIR/1 "
 HOST=re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?\Z")
 TOKEN=re.compile(r"[A-Za-z0-9_-]{43,128}\Z")
 

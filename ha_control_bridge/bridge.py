@@ -173,12 +173,12 @@ def render_pairing_export(bundle,nonce):
     return ('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>Private connection bundle</title><style>body{font:16px system-ui;margin:20px;max-width:760px}textarea{width:100%;box-sizing:border-box}button{padding:10px;margin:6px}</style>'
             '<h1>Private connection bundle</h1><p>This contains your existing long-lived Bridge token. Do not send it in chat, email or screenshots. The export confirmation was one-time; the credential itself does not expire here.</p>'
-            '<textarea id="bundle" rows="5" readonly autocomplete="off" spellcheck="false">'+escape(bundle)+'</textarea>'
+            '<input id="bundle" type="password" style="width:100%;box-sizing:border-box" readonly autocomplete="off" spellcheck="false" value="'+escape(bundle)+'">'
             '<button id="copy" type="button">Copy bundle</button><button id="clear" type="button">Clear</button><p id="message" role="status"></p><p><a href="./">Return to Control Panel</a></p>'
             '<script nonce="'+escape(nonce)+'">"use strict";const f=document.getElementById("bundle"),m=document.getElementById("message");'
-            'document.getElementById("copy").onclick=async()=>{if(!f.value)return;try{await navigator.clipboard.writeText(f.value);m.textContent="Copied. Paste into your authenticated HA Control panel, then clear the clipboard.";}catch{f.focus();f.select();m.textContent="Select and copy the bundle manually.";}};'
-            'document.getElementById("clear").onclick=()=>{f.value="";m.textContent="Cleared from this page, not from the clipboard or saved settings.";};'
-            'window.addEventListener("pagehide",()=>{f.value="";});</script></html>')
+            'document.getElementById("copy").onclick=async()=>{if(!f.value)return;try{await navigator.clipboard.writeText(f.value);m.textContent="Copied. Paste into your authenticated HA Control panel, then clear the clipboard.";}catch{f.type="text";f.focus();f.select();m.textContent="Clipboard unavailable. The private bundle is now visible; select and copy it manually.";}};'
+            'document.getElementById("clear").onclick=()=>{f.value="";f.removeAttribute("value");f.type="password";m.textContent="Cleared from this page, not from the clipboard or saved settings.";};'
+            'window.addEventListener("pagehide",()=>{f.value="";f.removeAttribute("value");});</script></html>')
 
 def render(query, nonce=""):
     status = connection()
