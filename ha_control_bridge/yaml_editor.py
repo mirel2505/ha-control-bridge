@@ -89,6 +89,8 @@ def operation(settings,args,root=ROOT):
     validate_document(desired)
     new=digest(desired)
     if new==current["sha256"]:raise BridgeError("CONFIG_NO_CHANGE")
+    try:preflight(root,args["path"],current["sha256"])
+    except OSError:raise BridgeError("YAML_WRITE_FAILED") from None
     return {"kind":"yaml","path":args["path"],"prior":current["content"],"desired":args["content"],"prior_hash":current["sha256"],"desired_hash":new}
 
 def _parent(root,path):
@@ -213,8 +215,6 @@ def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
     current=operation(settings,{"path":op["path"],"sha256":op["prior_hash"],"content":op["desired"]},root)
     if current!=op:raise BridgeError("STATE_CHANGED")
     old=op["prior"].encode("utf-8");new=op["desired"].encode("utf-8")
-    try:preflight(root,op["path"],op["prior_hash"])
-    except OSError:raise BridgeError("YAML_WRITE_FAILED") from None
     if check() is not True:raise BridgeError("INVALID_CONFIGURATION")
     try:save_backup(backups,id,op)
     except OSError:raise BridgeError("BACKUP_FAILED") from None
