@@ -1,0 +1,168 @@
+"""Exact, reversible metadata and storage-dashboard updates.
+Only fixed, validated command shapes are passed to the private local transport.
+"""
+import copy
+import json
+import re
+from bridge import BridgeError
+from extended_read import safe_text, REDACTED, SECRET
+from core_reads import _exchange
+
+ID=re.compile(r"[a-z0-9][a-z0-9_-]{0,119}\Z")
+ENTITY=re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}\Z")
+RULES={
+ "entity_registry":("entity_id","config/entity_registry/get","config/entity_registry/update",{"name":"nullable_text","icon":"nullable_icon","area_id":"nullable_id","disabled_by":"disabled"}),
+ "device_registry":("device_id","config/device_registry/list","config/device_registry/update",{"name_by_user":"nullable_text","area_id":"nullable_id"}),
+ "area_registry":("area_id","config/area_registry/list","config/area_registry/update",{"name":"text","icon":"nullable_icon"}),
+ "integration":("entry_id","config_entries/get_single","config_entries/update",{"title":"text","pref_disable_new_entities":"bool","pref_disable_polling":"bool"}),
+}
+APP_FIELDS=("auto_update","boot","ingress_panel","watchdog")
+DOMAINS=("dashboard",*RULES,"supervisor_app")
+
+def invalid():raise BridgeError("INVALID_CONFIGURATION")
+def text(v):return isinstance(v,str) and 0<len(v)<=120 and safe_text(v)!=REDACTED
+def icon(v):return isinstance(v,str) and re.fullmatch(r"mdi:[a-z0-9-]{1,80}",v) is not None
+def entity(v):return isinstance(v,str) and ENTITY.fullmatch(v) is not None and not SECRET.search(v)
+def keys(v,allowed,required=()):
+    if not isinstance(v,dict) or set(v)-set(allowed) or not set(required)<=set(v):invalid()
+def target(domain,id):
+    if domain not in DOMAINS or not isinstance(id,str) or SECRET.search(id):invalid()
+    if domain=="entity_registry":
+        if not entity(id):invalid()
+    elif domain=="integration":
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",id):invalid()
+    elif not ID.fullmatch(id):invalid()
+    if domain=="dashboard" and id!="default" and ("-" not in id or not text(id)):invalid()
+    if domain=="supervisor_app" and (len(id)>80 or id=="self"):invalid()
+
+def field(kind,v):
+    if kind.startswith("nullable_"):
+        return v is None or field(kind[9:],v)
+    if kind=="text":return text(v)
+    if kind=="icon":return icon(v)
+    if kind=="id":return isinstance(v,str) and ID.fullmatch(v) is not None
+    if kind=="bool":return type(v) is bool
+    if kind=="disabled":return v is None or v=="user"
+    return False
+
+def common(v):
+    if any(k in v and not text(v[k]) for k in ("title","name")) or "icon" in v and not icon(v["icon"]):invalid()
+def seq(v,fn,maximum,minimum=0):
+    if not isinstance(v,list) or not minimum<=len(v)<=maximum:invalid()
+    for x in v:fn(x)
+def entity_row(v):
+    if entity(v):return
+    keys(v,("entity","name","icon"),("entity",))
+    if not entity(v["entity"]):invalid()
+    common(v)
+def count(v):return type(v) is int and 1<=v<=4
+def card(v,depth=0):
+    if depth>4 or not isinstance(v,dict):invalid()
+    t=v.get("type")
+    if t=="entities":
+        keys(v,("type","title","entities","show_header_toggle","state_color"),("type","entities"))
+        seq(v["entities"],entity_row,40,1)
+        if any(k in v and type(v[k]) is not bool for k in ("show_header_toggle","state_color")):invalid()
+    elif t in ("entity","sensor","tile"):
+        keys(v,("type","entity","name","icon"),("type","entity"))
+        if not entity(v["entity"]):invalid()
+    elif t in ("horizontal-stack","vertical-stack","grid"):
+        keys(v,("type","title","cards","columns","square"),("type","cards"))
+        seq(v["cards"],lambda x:card(x,depth+1),20,1)
+        if "columns" in v and (t!="grid" or not count(v["columns"])):invalid()
+        if "square" in v and (t!="grid" or type(v["square"]) is not bool):invalid()
+    elif t=="heading":
+        keys(v,("type","heading","heading_style","icon"),("type","heading"))
+        if not text(v["heading"]) or "heading_style" in v and v["heading_style"] not in ("title","subtitle"):invalid()
+    else:invalid()
+    common(v)
+def section(v):
+    keys(v,("type","cards","column_span"),("type","cards"))
+    if v["type"]!="grid" or "column_span" in v and not count(v["column_span"]):invalid()
+    seq(v["cards"],card,40)
+def view(v):
+    keys(v,("title","path","icon","type","cards","sections","max_columns","badges","panel"),("title",))
+    if "path" in v and (not isinstance(v["path"],str) or not ID.fullmatch(v["path"])):invalid()
+    if "type" in v and v["type"] not in ("masonry","panel","sections"):invalid()
+    if "panel" in v and type(v["panel"]) is not bool:invalid()
+    if v.get("type")=="sections":
+        if "cards" in v or "sections" not in v:invalid()
+        seq(v["sections"],section,20)
+        if "max_columns" in v and not count(v["max_columns"]):invalid()
+    else:
+        if set(v)&{"sections","max_columns"} or "cards" not in v:invalid()
+        seq(v["cards"],card,40)
+    if "badges" in v:seq(v["badges"],entity_row,30)
+    common(v)
+def normalize(domain,id,value):
+    target(domain,id)
+    if domain=="dashboard":
+        keys(value,("title","views"),("views",))
+        common(value);seq(value["views"],view,20,1)
+        paths=[v["path"] for v in value["views"] if "path" in v]
+        if len(set(paths))!=len(paths):invalid()
+    elif domain=="supervisor_app":
+        keys(value,APP_FIELDS,APP_FIELDS)
+        if value["boot"] not in ("auto","manual") or type(value["auto_update"]) is not bool or type(value["watchdog"]) is not bool or value["ingress_panel"] is not None and type(value["ingress_panel"]) is not bool:invalid()
+    else:
+        fields=RULES[domain][3]
+        keys(value,fields,fields)
+        if any(not field(kind,value[k]) for k,kind in fields.items()):invalid()
+    if len(json.dumps(value,ensure_ascii=False,allow_nan=False).encode())>6000:invalid()
+    return copy.deepcopy(value)
+
+def response_data(v):
+    if not isinstance(v,dict) or v.get("result")=="error":raise BridgeError("ADMIN_READ_FAILED")
+    data=v.get("data",v)
+    if not isinstance(data,dict):invalid()
+    return data
+
+def inspect(domain,id,ws):
+    target(domain,id)
+    if domain=="dashboard":
+        # Named dashboards must be confirmed storage mode. For the default,
+        # Core's storage save handler refuses YAML mode; never touch raw YAML.
+        if id!="default":
+            rows=ws("lovelace/dashboards/list",{})
+            if not isinstance(rows,list):invalid()
+            matches=[x for x in rows if isinstance(x,dict) and x.get("url_path")==id]
+            if len(matches)!=1 or matches[0].get("mode")!="storage":invalid()
+        return normalize(domain,id,ws("lovelace/config",{"url_path":None if id=="default" else id})),{}
+    if domain=="supervisor_app":
+        raw=response_data(ws("supervisor/api",{"endpoint":"/addons/"+id+"/info","method":"get"}))
+        if raw.get("slug")!=id or raw.get("state") not in ("started","stopped","startup","error") or raw.get("system_managed") is not False or raw.get("boot_config") not in ("auto","manual","manual_only") or type(raw.get("ingress")) is not bool:invalid()
+        state=normalize(domain,id,{k:raw.get(k) for k in APP_FIELDS})
+        if not raw["ingress"] and state["ingress_panel"] not in (False,None):invalid()
+        return state,{"boot_config":raw["boot_config"],"ingress":raw["ingress"]}
+    key,read,_,fields=RULES[domain]
+    single=domain in ("entity_registry","integration")
+    raw=ws(read,{key:id} if single else {})
+    if domain=="integration":raw=raw.get("config_entry") if isinstance(raw,dict) else None
+    if not single:
+        if not isinstance(raw,list):invalid()
+        matches=[x for x in raw if isinstance(x,dict) and x.get("id" if domain=="device_registry" else key)==id]
+        if len(matches)!=1:invalid()
+        raw=matches[0]
+    elif not isinstance(raw,dict) or raw.get(key)!=id:invalid()
+    if not set(fields)<=set(raw):invalid()
+    return normalize(domain,id,{k:raw[k] for k in fields}),{}
+
+def read(domain,id,ws=_exchange):
+    return inspect(domain,id,ws)[0]
+
+def update(domain,id,prior,desired,ws=_exchange):
+    old=normalize(domain,id,prior);new=normalize(domain,id,desired)
+    live,capabilities=inspect(domain,id,ws)
+    if live!=old:raise BridgeError("STATE_CHANGED")
+    if old==new:raise BridgeError("CONFIG_NO_CHANGE")
+    if domain=="dashboard":
+        ws("lovelace/config/save",{"url_path":None if id=="default" else id,"config":new})
+    elif domain=="supervisor_app":
+        changes={k:v for k,v in new.items() if old[k]!=v}
+        if "boot" in changes and capabilities["boot_config"]=="manual_only" or "ingress_panel" in changes and (not capabilities["ingress"] or old["ingress_panel"] is None or type(changes["ingress_panel"]) is not bool):invalid()
+        result=ws("supervisor/api",{"endpoint":"/addons/"+id+"/options","method":"post","data":changes})
+        if isinstance(result,dict) and result.get("result")=="error":raise BridgeError("WRITE_UNVERIFIED")
+    else:
+        key,_,command,_=RULES[domain]
+        ws(command,{key:id,**{k:v for k,v in new.items() if old[k]!=v}})
+    return read(domain,id,ws)
