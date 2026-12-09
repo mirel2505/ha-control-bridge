@@ -1,0 +1,90 @@
+"""Persistent, bounded system intent ledger. Local filesystem, no network.
+A running record survives process interruption and blocks new execution.
+No approval nonce or credential is persisted. Recovered operations are never replayed.
+Caller must be the single Bridge process and enforce local authorization.
+"""
+import json
+import os
+import sqlite3
+import stat
+from pathlib import Path
+from contextlib import contextmanager
+from bridge import BridgeError
+from system_operations import parse, PLAN
+
+MAX_RECORDS=500
+MAX_JSON=4096
+
+def fail(code):raise BridgeError(code)
+
+def encoded(value):
+    try:out=json.dumps(value,sort_keys=True,separators=(",",":"),allow_nan=False)
+    except (TypeError,ValueError,RecursionError):fail("INVALID_ARGUMENTS")
+    if len(out.encode())>MAX_JSON:fail("INVALID_ARGUMENTS")
+    return out
+
+class Journal:
+    def __init__(self,directory):
+        self.directory=Path(directory)
+        self.path=self.directory/"system-operations.sqlite3"
+        self._directory_check()
+        try:
+            fd=os.open(self.path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+        except FileExistsError:pass
+        else:
+            os.close(fd)
+            dfd=os.open(self.directory,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:os.fsync(dfd)
+            finally:os.close(dfd)
+        with self._transaction() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, operation TEXT NOT NULL, stage TEXT NOT NULL CHECK(stage IN ('running','uncertain','done','acknowledged_uncertain')), observed TEXT)")
+    def _directory_check(self):
+        try:m=self.directory.lstat()
+        except OSError:fail("SYSTEM_JOURNAL_UNAVAILABLE")
+        if not stat.S_ISDIR(m.st_mode) or m.st_uid!=os.geteuid() or m.st_mode&0o077:fail("SYSTEM_JOURNAL_UNAVAILABLE")
+    @contextmanager
+    def _transaction(self):
+        self._directory_check()
+        try:m=self.path.lstat()
+        except OSError:fail("SYSTEM_JOURNAL_UNAVAILABLE")
+        if not stat.S_ISREG(m.st_mode) or m.st_uid!=os.geteuid() or m.st_nlink!=1 or m.st_mode&0o077:fail("SYSTEM_JOURNAL_UNAVAILABLE")
+        db=None
+        try:
+            db=sqlite3.connect(self.path,timeout=5,isolation_level=None)
+            db.execute("PRAGMA journal_mode=DELETE")
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+            db.commit()
+        except sqlite3.Error:
+            if db is not None:db.rollback()
+            fail("SYSTEM_JOURNAL_UNAVAILABLE")
+        finally:
+            if db is not None:db.close()
+    def begin(self,id,args):
+        if not isinstance(id,str) or not PLAN.fullmatch(id):fail("INVALID_ARGUMENTS")
+        op=encoded(parse(args))
+        with self._transaction() as db:
+            if db.execute("SELECT 1 FROM operations WHERE id=?",(id,)).fetchone():fail("PLAN_CONSUMED")
+            if db.execute("SELECT 1 FROM operations WHERE stage IN ('running','uncertain') LIMIT 1").fetchone():fail("PLAN_BLOCKED")
+            if db.execute("SELECT count(*) FROM operations").fetchone()[0]>=MAX_RECORDS:fail("SYSTEM_JOURNAL_LIMIT")
+            db.execute("INSERT INTO operations VALUES (?,?,'running',NULL)",(id,op))
+    def finish(self,id,stage,observed):
+        if stage not in ("done","uncertain"):fail("INVALID_ARGUMENTS")
+        # Only the fixed adapter's projected results may reach this internal method.
+        value=encoded(observed)
+        with self._transaction() as db:
+            if db.execute("UPDATE operations SET stage=?, observed=? WHERE id=? AND stage='running'",(stage,value,id)).rowcount!=1:fail("PLAN_CONSUMED")
+    def recover(self):
+        # Startup only, before serving requests; not while an executor is alive.
+        with self._transaction() as db:
+            return db.execute("UPDATE operations SET stage='uncertain' WHERE stage='running'").rowcount
+    def status(self,id):
+        with self._transaction() as db:
+            row=db.execute("SELECT operation,stage,observed FROM operations WHERE id=?",(id,)).fetchone()
+        if row is None:fail("PLAN_NOT_FOUND")
+        return {"id":id,"operation":json.loads(row[0]),"stage":row[1],"observed":json.loads(row[2]) if row[2] is not None else None}
+    def acknowledge(self,id):
+        # Reserved for a future locally authenticated decision; no remote caller.
+        with self._transaction() as db:
+            if db.execute("UPDATE operations SET stage='acknowledged_uncertain' WHERE id=? AND stage='uncertain'",(id,)).rowcount!=1:fail("PLAN_CONSUMED")
