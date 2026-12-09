@@ -6,7 +6,8 @@ import re
 from bridge import BridgeError
 from extended_read import safe_text, SECRET, REDACTED, page, paginate
 from core_reads import local_ws, ADMIN_COMMANDS, request, STAT_ID, MASKED, instant, stamp
-from datetime import datetime, timezone
+from datetime import datetime, timezone, date
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from extended_read import DOMAIN
 from bridge import ALL_ENTITY
 
@@ -39,7 +40,7 @@ HELPER_FIELDS=("id","name","icon","min","max","step","mode","unit_of_measurement
 ENERGY_FIELDS=frozenset(("energy_sources","device_consumption","device_consumption_water","type","name","flow_from","flow_to","stat_energy_from","stat_energy_to","stat_cost","stat_compensation","stat_consumption","stat_rate","entity_energy_price","entity_energy_price_from","entity_energy_price_to","number_energy_price","number_energy_price_from","number_energy_price_to","cost_adjustment_day","config_entry_solar_forecast","included_in_stat"))
 CONFIG_FIELDS=frozenset(("id","alias","mode","max","max_exceeded","initial_state","trigger","triggers","condition","conditions","action","actions","sequence","platform","entity_id","device_id","domain","type","event_type","from","to","above","below","for","hours","minutes","seconds","at","before","after","weekday","enabled","service","target","data","value","temperature","hvac_mode","brightness","percentage","option","state","delay","choose","default","if","then","else","parallel","repeat","count","while","until","name","entities"))
 CONFIG_ID=re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,149}\Z")
-DATASETS=tuple(REGISTRIES)+tuple(k for k in SUPERVISOR if k!="apps")+("dashboard_config","helpers","helper_configs","energy","automation_config","script_config","scene_config","catalog_snapshot","trace_list","trace_detail","system_health")
+DATASETS=tuple(REGISTRIES)+tuple(k for k in SUPERVISOR if k!="apps")+("dashboard_config","helpers","helper_configs","energy","automation_config","script_config","scene_config","catalog_snapshot","trace_list","trace_detail","system_health","config_flows","integration_catalog","blueprint_detail","todo_items","local_clock")
 DASH_ID=re.compile(r"[a-z0-9_-]{1,80}\Z")
 IDENTIFIER=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,179}\Z")
 
@@ -332,12 +333,154 @@ def system_log(args,ws,offset,limit):
     safe.sort(key=lambda r:r["timestamp"],reverse=True)
     return {"dataset":"system_log",**paginate(safe,offset,limit),"filtered":True,"scope":"log_metadata_only"}
 
+def blueprint_path(path):
+    return isinstance(path,str) and len(path)<=240 and not SECRET.search(path) and path.endswith((".yaml",".yml")) and all(PATH_PART.fullmatch(p) for p in path.split("/"))
+
+def blueprint_detail(args,ws):
+    if set(args)!={"dataset","domain","path"} or args["domain"] not in BLUEPRINT_DOMAINS or not blueprint_path(args["path"]):raise BridgeError("INVALID_ARGUMENTS")
+    domain,path=args["domain"],args["path"]
+    data=ws(ADMIN_COMMANDS["blueprints"],{"domain":domain})
+    if not isinstance(data,dict) or len(data)>50000:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    row=data.get(path)
+    if not isinstance(row,dict) or "error" in row:raise BridgeError("NOT_FOUND")
+    meta=row.get("metadata")
+    if not isinstance(meta,dict) or meta.get("domain")!=domain or not isinstance(meta.get("name"),str):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    inputs=meta.get("input",{})
+    if not isinstance(inputs,dict) or len(inputs)>200:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    # Inspect only selector kinds and whether a default exists; no input values.
+    def project_inputs(values,depth=0):
+        if depth>1 or not isinstance(values,dict) or len(values)>200:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        out=[]
+        for key,value in sorted(values.items()):
+            if not safe_identifier(key,DOMAIN):continue
+            if value is None:value={}
+            if not isinstance(value,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            item={"key":key,"has_default":"default" in value}
+            if isinstance(value.get("name"),str):item["name"]=safe_text(value["name"])
+            selector=value.get("selector",{})
+            if isinstance(selector,dict) and len(selector)==1:
+                kind=next(iter(selector))
+                if safe_identifier(kind,DOMAIN):item["selector_type"]=kind
+            if "input" in value:item["inputs"]=project_inputs(value["input"],depth+1)
+            out.append(item)
+        return out
+    result={"domain":domain,"path":path,"name":safe_text(meta["name"]),"inputs":project_inputs(inputs)}
+    if isinstance(meta.get("homeassistant"),dict) and isinstance(meta["homeassistant"].get("min_version"),str):result["min_version"]=safe_text(meta["homeassistant"]["min_version"])
+    return {"dataset":"blueprint_detail","domain":domain,"path":path,"result":result,"filtered":True,"scope":"blueprint_input_metadata"}
+
+def config_flows(args,ws):
+    offset,limit=page(args,("dataset","domain"))
+    domain=args.get("domain")
+    if "domain" in args and not safe_identifier(domain,DOMAIN):raise BridgeError("INVALID_ARGUMENTS")
+    rows=[];seen=set()
+    for row in rows_checked(ws(ADMIN_COMMANDS["config_flows"],{})):
+        handler,flow=row.get("handler"),row.get("flow_id")
+        if not safe_identifier(handler,DOMAIN):continue
+        if domain and domain!=handler:continue
+        context=row.get("context")
+        if not isinstance(context,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        source=context.get("source")
+        if source in ("user","reconfigure"):continue
+        if not safe_identifier(source,DOMAIN) or not isinstance(flow,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}",flow):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        # No opaque flow ID, URL, context, data or credentials leave HA.
+        if flow in seen:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        seen.add(flow)
+        item={"domain":handler,"source":source}
+        if safe_identifier(row.get("step_id"),DOMAIN):item["step_id"]=row["step_id"]
+        rows.append(item)
+    rows.sort(key=lambda r:(r["domain"],r["source"],r.get("step_id","")))
+    return {"dataset":"config_flows",**paginate(rows,offset,limit),"filtered":True,"scope":"discovery_metadata_only"}
+
+def integration_catalog(args,ws):
+    offset,limit=page(args,("dataset","query","category"))
+    query,category=args.get("query",""),args.get("category")
+    if not isinstance(query,str) or len(query)>100 or SECRET.search(query) or ("category" in args and not safe_identifier(category,DOMAIN)) or not query.strip() and not category:raise BridgeError("INVALID_ARGUMENTS")
+    data=ws(ADMIN_COMMANDS["integration_catalog"],{})
+    if not isinstance(data,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    tables={}
+    for section in ("core","custom"):
+        group=data.get(section)
+        if not isinstance(group,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        for kind in ("integration","helper"):
+            entries=group.get(kind)
+            if not isinstance(entries,dict) or len(entries)>10000:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            tables.setdefault(kind,{}).update(entries)
+    candidates=[]
+    for kind,entries in tables.items():
+        for key,meta in entries.items():
+            if not isinstance(meta,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            if kind=="helper" or "integration_type" in meta:candidates.append((key,meta,""))
+            elif isinstance(meta.get("integrations"),dict):
+                brand=safe_text(meta.get("name",key))
+                candidates.extend((d,m,brand) for d,m in meta["integrations"].items())
+            if len(candidates)>15000:raise BridgeError("RESPONSE_TOO_LARGE")
+    matches={};words=query.casefold().replace("_"," ").split()
+    for domain,meta,brand in candidates:
+        if not safe_identifier(domain,DOMAIN):continue
+        if not isinstance(meta,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        if meta.get("config_flow") is not True:continue
+        name=safe_text(meta.get("name",domain))
+        if name==REDACTED:name=domain
+        categories=meta.get("categories",[])
+        if not isinstance(categories,list) or len(categories)>100:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        categories=sorted(set(c for c in categories if safe_identifier(c,re.compile(r"[a-z][a-z0-9_]*(?:\.[a-z0-9_]+){0,3}"))))
+        if category and not any(c.split(".")[0]==category for c in categories):continue
+        head=(domain+" "+name).casefold().replace("_"," ")
+        if not all(word in head+" "+brand.casefold() for word in words):continue
+        rank=0 if query.casefold() in (domain,name.casefold()) else 1 if all(w in head for w in words) else 2
+        item={"domain":domain,"name":name,"categories":categories}
+        if brand and brand!=REDACTED:item["brand"]=brand
+        matches[domain]=(rank,name.casefold(),domain,item)
+    result=[r[3] for r in sorted(matches.values(),key=lambda x:x[:3])]
+    return {"dataset":"integration_catalog",**paginate(result,offset,limit),"filtered":True,"scope":"config_flow_catalog_untranslated"}
+
+def todo_items(args,ws,read):
+    offset,limit=page(args,("dataset","entity_id","status"))
+    entity=args.get("entity_id");status=args.get("status","needs_action")
+    if not isinstance(entity,str) or not re.fullmatch(r"todo\.[a-z0-9_]{1,150}",entity) or SECRET.search(entity) or status not in ("needs_action","completed","all"):raise BridgeError("INVALID_ARGUMENTS")
+    # Confirm the target exists and is available; no matching by arbitrary names.
+    state=read("states/"+entity)
+    if not isinstance(state,dict) or state.get("entity_id")!=entity or state.get("state") in (None,"unavailable","unknown"):raise BridgeError("ENTITY_NOT_ALLOWED")
+    data=ws(ADMIN_COMMANDS["todo_items"],{"entity_id":entity})
+    if not isinstance(data,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    result=[]
+    for row in rows_checked(data.get("items")):
+        current=row.get("status")
+        if current not in ("needs_action","completed"):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        if status!="all" and status!=current:continue
+        item={"status":current,"summary":safe_text(row["summary"]) if isinstance(row.get("summary"),str) else None}
+        for field in ("due","completed"):
+            if field not in row:continue
+            v=row[field]
+            if not isinstance(v,str):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            if field=="due" and re.fullmatch(r"\d{4}-\d\d-\d\d",v):
+                try:item[field]=date.fromisoformat(v).isoformat()
+                except ValueError:raise BridgeError("INVALID_UPSTREAM_RESPONSE") from None
+            else:item[field]=stamp(instant(v))
+        result.append(item)
+    return {"dataset":"todo_items","entity_id":entity,**paginate(result,offset,limit),"filtered":True,"scope":"todo_summary_only"}
+
+def local_clock(args,read,now=None):
+    if set(args)!={"dataset"}:raise BridgeError("INVALID_ARGUMENTS")
+    data=read("config")
+    if not isinstance(data,dict) or not isinstance(data.get("time_zone"),str):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    tz=data["time_zone"]
+    if len(tz)>100 or not re.fullmatch(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*",tz):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    try:local=(now or datetime.now(timezone.utc)).astimezone(ZoneInfo(tz))
+    except (ZoneInfoNotFoundError,ValueError):raise BridgeError("INVALID_UPSTREAM_RESPONSE") from None
+    return {"dataset":"local_clock","result":{"timestamp":local.isoformat(timespec="seconds"),"time_zone":tz},"filtered":True,"scope":"bridge_clock_ha_timezone"}
+
 def admin_read(settings,args,ws=local_ws,read=request):
     if not settings.get("extended_read") or settings.get("read_scope")!="all":
         raise BridgeError("OPERATION_NOT_ALLOWED")
     if not isinstance(args,dict) or not isinstance(args.get("dataset"),str) or args["dataset"] not in DATASETS:
         raise BridgeError("INVALID_ARGUMENTS")
     dataset=args["dataset"]
+    if dataset=="blueprint_detail":return blueprint_detail(args,ws)
+    if dataset=="config_flows":return config_flows(args,ws)
+    if dataset=="integration_catalog":return integration_catalog(args,ws)
+    if dataset=="todo_items":return todo_items(args,ws,read)
+    if dataset=="local_clock":return local_clock(args,read)
     if dataset=="system_health":
         if set(args)!={"dataset"}:raise BridgeError("INVALID_ARGUMENTS")
         return {"dataset":dataset,"result":ws(ADMIN_COMMANDS[dataset],{}),"filtered":True,"scope":"health_check_availability"}
@@ -412,7 +555,7 @@ def admin_read(settings,args,ws=local_ws,read=request):
         projected=projection(row,REGISTRIES[dataset])
         if dataset=="integrations":
             if domains and row.get("domain") not in domains:continue
-            if status and row.get("state") not in (ERROR_STATES if status=="error" else {status}):continue
+            if status and row.get("state") not in (ERROR_STATES if status=="error" else {"not_loaded","setup_in_progress","unload_in_progress"} if status=="not_loaded" else {status}):continue
         key=PRIMARY.get(dataset)
         if key:
             identifier=projected.get(key)

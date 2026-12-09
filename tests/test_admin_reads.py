@@ -157,3 +157,35 @@ class HealthAdminTests(unittest.TestCase):
         self.assertEqual(ws.call_args.args,("system_health/info",{}))
         with self.assertRaises(BridgeError):admin_read(SETTINGS,{"dataset":"system_health","limit":1},ws)
         with self.assertRaises(BridgeError):admin_read({**SETTINGS,"read_scope":"selected"},{"dataset":"system_health"},ws)
+
+class RemainingReadTests(unittest.TestCase):
+    def test_exact_blueprint_input_metadata(self):
+        ws=Mock(return_value={"author/demo.yaml":{"metadata":{"domain":"automation","name":"Demo","input":{"room":{"name":"Room","default":"private-value","selector":{"entity":{"filter":"private-value"}}},"section":{"input":{"level":{"selector":{"number":{}}}}}}}}})
+        args={"dataset":"blueprint_detail","domain":"automation","path":"author/demo.yaml"}
+        r=admin_read(SETTINGS,args,ws)
+        self.assertEqual(r["result"]["inputs"][0]["selector_type"],"entity")
+        self.assertTrue(r["result"]["inputs"][0]["has_default"])
+        self.assertNotIn("private-value",json.dumps(r))
+        with self.assertRaises(BridgeError):admin_read(SETTINGS,{**args,"path":"../demo.yaml"},ws)
+    def test_pending_flows_hide_id_and_context(self):
+        ws=Mock(return_value=[{"handler":"demo","flow_id":"a"*32,"context":{"source":"reauth","token":"private-value"},"step_id":"confirm"},{"handler":"demo","flow_id":"b"*32,"context":{"source":"user"}}])
+        r=admin_read(SETTINGS,{"dataset":"config_flows","domain":"demo"},ws)
+        self.assertEqual(r["items"],[{"domain":"demo","source":"reauth","step_id":"confirm"}])
+        self.assertNotIn("private-value",json.dumps(r))
+    def test_catalog_config_flow_filter_brand_and_categories(self):
+        ws=Mock(return_value={"core":{"integration":{"brand":{"name":"Demo Brand","integrations":{"demo":{"integration_type":"hub","name":"Demo","config_flow":True,"categories":["energy.solar"],"url":"private-value"}}},"yaml_only":{"integration_type":"hub","config_flow":False}},"helper":{}},"custom":{"integration":{},"helper":{}}})
+        r=admin_read(SETTINGS,{"dataset":"integration_catalog","query":"brand","category":"energy"},ws)
+        self.assertEqual(r["items"],[{"domain":"demo","name":"Demo","categories":["energy.solar"],"brand":"Demo Brand"}])
+        self.assertNotIn("private-value",json.dumps(r))
+    def test_exact_todo_and_clock(self):
+        ws=Mock(return_value={"items":[{"summary":"Buy milk","status":"needs_action","due":"2026-12-10","uid":"private-value","description":"private-value"},{"summary":"Done","status":"completed"}]})
+        read=Mock(return_value={"entity_id":"todo.demo","state":"1"})
+        r=admin_read(SETTINGS,{"dataset":"todo_items","entity_id":"todo.demo"},ws,read)
+        self.assertEqual(r["items"],[{"summary":"Buy milk","status":"needs_action","due":"2026-12-10"}])
+        self.assertEqual(ws.call_args.args,("todo/item/list",{"entity_id":"todo.demo"}))
+        self.assertNotIn("private-value",json.dumps(r))
+        with self.assertRaises(BridgeError):admin_read(SETTINGS,{"dataset":"todo_items","entity_id":"sensor.demo"},ws,read)
+        from admin_reads import local_clock
+        from datetime import datetime,timezone
+        r=local_clock({"dataset":"local_clock"},lambda _:{"time_zone":"Europe/Bucharest"},datetime(2026,12,9,10,tzinfo=timezone.utc))
+        self.assertEqual(r["result"]["timestamp"],"2026-12-09T12:00:00+02:00")

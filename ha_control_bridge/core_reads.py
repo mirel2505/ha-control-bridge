@@ -62,7 +62,7 @@ ADMIN_COMMANDS={
     "dashboards":"lovelace/dashboards/list","dashboard_config":"lovelace/config",
     "backups":"backup/info",
     "energy":"energy/get_prefs",
-    "repairs":"repairs/list_issues","statistics_metadata":"recorder/list_statistic_ids","blueprints":"blueprint/list","trace_list":"trace/list","trace_detail":"trace/get","system_log":"system_log/list","system_health":"system_health/info",
+    "repairs":"repairs/list_issues","statistics_metadata":"recorder/list_statistic_ids","blueprints":"blueprint/list","trace_list":"trace/list","trace_detail":"trace/get","system_log":"system_log/list","system_health":"system_health/info","config_flows":"config_entries/flow/progress","integration_catalog":"integration/descriptions","todo_items":"todo/item/list",
     **{kind+"_configs":kind+"/list" for kind in ("input_number","input_boolean","input_datetime","input_select","input_button","input_text","timer","counter","schedule")},
 }
 def local_ws(command,parameters,token=None,connect=None):
@@ -85,6 +85,8 @@ def local_ws(command,parameters,token=None,connect=None):
                 raise BridgeError("INVALID_ARGUMENTS")
         elif command=="recorder/list_statistic_ids":
             if parameters and (set(parameters)!={"statistic_type"} or parameters["statistic_type"] not in ("mean","sum")):raise BridgeError("INVALID_ARGUMENTS")
+        elif command=="todo/item/list":
+            if set(parameters)!={"entity_id"} or not isinstance(parameters["entity_id"],str) or not re.fullmatch(r"todo\.[a-z0-9_]{1,150}",parameters["entity_id"]) or SECRET.search(parameters["entity_id"]):raise BridgeError("INVALID_ARGUMENTS")
         elif command=="blueprint/list":
             if set(parameters)!={"domain"} or parameters["domain"] not in ("automation","script","template"):raise BridgeError("INVALID_ARGUMENTS")
         elif parameters:raise BridgeError("INVALID_ARGUMENTS")
