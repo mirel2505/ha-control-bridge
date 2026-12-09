@@ -53,8 +53,19 @@ def history_row(row,entity):
         "last_changed":changed,"last_updated":updated,
         "attributes":{} if masked else {k:attribute(v) for k,v in attrs.items() if k in ATTR_KEYS and not SECRET.search(k)}}
 
-def recorder_request(parameters,token=None,connect=None):
-    """Fixed local WebSocket command; no redirect, proxy, or caller-selected type."""
+# This internal allowlist is not a remote MCP argument.
+ADMIN_COMMANDS={
+    "entities":"config/entity_registry/list","devices":"config/device_registry/list",
+    "areas":"config/area_registry/list","floors":"config/floor_registry/list",
+    "labels":"config/label_registry/list","integrations":"config_entries/get",
+    "dashboards":"lovelace/dashboards/list","dashboard_config":"lovelace/config",
+    "backups":"backup/info",
+}
+def local_ws(command,parameters,token=None,connect=None):
+    if command not in {*ADMIN_COMMANDS.values(),"recorder/statistics_during_period","supervisor/api"}:
+        raise BridgeError("OPERATION_NOT_ALLOWED")
+    if not isinstance(parameters,dict) or set(parameters)&{"type","id","access_token"}:
+        raise BridgeError("INVALID_ARGUMENTS")
     from websockets.sync.client import connect as ws_connect
     from websockets.exceptions import WebSocketException
     token=os.environ.get("SUPERVISOR_TOKEN") if token is None else token
@@ -74,13 +85,17 @@ def recorder_request(parameters,token=None,connect=None):
             ws.send(json.dumps({"type":"auth","access_token":token}))
             auth=message(ws)
             if auth.get("type")!="auth_ok":raise BridgeError("AUTHENTICATION_FAILED")
-            ws.send(json.dumps({"id":1,"type":"recorder/statistics_during_period",**parameters},allow_nan=False))
+            ws.send(json.dumps({"id":1,"type":command,**parameters},allow_nan=False))
             result=message(ws)
             if result.get("type")!="result" or result.get("id")!=1:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-            if result.get("success") is not True:raise BridgeError("RECORDER_READ_FAILED")
+            if result.get("success") is not True:raise BridgeError("RECORDER_READ_FAILED" if command=="recorder/statistics_during_period" else "ADMIN_READ_FAILED")
             return result.get("result")
-    except (OSError,TimeoutError,WebSocketException):raise BridgeError("RECORDER_UNAVAILABLE") from None
+    except (OSError,TimeoutError,WebSocketException):raise BridgeError("RECORDER_UNAVAILABLE" if command=="recorder/statistics_during_period" else "ADMIN_READ_UNAVAILABLE") from None
     except (ValueError,TypeError,RecursionError):raise BridgeError("INVALID_UPSTREAM_RESPONSE") from None
+
+def recorder_request(parameters,token=None,connect=None):
+    return local_ws("recorder/statistics_during_period",parameters,token,connect)
+
 
 def statistics_read(settings,args,ws=recorder_request,now=None):
     if set(args)!={"dataset","statistic_ids","period","start_time","end_time"}:raise BridgeError("INVALID_ARGUMENTS")
