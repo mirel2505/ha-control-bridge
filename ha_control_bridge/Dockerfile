@@ -2,8 +2,8 @@ FROM tailscale/tailscale:stable AS tailscale
 FROM python:3.13-alpine
 WORKDIR /app
 COPY --from=tailscale /usr/local/bin/tailscale /usr/local/bin/tailscaled /usr/local/bin/
-RUN pip install --no-cache-dir PyYAML==6.0.4
-COPY bridge.py mcp_server.py main.py tailscale_provider.py extended_read.py bridge_actions.py yaml_editor.py yaml_broker.py setup_wizard.py managed_files.py index.html /app/
+RUN pip install --no-cache-dir PyYAML==6.0.4 websockets==15.0.1
+COPY bridge.py mcp_server.py main.py tailscale_provider.py extended_read.py bridge_actions.py yaml_editor.py yaml_broker.py setup_wizard.py managed_files.py core_reads.py index.html /app/
 RUN addgroup -S bridge && adduser -S -G bridge bridge
 EXPOSE 8099 8100
 # main.py drops root before any network listener or transport subprocess starts.
