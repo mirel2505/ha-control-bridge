@@ -11,6 +11,7 @@ from extended_read import inventory_page, entity_details, yaml_list, yaml_read, 
 from bridge_actions import PLANS, RULES, write_scope
 from yaml_editor import file_scope, read_exact
 import managed_files
+from core_reads import core_read, DATASETS
 
 PROTOCOL = "2025-03-26"
 PORT = 8100
@@ -67,7 +68,7 @@ def validate_settings(raw):
         return {"enabled": False, "reason": "TAILSCALE_HOST_REQUIRED"}
     return {"enabled": True, "provider": provider, "token": token,
             "host": host, "entities": frozenset(e for e in entities if ENTITY.fullmatch(e)),
-            "extended_entities": frozenset(entities), "extended_read": extended,
+            "extended_entities": frozenset(entities), "extended_read": extended, "core_reads":extended,
             "read_scope": scope, "yaml_files": files,"writes_enabled":writes,"write_scope":write_mode,"managed_files":raw.get("remote_managed_files_enabled") is True,"write_entities":write_entities,"yaml_write_files":yaml_write_files}
 
 
@@ -105,6 +106,9 @@ def definitions(settings=None):
         tool("bridge_yaml_list","List authorized non-secret YAML files",paging),
         tool("bridge_yaml_read","Read filtered YAML structure, not raw content",{"path":{"type":"string"}},("path",)),
     ]
+    if (settings or {}).get("core_reads"):
+        base += [tool("bridge_read_core","Read fixed Core REST and Recorder datasets, with local scope and filtered output",
+            {**paging,"dataset":{"type":"string","enum":list(DATASETS)},"entity_id":{"type":"string"},"start_time":{"type":"string"},"end_time":{"type":"string"},"statistic_ids":{"type":"array","items":{"type":"string"}},"period":{"type":"string","enum":["5minute","hour","day","week","month","year"]}},("dataset",))]
     if (settings or {}).get("writes_enabled"):
         plan_id={"id":{"type":"string","pattern":"^[a-f0-9]{32}$"}}
         def write_tool(name,description,props,required,destructive=False):
@@ -171,6 +175,8 @@ def dispatch(message, settings, state_reader=entity_state, status_reader=connect
                 result = tool_result(state_reader(entity))
             elif settings.get("extended_read") and name=="bridge_read_capabilities" and not args:
                 result=tool_result({"read_scope":settings["read_scope"],"yaml_read":bool(settings["yaml_files"]),"yaml_raw":False,"writes_enabled":bool(settings.get("writes_enabled")),"page_size_max":100})
+            elif settings.get("core_reads") and name=="bridge_read_core":
+                result=tool_result(core_read(settings,args))
             elif settings.get("extended_read") and name in {"bridge_inventory_page","bridge_read_entity","bridge_yaml_list","bridge_yaml_read"}:
                 fn={"bridge_inventory_page":inventory_page,"bridge_read_entity":entity_details,"bridge_yaml_list":yaml_list,"bridge_yaml_read":yaml_read}[name]
                 result=tool_result(fn(settings,args))
