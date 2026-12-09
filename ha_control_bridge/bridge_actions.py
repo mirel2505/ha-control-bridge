@@ -20,7 +20,28 @@ RULES={
     "switch.turn_on":"none","switch.turn_off":"none",
     "input_boolean.turn_on":"none","input_boolean.turn_off":"none",
     "light.turn_on":"none","light.turn_off":"none","fan.turn_on":"none","fan.turn_off":"none",
+    "automation.turn_on":"none","automation.turn_off":"none",
+    "humidifier.turn_on":"none","humidifier.turn_off":"none",
+    "humidifier.set_humidity":"humidity","fan.set_percentage":"percentage",
+    "cover.set_cover_position":"position","cover.set_cover_tilt_position":"tilt_position",
+    "climate.set_fan_mode":"fan_mode","climate.set_swing_mode":"swing_mode","climate.set_preset_mode":"preset_mode",
+    "water_heater.set_temperature":"temperature","water_heater.set_operation_mode":"operation_mode",
 }
+PERCENT_ATTRS={"humidity":"humidity","percentage":"percentage","position":"current_position","tilt_position":"current_tilt_position"}
+MODE_KINDS={"option","hvac_mode","fan_mode","swing_mode","preset_mode","operation_mode"}
+def numeric(v):
+    return type(v) in (int,float) and -1e12<=v<=1e12 and math.isfinite(v)
+
+def observed_value(row,kind):
+    attrs=row.get("attributes",{})
+    if not isinstance(attrs,dict):raise BridgeError("STATE_UNAVAILABLE")
+    if kind=="number":return float(row["state"])
+    if kind=="temperature":return attrs.get("temperature")
+    if kind in PERCENT_ATTRS:return attrs.get(PERCENT_ATTRS[kind])
+    if kind=="operation_mode":return attrs.get("operation_mode",row["state"])
+    if kind in MODE_KINDS and kind not in {"option","hvac_mode"}:return attrs.get(kind)
+    return row["state"]
+
 ID=re.compile(r"[a-f0-9]{32}\Z")
 MAX_PLANS=30
 TTL=300
@@ -48,7 +69,6 @@ def operation(settings,args,read=read_core):
     if not isinstance(attrs,dict):
         raise BridgeError("STATE_UNAVAILABLE")
     kind=RULES[service]; value=args.get("value"); prior=row["state"];data={"entity_id":entity}
-    numeric=lambda v:type(v) in (int,float) and -1e12<=v<=1e12 and math.isfinite(v)
     if kind in {"number","temperature"}:
         low=attrs.get("min_temp" if kind=="temperature" else "min")
         high=attrs.get("max_temp" if kind=="temperature" else "max")
@@ -59,9 +79,20 @@ def operation(settings,args,read=read_core):
         except (ValueError,TypeError):raise BridgeError("STATE_UNAVAILABLE") from None
         if not numeric(prior):raise BridgeError("STATE_UNAVAILABLE")
         data["temperature" if kind=="temperature" else "value"]=value
-    elif kind in {"option","hvac_mode"}:
-        options=attrs.get("options" if kind=="option" else "hvac_modes")
-        if not isinstance(value,str) or not isinstance(options,list) or value not in options or safe_text(value)==REDACTED or safe_text(prior)==REDACTED:
+    elif kind in PERCENT_ATTRS:
+        low=attrs.get("min_humidity") if kind=="humidity" else 0
+        high=attrs.get("max_humidity") if kind=="humidity" else 100
+        prior=attrs.get(PERCENT_ATTRS[kind])
+        if not numeric(value) or int(value)!=value or not numeric(low) or not numeric(high) or not low<=value<=high or not numeric(prior) or not low<=prior<=high:
+            raise BridgeError("INVALID_VALUE")
+        step=attrs.get("percentage_step")
+        if kind=="percentage" and numeric(step) and step>0 and value!=100 and abs(value/step-round(value/step))>1e-6:
+            raise BridgeError("INVALID_VALUE")
+        data[kind]=value
+    elif kind in MODE_KINDS:
+        options=attrs.get("options" if kind=="option" else "operation_list" if kind=="operation_mode" else kind+"s")
+        prior=observed_value(row,kind)
+        if not isinstance(value,str) or not value or len(value)>120 or not isinstance(options,list) or value not in options or safe_text(value)==REDACTED or safe_text(prior)==REDACTED:
             raise BridgeError("INVALID_VALUE")
         data[kind]=value
     else:
@@ -165,9 +196,9 @@ class Plans:
             observed=read("states/"+op["entity_id"])
             if not isinstance(observed,dict) or observed.get("entity_id")!=op["entity_id"]:raise BridgeError("WRITE_UNVERIFIED")
             try:
-                value=float(observed["state"]) if op["kind"]=="number" else observed.get("attributes",{}).get("temperature") if op["kind"]=="temperature" else observed["state"]
+                value=observed_value(observed,op["kind"])
             except (KeyError,ValueError,TypeError):raise BridgeError("WRITE_UNVERIFIED") from None
-            if value!=op["desired"]:raise BridgeError("WRITE_UNVERIFIED")
+            if (numeric(op["desired"]) and not numeric(value)) or value!=op["desired"]:raise BridgeError("WRITE_UNVERIFIED")
             stage="done"
             with self.lock: row["observed"]=value
             return {**self._safe(row),"stage":stage,"observed":value}
