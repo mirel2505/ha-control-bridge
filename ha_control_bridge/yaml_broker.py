@@ -36,7 +36,7 @@ def send_frame(sock,value):
     if not 0<len(raw)<=MAX_FRAME:raise ValueError("frame")
     sock.sendall(struct.pack("!I",len(raw))+raw)
 
-def handle(root,scope,request):
+def handle(root,scope,request,pins=None):
     if not isinstance(request,dict):raise BridgeError("INVALID_ARGUMENTS")
     op=request.get("op")
     if op not in ("preflight","replace") or set(request)!=({"op","path","expected"} if op=="preflight" else {"op","path","expected","content"}):
@@ -46,19 +46,21 @@ def handle(root,scope,request):
         raise BridgeError("YAML_WRITE_NOT_ALLOWED")
     if not isinstance(expected,str) or not y.HASH.fullmatch(expected):
         raise BridgeError("INVALID_ARGUMENTS")
+    if pins is not None and path not in pins:raise BridgeError("YAML_WRITE_NOT_ALLOWED")
+    pinned=None if pins is None else pins[path]
     if op=="preflight":
-        y.preflight(root,path,expected,preserve_owner=True)
+        y.preflight(root,path,expected,preserve_owner=True,pinned_parent=pinned)
     else:
         if not isinstance(request["content"],str):raise BridgeError("INVALID_ARGUMENTS")
-        y.atomic_replace(root,path,expected,request["content"].encode("utf-8"),preserve_owner=True)
+        y.atomic_replace(root,path,expected,request["content"].encode("utf-8"),preserve_owner=True,pinned_parent=pinned)
     return {"ok":True}
 
-def serve(sock,root,scope):
+def serve(sock,root,scope,pins):
     with sock:
         while True:
             try:request=recv_frame(sock)
             except (EOFError,OSError,ValueError,TypeError,RecursionError):return
-            try:result=handle(root,scope,request)
+            try:result=handle(root,scope,request,pins)
             except BridgeError as e:
                 code=str(e)
                 result={"error":code if code in ERRORS else "YAML_WRITE_FAILED"}
@@ -102,6 +104,16 @@ def start(raw,root=y.ROOT):
     except BridgeError:return None
     if not scope or (read_scope!=("*",) and not scope.issubset(read_scope)):
         return None
+    # Pin directory identity before forking. Missing or unsafe parents are not
+    # authorized until a deliberate Bridge restart. Do not retain open file FDs.
+    pins={}
+    for path in scope:
+        try:
+            fd,_=y._parent(root,path)
+            try:pins[path]=y.parent_identity(fd)
+            finally:os.close(fd)
+        except (OSError,BridgeError):continue
+    if not pins:return None
     parent,child=socket.socketpair()
     try:pid=os.fork()
     except OSError:
@@ -110,7 +122,7 @@ def start(raw,root=y.ROOT):
         parent.close()
         # The filesystem worker neither needs nor uses credentials.
         os.environ.clear()
-        try:serve(child,root,scope)
+        try:serve(child,root,scope,pins)
         finally:os._exit(0)
     child.close()
     return Broker(parent,pid)

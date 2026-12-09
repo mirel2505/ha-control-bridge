@@ -43,6 +43,19 @@ class BrokerTests(unittest.TestCase):
         self.assertIsNone(b.start({},self.root))
         raw={"remote_enabled":True,"remote_writes_enabled":True,"remote_extended_read":True,"remote_yaml_files":["*"],"remote_yaml_write_files":["*"]}
         self.assertIsNone(b.start(raw,self.root))
+    def test_pinned_parent_rejects_replaced_directory_even_with_same_content(self):
+        folder=self.root/"folder";folder.mkdir()
+        (folder/"test.yaml").write_bytes(b"value: 1")
+        path="folder/test.yaml"
+        fd,_=y._parent(self.root,path)
+        try:pins={path:y.parent_identity(fd)}
+        finally:os.close(fd)
+        folder.rename(self.root/"moved")
+        folder.mkdir();(folder/"test.yaml").write_bytes(b"value: 1")
+        req=self.request(path=path)
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):b.handle(self.root,frozenset({path}),req,pins)
+        self.assertEqual((folder/"test.yaml").read_bytes(),b"value: 1")
+        self.assertEqual((self.root/"moved"/"test.yaml").read_bytes(),b"value: 1")
     def test_existing_unsafe_content_is_never_replaced(self):
         old=b"shell_command: {demo: whoami}"
         self.file.write_bytes(old)

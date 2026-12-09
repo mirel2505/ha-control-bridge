@@ -109,10 +109,22 @@ def _parent(root,path):
     except BaseException:
         os.close(fd);raise
 
-def preflight(root,path,expected,*,preserve_owner=False):
+def parent_identity(fd):
+    meta=os.fstat(fd)
+    return (meta.st_dev,meta.st_ino)
+
+def assert_parent(root,path,fd,pinned=None):
+    if pinned is not None and parent_identity(fd)!=pinned:raise BridgeError("STATE_CHANGED")
+    other,_=_parent(root,path)
+    try:
+        if parent_identity(other)!=parent_identity(fd):raise BridgeError("STATE_CHANGED")
+    finally:os.close(other)
+
+def preflight(root,path,expected,*,preserve_owner=False,pinned_parent=None):
     """Check permissions and identity without creating or changing any file."""
     fd,name=_parent(root,path)
     try:
+        assert_parent(root,path,fd,pinned_parent)
         src=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
         try:
             meta=os.fstat(src)
@@ -124,17 +136,19 @@ def preflight(root,path,expected,*,preserve_owner=False):
         finally:os.close(src)
         if digest(old)!=expected:raise BridgeError("STATE_CHANGED")
         if preserve_owner:validate_document(old)
+        assert_parent(root,path,fd,pinned_parent)
         if not os.access(".",os.W_OK|os.X_OK,dir_fd=fd,effective_ids=True):
             raise BridgeError("YAML_DIRECTORY_NOT_WRITABLE")
     finally:os.close(fd)
 
 
-def atomic_replace(root,path,expected,data,*,preserve_owner=False):
+def atomic_replace(root,path,expected,data,*,preserve_owner=False,pinned_parent=None):
     if preserve_owner:validate_document(data)
     fd,name=_parent(root,path)
     temp=".ha-control-"+secrets.token_hex(16)+".tmp"
     created=False
     try:
+        assert_parent(root,path,fd,pinned_parent)
         src=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
         try:
             meta=os.fstat(src)
@@ -160,6 +174,7 @@ def atomic_replace(root,path,expected,data,*,preserve_owner=False):
         current=os.stat(name,dir_fd=fd,follow_symlinks=False)
         if (current.st_dev,current.st_ino,current.st_mtime_ns,current.st_ctime_ns,current.st_size,current.st_uid,current.st_gid,current.st_mode,current.st_nlink)!=(meta.st_dev,meta.st_ino,meta.st_mtime_ns,meta.st_ctime_ns,meta.st_size,meta.st_uid,meta.st_gid,meta.st_mode,meta.st_nlink) or digest(open_yaml(root,path))!=expected:
             raise BridgeError("STATE_CHANGED")
+        assert_parent(root,path,fd,pinned_parent)
         os.replace(temp,name,src_dir_fd=fd,dst_dir_fd=fd);created=False
         os.fsync(fd)
         return old
