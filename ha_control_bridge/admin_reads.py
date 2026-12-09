@@ -83,15 +83,13 @@ def entity_configuration(dataset,entity,ws,read):
     domain=dataset.removesuffix("_config")
     if not isinstance(entity,str) or not ALL_ENTITY.fullmatch(entity) or not entity.startswith(domain+".") or SECRET.search(entity):
         raise BridgeError("INVALID_ARGUMENTS")
-    registry=ws(ADMIN_COMMANDS["entities"],{})
-    if not isinstance(registry,list) or len(registry)>50000:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-    rows=[r for r in registry if isinstance(r,dict) and r.get("entity_id")==entity]
+    entry=ws(ADMIN_COMMANDS["entity_detail"],{"entity_id":entity})
     # The registry unique ID is the configuration key, not the current
     # entity slug. In particular, renamed scripts must not use a guessed key.
     platform="homeassistant" if domain=="scene" else domain
-    if len(rows)!=1 or rows[0].get("platform")!=platform:
+    if not isinstance(entry,dict) or entry.get("entity_id")!=entity or entry.get("platform")!=platform:
         raise BridgeError("CONFIG_ID_UNVERIFIED")
-    identifier=rows[0].get("unique_id")
+    identifier=entry.get("unique_id")
     if not isinstance(identifier,str) or not CONFIG_ID.fullmatch(identifier) or SECRET.search(identifier):
         raise BridgeError("CONFIG_ID_UNVERIFIED")
     if domain=="script" and not re.fullmatch(r"[a-z0-9_]+",identifier):
