@@ -1,0 +1,75 @@
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"ha_control_bridge"))
+if Path("/app/yaml_broker.py").is_file():sys.path.insert(0,"/app")
+from bridge import BridgeError
+import yaml_broker as b
+import yaml_editor as y
+
+class BrokerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root=Path(self.tmp.name)
+        self.file=self.root/"test.yaml"
+        self.file.write_bytes(b"value: 1")
+        self.hash=y.digest(b"value: 1")
+        self.scope=frozenset({"test.yaml"})
+    def request(self,**changes):
+        return {"op":"replace","path":"test.yaml","expected":self.hash,"content":"value: 2",**changes}
+    def test_exact_scope_and_stale_hash(self):
+        for req,code in [
+            (self.request(path="other.yaml"),"YAML_WRITE_NOT_ALLOWED"),
+            (self.request(path="../test.yaml"),"YAML_WRITE_NOT_ALLOWED"),
+            (self.request(expected="0"*64),"STATE_CHANGED"),
+            (self.request(content="shell_command: {demo: whoami}"),"YAML_EDIT_UNSAFE"),
+            (self.request(op="shell"),"INVALID_ARGUMENTS"),
+            (self.request(extra=True),"INVALID_ARGUMENTS"),
+        ]:
+            with self.subTest(req=req):
+                with self.assertRaisesRegex(BridgeError,code):b.handle(self.root,self.scope,req)
+        self.assertEqual(self.file.read_bytes(),b"value: 1")
+    def test_symlink_and_hardlink_refused(self):
+        other=self.root/"other.yaml";other.write_bytes(b"value: 1")
+        self.file.unlink();self.file.symlink_to(other)
+        with self.assertRaises((BridgeError,OSError)):b.handle(self.root,self.scope,self.request())
+        self.file.unlink();os.link(other,self.file)
+        with self.assertRaisesRegex(BridgeError,"YAML_PERMISSION_OR_FILE_TYPE"):b.handle(self.root,self.scope,self.request())
+        self.assertEqual(other.read_bytes(),b"value: 1")
+    def test_disabled_and_invalid_scope_never_start_worker(self):
+        self.assertIsNone(b.start({},self.root))
+        raw={"remote_enabled":True,"remote_writes_enabled":True,"remote_extended_read":True,"remote_yaml_files":["*"],"remote_yaml_write_files":["*"]}
+        self.assertIsNone(b.start(raw,self.root))
+    @unittest.skipUnless(os.geteuid()==0,"requires root container for real cross-UID test")
+    def test_unprivileged_caller_preserves_foreign_owner_and_mode(self):
+        self.root.chmod(0o755)
+        os.chown(self.file,65534,65534);self.file.chmod(0o640)
+        raw={"remote_enabled":True,"remote_writes_enabled":True,"remote_extended_read":True,"remote_yaml_files":["*"],"remote_yaml_write_files":["test.yaml"]}
+        broker=b.start(raw,self.root)
+        self.assertIsNotNone(broker)
+        try:
+            pid=os.fork()
+            if pid==0:
+                try:
+                    os.setgroups([]);os.setgid(12345);os.setuid(12345)
+                    assert os.geteuid()==12345 and not os.access(self.root,os.W_OK)
+                    broker.preflight("test.yaml",self.hash)
+                    broker.replace("test.yaml",self.hash,b"value: 2")
+                    broker.replace("test.yaml",y.digest(b"value: 2"),b"value: 1")
+                    try:broker.replace("other.yaml",self.hash,b"value: 3")
+                    except BridgeError as e:assert str(e)=="YAML_WRITE_NOT_ALLOWED"
+                    else:raise AssertionError("scope bypass")
+                    os._exit(0)
+                except BaseException as e:
+                    print(repr(e),file=sys.stderr,flush=True);os._exit(1)
+            _,status=os.waitpid(pid,0)
+            self.assertEqual(os.waitstatus_to_exitcode(status),0)
+            self.assertEqual(self.file.read_bytes(),b"value: 1")
+            m=self.file.stat()
+            self.assertEqual((m.st_uid,m.st_gid,m.st_mode&0o777),(65534,65534,0o640))
+        finally:broker.close()
+
+if __name__=="__main__":unittest.main()
