@@ -1,0 +1,113 @@
+"""Private, bounded filesystem-only subprocess for explicitly enabled YAML writes.
+
+The network-facing process remains unprivileged. The subprocess has no listener,
+does not execute commands, and enforces a startup-pinned exact file allowlist.
+Local approval is enforced by Plans in the caller, not by this IPC transport.
+"""
+import json
+import os
+import socket
+import struct
+import threading
+from bridge import BridgeError
+import yaml_editor as y
+
+MAX_FRAME=65536
+ERRORS=frozenset(("YAML_WRITE_NOT_ALLOWED","INVALID_ARGUMENTS","YAML_PERMISSION_OR_FILE_TYPE",
+    "YAML_DIRECTORY_NOT_WRITABLE","YAML_METADATA_UNSUPPORTED","YAML_EDIT_UNSAFE",
+    "YAML_EDIT_SIZE","STATE_CHANGED","YAML_WRITE_FAILED","YAML_PATH_NOT_ALLOWED",
+    "YAML_FILE_NOT_ALLOWED","YAML_FILE_TOO_LARGE"))
+
+def recv_exact(sock,n):
+    chunks=bytearray()
+    while len(chunks)<n:
+        chunk=sock.recv(n-len(chunks))
+        if not chunk:raise EOFError()
+        chunks.extend(chunk)
+    return bytes(chunks)
+
+def recv_frame(sock):
+    n=struct.unpack("!I",recv_exact(sock,4))[0]
+    if not 0<n<=MAX_FRAME:raise ValueError("frame")
+    return json.loads(recv_exact(sock,n))
+
+def send_frame(sock,value):
+    raw=json.dumps(value,ensure_ascii=False,allow_nan=False).encode("utf-8")
+    if not 0<len(raw)<=MAX_FRAME:raise ValueError("frame")
+    sock.sendall(struct.pack("!I",len(raw))+raw)
+
+def handle(root,scope,request):
+    if not isinstance(request,dict):raise BridgeError("INVALID_ARGUMENTS")
+    op=request.get("op")
+    if op not in ("preflight","replace") or set(request)!=({"op","path","expected"} if op=="preflight" else {"op","path","expected","content"}):
+        raise BridgeError("INVALID_ARGUMENTS")
+    path,expected=request["path"],request["expected"]
+    if not isinstance(path,str) or not y.valid_path(path) or path not in scope:
+        raise BridgeError("YAML_WRITE_NOT_ALLOWED")
+    if not isinstance(expected,str) or not y.HASH.fullmatch(expected):
+        raise BridgeError("INVALID_ARGUMENTS")
+    if op=="preflight":
+        y.preflight(root,path,expected,preserve_owner=True)
+    else:
+        if not isinstance(request["content"],str):raise BridgeError("INVALID_ARGUMENTS")
+        y.atomic_replace(root,path,expected,request["content"].encode("utf-8"),preserve_owner=True)
+    return {"ok":True}
+
+def serve(sock,root,scope):
+    with sock:
+        while True:
+            try:request=recv_frame(sock)
+            except (EOFError,OSError,ValueError,TypeError,RecursionError):return
+            try:result=handle(root,scope,request)
+            except BridgeError as e:
+                code=str(e)
+                result={"error":code if code in ERRORS else "YAML_WRITE_FAILED"}
+            except (OSError,ValueError,TypeError,RecursionError):
+                result={"error":"YAML_WRITE_FAILED"}
+            try:send_frame(sock,result)
+            except (OSError,ValueError):return
+
+class Broker:
+    def __init__(self,sock,pid):
+        self.sock=sock;self.pid=pid;self.lock=threading.Lock()
+        self.sock.settimeout(10)
+    def call(self,request):
+        with self.lock:
+            try:
+                send_frame(self.sock,request)
+                result=recv_frame(self.sock)
+            except (OSError,EOFError,ValueError,TypeError,RecursionError):
+                self.sock.close()
+                raise BridgeError("YAML_WRITE_FAILED") from None
+        if result=={"ok":True}:return
+        code=result.get("error") if isinstance(result,dict) else None
+        raise BridgeError(code if isinstance(code,str) and code in ERRORS else "YAML_WRITE_FAILED")
+    def preflight(self,path,expected):
+        self.call({"op":"preflight","path":path,"expected":expected})
+    def replace(self,path,expected,data):
+        self.call({"op":"replace","path":path,"expected":expected,"content":data.decode("utf-8")})
+    def close(self):
+        self.sock.close()
+        try:os.waitpid(self.pid,0)
+        except ChildProcessError:pass
+
+def start(raw,root=y.ROOT):
+    # Existing owner-enabled exact write scope is mandatory. Never use a wildcard.
+    if os.geteuid()!=0 or raw.get("remote_enabled") is not True or raw.get("remote_writes_enabled") is not True or raw.get("remote_extended_read") is not True:
+        return None
+    scope=y.file_scope(raw.get("remote_yaml_write_files",[]))
+    read_scope=raw.get("remote_yaml_files",[])
+    if not scope or not isinstance(read_scope,list) or (read_scope!=["*"] and not scope.issubset(read_scope)):
+        return None
+    parent,child=socket.socketpair()
+    try:pid=os.fork()
+    except OSError:
+        parent.close();child.close();raise
+    if pid==0:
+        parent.close()
+        # The filesystem worker neither needs nor uses credentials.
+        os.environ.clear()
+        try:serve(child,root,scope)
+        finally:os._exit(0)
+    child.close()
+    return Broker(parent,pid)
