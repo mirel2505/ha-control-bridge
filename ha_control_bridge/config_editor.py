@@ -1,0 +1,181 @@
+"""Reversible structured Core configuration subset, never arbitrary YAML/services."""
+import copy
+import json
+import math
+import os
+import re
+from pathlib import Path
+from urllib.request import Request, build_opener, ProxyHandler
+from urllib.error import HTTPError, URLError
+from bridge import BridgeError, BASE, NoRedirect
+from extended_read import safe_text, REDACTED
+from managed_files import save_record, load_record, record_digest
+
+BACKUPS=Path("/data/ha-control-config-backups")
+DOMAINS=("automation","script","scene")
+ID=re.compile(r"[a-z0-9_][a-z0-9_-]{0,119}\Z")
+ENTITY=re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}\Z")
+STATE=re.compile(r"(?:on|off|open|closed|heat|cool|idle|unknown|unavailable|home|not_home|[-+]?\d+(?:\.\d+)?)\Z")
+ACTIONS={d+"."+a for d in ("switch","light","input_boolean","fan") for a in ("turn_on","turn_off")}
+NUMERIC={"input_number.set_value","number.set_value"}
+
+def invalid():
+    raise BridgeError("INVALID_CONFIGURATION")
+
+def enabled(settings):
+    return settings.get("writes_enabled") is True and settings.get("read_scope")=="all" and settings.get("write_scope")=="approved" and settings.get("config_writes") is True
+
+def target(domain,id):
+    if domain not in DOMAINS or not isinstance(id,str) or not ID.fullmatch(id) or safe_text(id)==REDACTED:invalid()
+
+def keys(v,allowed,required=()):
+    if not isinstance(v,dict) or set(v)-set(allowed) or not set(required)<=set(v):invalid()
+
+def text(v,limit=120):
+    return isinstance(v,str) and 0<len(v)<=limit and safe_text(v)!=REDACTED
+
+def entity(v):
+    return isinstance(v,str) and ENTITY.fullmatch(v) and safe_text(v)!=REDACTED
+
+def number(v):
+    return type(v) in (float,int) and math.isfinite(v) and abs(v)<=1e12
+
+def action(v):
+    keys(v,("action","service","target","alias","data"),("target",))
+    if ("action" in v)==("service" in v):invalid()
+    service=v.get("action",v.get("service"))
+    if not isinstance(service,str) or service not in ACTIONS|NUMERIC:invalid()
+    keys(v["target"],("entity_id",),("entity_id",))
+    e=v["target"]["entity_id"]
+    if not entity(e) or not e.startswith(service.split(".")[0]+"."):invalid()
+    if service in NUMERIC:
+        keys(v.get("data"),("value",),("value",))
+        if not number(v["data"]["value"]):invalid()
+    elif "data" in v:invalid()
+    if "alias" in v and not text(v["alias"]):invalid()
+
+def clause(v,kind):
+    legacy="platform" if kind=="trigger" else kind
+    keys(v,(legacy,kind,"entity_id","from","to","state","above","below","at","alias","id"))
+    if any(k in v and not text(v[k]) for k in ("alias","id")):invalid()
+    if kind=="condition" and set(v)&{"from","to","at"} or kind=="trigger" and "state" in v:invalid()
+    if kind!=legacy and kind in v and legacy in v:invalid()
+    t=v.get(kind,v.get(legacy))
+    if t=="time" and kind=="trigger":
+        if not isinstance(v.get("at"),str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?",v["at"]) or set(v)&{"entity_id","from","to","above","below"}:invalid()
+        return
+    if t not in ("state","numeric_state") or not entity(v.get("entity_id")) or "at" in v:invalid()
+    if t=="state":
+        fields=("from","to") if kind=="trigger" else ("state",)
+        if set(v)&{"above","below"} or not any(k in v for k in fields) or any(k in v and (not isinstance(v[k],str) or not STATE.fullmatch(v[k])) for k in fields):invalid()
+    else:
+        if set(v)&{"from","to","state"} or not set(v)&{"above","below"} or any(k in v and not number(v[k]) for k in ("above","below")):invalid()
+        if "above" in v and "below" in v and v["above"]>=v["below"]:invalid()
+
+def array(v,fn,minimum=0):
+    if not isinstance(v,list) or not minimum<=len(v)<=30:invalid()
+    for x in v:fn(x)
+
+def paired(v,a,b):
+    if (a in v)==(b in v):invalid()
+    return v.get(a,v.get(b))
+
+def normalize(domain,id,value):
+    target(domain,id)
+    if not isinstance(value,dict):invalid()
+    v=copy.deepcopy(value)
+    if "id" in v:
+        if domain=="script" or v["id"]!=id:invalid()
+        del v["id"]
+    if domain=="automation":
+        keys(v,("alias","description","trigger","triggers","condition","conditions","action","actions","mode","initial_state"),("alias",))
+        array(paired(v,"trigger","triggers"),lambda x:clause(x,"trigger"),1)
+        array(paired(v,"action","actions"),action,1)
+        if "condition" in v or "conditions" in v:array(paired(v,"condition","conditions"),lambda x:clause(x,"condition"))
+        if "initial_state" in v and type(v["initial_state"]) is not bool:invalid()
+    elif domain=="script":
+        keys(v,("alias","description","sequence","mode","icon"),("alias","sequence"))
+        array(v["sequence"],action,1)
+    else:
+        keys(v,("name","entities","icon"),("name","entities"))
+        if not isinstance(v["entities"],dict) or not 1<=len(v["entities"])<=30:invalid()
+        for e,state in v["entities"].items():
+            if not entity(e) or e.split(".")[0] not in ("switch","light","input_boolean","fan") or state not in ("on","off"):invalid()
+    if any(k in v and not text(v[k]) for k in ("alias","name")):invalid()
+    if "description" in v and v["description"]!="" and not text(v["description"],240):invalid()
+    if "icon" in v and (not isinstance(v["icon"],str) or not re.fullmatch(r"mdi:[a-z0-9-]{1,80}",v["icon"])):invalid()
+    if "mode" in v and v["mode"] not in ("single","restart","queued","parallel"):invalid()
+    if len(json.dumps(v,ensure_ascii=False,allow_nan=False).encode())>6000:invalid()
+    return v
+
+def request(domain,id,method="GET",value=None,token=None,opener=None):
+    target(domain,id)
+    if method not in ("GET","POST","DELETE"):invalid()
+    token=os.environ.get("SUPERVISOR_TOKEN") if token is None else token
+    if not token:raise BridgeError("SUPERVISOR_TOKEN_MISSING")
+    if method=="POST":value=normalize(domain,id,value)
+    req=Request(BASE+"config/"+domain+"/config/"+id,
+                data=json.dumps(value,allow_nan=False).encode() if method=="POST" else None,
+                method=method,headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"})
+    try:
+        with (opener or build_opener(ProxyHandler({}),NoRedirect())).open(req,timeout=12) as res:
+            if method!="GET":return None
+            raw=res.read(64001)
+            if len(raw)>64000:invalid()
+            return normalize(domain,id,json.loads(raw))
+    except HTTPError as exc:
+        if method=="GET" and exc.code==404:return None
+        raise BridgeError("CONFIG_READ_FAILED" if method=="GET" else "WRITE_UNVERIFIED") from None
+    except (URLError,OSError,TimeoutError,ValueError,TypeError,RecursionError):
+        raise BridgeError("CONFIG_READ_FAILED" if method=="GET" else "WRITE_UNVERIFIED") from None
+
+def read_config(settings,args,io=request):
+    if not enabled(settings):raise BridgeError("CONFIG_WRITES_DISABLED")
+    keys(args,("domain","config_id"),("domain","config_id"))
+    domain,id=args["domain"],args["config_id"]
+    target(domain,id)
+    result=io(domain,id)
+    return {"domain":domain,"config_id":id,"configuration":None if result is None else normalize(domain,id,result),"scope":"validated_subset"}
+
+def operation(settings,args,io=request):
+    if not enabled(settings):raise BridgeError("CONFIG_WRITES_DISABLED")
+    keys(args,("domain","config_id","operation","configuration"),("domain","config_id","operation"))
+    domain,id,a=args["domain"],args["config_id"],args["operation"]
+    target(domain,id)
+    if a not in ("create","update","delete") or ("configuration" in args)==(a=="delete"):invalid()
+    desired=None
+    if a!="delete":
+        raw=args["configuration"]
+        if not isinstance(raw,str) or len(raw.encode())>6000:invalid()
+        try:desired=normalize(domain,id,json.loads(raw))
+        except (ValueError,TypeError,RecursionError):invalid()
+    prior=read_config(settings,{"domain":domain,"config_id":id},io)["configuration"]
+    if (a=="create")!=(prior is None):raise BridgeError("CONFIG_CONFLICT")
+    if prior==desired:raise BridgeError("CONFIG_NO_CHANGE")
+    return {"kind":"configuration","domain":domain,"config_id":id,"action":a,"prior":prior,"desired":desired}
+
+def restore_operation(settings,args,io=request,backups=BACKUPS):
+    if not enabled(settings):raise BridgeError("CONFIG_WRITES_DISABLED")
+    keys(args,("backup_id",),("backup_id",))
+    try:
+        op=load_record(backups,args["backup_id"])
+        receipt=load_record(backups,args["backup_id"],True)
+        if op.get("kind")!="configuration" or receipt.get("operation_digest")!=record_digest(op) or receipt.get("after")!=op["desired"]:raise BridgeError("BACKUP_INVALID")
+        a="delete" if op["prior"] is None else "create" if op["desired"] is None else "update"
+        reverse=operation(settings,{"domain":op["domain"],"config_id":op["config_id"],"operation":a,**({} if a=="delete" else {"configuration":json.dumps(op["prior"],ensure_ascii=False)})},io)
+        if reverse["prior"]!=op["desired"]:raise BridgeError("STATE_CHANGED")
+        return reverse
+    except (OSError,ValueError,TypeError,KeyError):raise BridgeError("BACKUP_INVALID") from None
+
+def apply(settings,op,id,io=request,backups=BACKUPS):
+    a=op["action"];domain=op["domain"];key=op["config_id"]
+    args={"domain":domain,"config_id":key,"operation":a,**({} if a=="delete" else {"configuration":json.dumps(op["desired"],ensure_ascii=False)})}
+    if operation(settings,args,io)!=op:raise BridgeError("STATE_CHANGED")
+    try:save_record(backups,id,op)
+    except OSError:raise BridgeError("BACKUP_FAILED") from None
+    io(domain,key,"DELETE" if a=="delete" else "POST",op["desired"])
+    observed=read_config(settings,{"domain":domain,"config_id":key},io)["configuration"]
+    if observed!=op["desired"]:raise BridgeError("WRITE_UNVERIFIED")
+    try:save_record(backups,id,{"operation_digest":record_digest(op),"after":observed},True)
+    except OSError:raise BridgeError("WRITE_UNVERIFIED") from None
+    return {"configuration":observed,"backup_id":id,"verified":True}
