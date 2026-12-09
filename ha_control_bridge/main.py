@@ -11,6 +11,7 @@ import bridge
 import yaml_broker
 import yaml_editor
 import managed_files
+import config_editor
 from bridge import Handler, Server
 from mcp_server import RemoteServer, PORT, validate_settings
 from tailscale_provider import DedicatedNode, TunnelError, STATE_DIR, node_host
@@ -67,6 +68,19 @@ def prepare_and_drop(raw):
         except (OSError,bridge.BridgeError):
             raw["remote_managed_files_enabled"]=False
             print("Bridge managed workspace: MANAGED_DIRECTORY_UNSAFE",flush=True)
+    if raw.get("remote_config_writes_enabled") is True and raw.get("remote_writes_enabled") is True and raw.get("remote_write_scope")=="approved" and raw.get("remote_read_scope")=="all":
+        p=config_editor.BACKUPS
+        try:
+            try:
+                p.mkdir(mode=0o700)
+                os.chown(p,user.pw_uid,user.pw_gid,follow_symlinks=False)
+            except FileExistsError:pass
+            meta=p.lstat()
+            if not stat.S_ISDIR(meta.st_mode) or meta.st_uid!=user.pw_uid or meta.st_gid!=user.pw_gid or stat.S_IMODE(meta.st_mode)!=0o700:
+                raise RuntimeError("UNSAFE_CONFIG_BACKUP_DIRECTORY")
+        except (OSError,RuntimeError):
+            raw["remote_config_writes_enabled"]=False
+            print("Bridge config backup directory unavailable",flush=True)
     os.setgroups([])
     os.setgid(user.pw_gid)
     os.setuid(user.pw_uid)
