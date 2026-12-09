@@ -104,7 +104,12 @@ def render_write_plans():
     for row in PLANS.local_pending():
         identifier, nonce = escape(row["id"]), escape(row["nonce"])
         op = escape(json.dumps(row["operation"], ensure_ascii=False, indent=2))
-        buttons = '<button name="decision" value="approve">Approve exact change</button> <button name="decision" value="reject">Reject</button>' if row["stage"]=="pending" else '<button name="decision" value="acknowledge">I checked manually — unblock</button>'
+        if row["stage"]=="pending":
+            buttons='<button name="decision" value="approve">Approve exact change</button> <button name="decision" value="reject">Reject</button>'
+        elif row["stage"]=="approved":
+            buttons='<p>Approved, not yet executing. You may withdraw approval now.</p><button name="decision" value="reject">Withdraw approval</button>'
+        else:
+            buttons='<p>Check the actual result in Home Assistant. This does not mark the write as successful or retry it.</p><button name="decision" value="acknowledge">I checked manually — unblock</button>'
         cards.append('<div class="panel"><strong>'+escape(row["stage"])+'</strong><p>Plan '+identifier+'</p><pre>'+op+'</pre><form method="post" action="./approve"><input type="hidden" name="id" value="'+identifier+'"><input type="hidden" name="nonce" value="'+nonce+'">'+buttons+'</form></div>')
     return "".join(cards) or "<p>No pending local approvals.</p>"
 
@@ -234,18 +239,19 @@ def render(query, nonce=""):
             value = json.dumps(entity_state(query["entity"][0]), ensure_ascii=False, indent=2)
         except BridgeError as e:
             value = str(e)
-    return (TEMPLATE.replace("{{SCRIPT_NONCE}}", escape(nonce))
-            .replace("{{BRIDGE_VERSION}}", escape(VERSION))
-            .replace("{{SETUP_WIZARD}}", render_setup())
-            .replace("{{YAML_SCOPE}}", render_yaml_scope())
-            .replace("{{PAIRING}}", render_pairing())
-            .replace("{{PERMISSIONS}}", render_permissions())
-            .replace("{{STATUS}}", escape(label))
-            .replace("{{CORE}}", escape(core)).replace("{{COUNTS}}", counts)
-            .replace("{{ENTITY_RESULT}}", "<pre>" + escape(value) + "</pre>" if value else "")
-            .replace("{{REMOTE_STATUS}}", escape(REMOTE_STATUS["status"]))
-            .replace("{{REMOTE_ENDPOINT}}", escape(REMOTE_STATUS["endpoint"]))
-            .replace("{{WRITE_PLANS}}", render_write_plans()))
+    values={
+        "SCRIPT_NONCE":escape(nonce),"BRIDGE_VERSION":escape(VERSION),
+        "SETUP_WIZARD":render_setup(),"YAML_SCOPE":render_yaml_scope(),
+        "PAIRING":render_pairing(),"PERMISSIONS":render_permissions(),
+        "STATUS":escape(label),"CORE":escape(core),"COUNTS":counts,
+        "ENTITY_RESULT":"<pre>"+escape(value)+"</pre>" if value else "",
+        "REMOTE_STATUS":escape(REMOTE_STATUS["status"]),
+        "REMOTE_ENDPOINT":escape(REMOTE_STATUS["endpoint"]),
+        "WRITE_PLANS":render_write_plans()
+    }
+    # Substitute only original template placeholders, never rescan inserted
+    # dynamic text for placeholders or inject markup into escaped values.
+    return re.sub(r"\{\{([A-Z_]+)\}\}",lambda match:values.get(match[1],match[0]),TEMPLATE)
 
 
 class Handler(BaseHTTPRequestHandler):

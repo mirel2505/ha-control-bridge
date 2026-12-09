@@ -85,3 +85,10 @@ class BridgeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TemplateSecurityTests(unittest.TestCase):
+    def test_dynamic_text_not_reinterpreted_as_template(self):
+        with patch.object(bridge,"connection",return_value={"connected":False,"error":"{{WRITE_PLANS}}"}),patch.object(bridge,"render_write_plans",return_value="<p>synthetic plan</p>"):
+            page=bridge.render({},"test-nonce")
+        self.assertEqual(page.count("<p>synthetic plan</p>"),1)
+        self.assertIn("{{WRITE_PLANS}}",page)

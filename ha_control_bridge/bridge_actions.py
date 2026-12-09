@@ -184,13 +184,16 @@ class Plans:
         with self.lock:return self._safe(self._row(id))
     def local_pending(self):
         with self.lock:
-            return [copy.deepcopy(r) for id in self.rows if (r:=self._row(id))["stage"] in {"pending","uncertain"}]
+            return [copy.deepcopy(r) for id in self.rows if (r:=self._row(id))["stage"] in {"pending","approved","uncertain"}]
     def local_decision(self,id,nonce,decision):
         with self.lock:
             row=self._row(id)
             if not isinstance(nonce,str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}",nonce) or not hmac.compare_digest(nonce,row["nonce"]):raise BridgeError("CONFIRMATION_REQUIRED")
             if row["stage"]=="pending" and decision in {"approve","reject"}:
+                if decision=="approve" and self.scope_change_pending:raise BridgeError("SCOPE_RESTART_REQUIRED")
                 row["stage"]="approved" if decision=="approve" else "failed"
+            elif row["stage"]=="approved" and decision=="reject":
+                row["stage"]="failed"
             elif row["stage"]=="uncertain" and decision=="acknowledge":
                 if self.system_journal is not None:self.system_journal.acknowledge(id)
                 elif row["operation"].get("kind")=="system":raise BridgeError("SYSTEM_JOURNAL_UNAVAILABLE")

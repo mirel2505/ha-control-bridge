@@ -140,3 +140,21 @@ class DurableWriteTests(BridgeWriteTests):
             restarted=Plans(lambda:self.now);restarted.attach_system_journal(Journal(d))
             self.assertEqual(restarted.execute(self.settings,p["id"],self.read,self.write)["observed"],7)
             self.assertEqual(self.calls,1)
+
+class ApprovalRevocationTests(BridgeWriteTests):
+    def test_approved_plan_can_be_revoked_with_fresh_nonce(self):
+        p=self.prepare()
+        first=self.plans.local_pending()[0]["nonce"]
+        self.plans.local_decision(p["id"],first,"approve")
+        row=self.plans.local_pending()[0]
+        self.assertEqual(row["stage"],"approved")
+        self.assertNotEqual(row["nonce"],first)
+        with self.assertRaisesRegex(BridgeError,"CONFIRMATION_REQUIRED"):self.plans.local_decision(p["id"],first,"reject")
+        self.plans.local_decision(p["id"],row["nonce"],"reject")
+        with self.assertRaisesRegex(BridgeError,"CONFIRMATION_REQUIRED"):self.plans.execute(self.settings,p["id"],self.read,self.write)
+        self.assertEqual(self.calls,0)
+    def test_paused_policy_disallows_approval(self):
+        p=self.prepare()
+        self.plans.scope_change_pending=True
+        with self.assertRaisesRegex(BridgeError,"SCOPE_RESTART_REQUIRED"):self.approve(p)
+        self.assertEqual(self.plans.status(p["id"])["stage"],"pending")
