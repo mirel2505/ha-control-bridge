@@ -189,3 +189,27 @@ class RemainingReadTests(unittest.TestCase):
         from datetime import datetime,timezone
         r=local_clock({"dataset":"local_clock"},lambda _:{"time_zone":"Europe/Bucharest"},datetime(2026,12,9,10,tzinfo=timezone.utc))
         self.assertEqual(r["result"]["timestamp"],"2026-12-09T12:00:00+02:00")
+
+class ContextReadTests(unittest.TestCase):
+    def test_registry_search_by_name_and_disabled(self):
+        ws=Mock(return_value=[{"entity_id":"sensor.a","name":"Room temperature","disabled_by":None,"options":{"token":"private-value"}},{"entity_id":"sensor.b","name":"Room temperature","disabled_by":"user"}])
+        args={"dataset":"registry_search","query":"room temperature","search_type":"entity"}
+        r=admin_read(SETTINGS,args,ws)
+        self.assertEqual(r["items"],[{"type":"entity","id":"sensor.a","name":"Room temperature","disabled":False}])
+        self.assertEqual(admin_read(SETTINGS,{**args,"include_disabled":True},ws)["total"],2)
+        self.assertNotIn("private-value",json.dumps(r))
+    def test_live_context_uses_device_area_fallback_and_masks_text(self):
+        def ws(cmd,args):
+            return {"config/area_registry/list":[{"area_id":"room","name":"Room"}],"config/entity_registry/list":[{"entity_id":"sensor.temp","device_id":"dev"},{"entity_id":"input_text.demo","area_id":"room"},{"entity_id":"sensor.other","area_id":"outside","device_id":"dev"}],"config/device_registry/list":[{"id":"dev","area_id":"room"}]}[cmd]
+        def read(path):
+            return [{"entity_id":eid,"state":state,"attributes":{"friendly_name":"Demo","password":"private-value"},"last_changed":"2026-01-01T10:00:00+00:00","last_updated":"2026-01-01T10:00:00+00:00"} for eid,state in (("sensor.temp","21"),("input_text.demo","private-value"),("sensor.other","30"))]
+        r=admin_read(SETTINGS,{"dataset":"live_context","area":"Room"},ws,read)
+        self.assertEqual([x["entity_id"] for x in r["items"]],["input_text.demo","sensor.temp"])
+        self.assertEqual(r["items"][0]["state"],"[filtered]")
+        self.assertNotIn("private-value",json.dumps(r))
+        with self.assertRaisesRegex(BridgeError,"AREA_UNVERIFIED"):admin_read(SETTINGS,{"dataset":"live_context","area":"Unknown"},ws,read)
+        with self.assertRaises(BridgeError):admin_read({**SETTINGS,"read_scope":"selected"},{"dataset":"live_context"},ws,read)
+    def test_action_metadata_is_not_execution_permission(self):
+        r=admin_read(SETTINGS,{"dataset":"action_search","query":"light turn on"},read=lambda _:[{"domain":"light","services":{"turn_on":{"name":"Turn on","fields":{"brightness":{"required":False,"default":"private-value"},"api_key":{}},"target":{"entity":{"domain":"light"}}}}}])
+        self.assertEqual(r["items"],[{"action":"light.turn_on","name":"Turn on","fields":[{"key":"brightness","required":False}],"has_target":True}])
+        self.assertNotIn("private-value",json.dumps(r))

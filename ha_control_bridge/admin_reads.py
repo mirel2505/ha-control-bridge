@@ -8,7 +8,7 @@ from extended_read import safe_text, SECRET, REDACTED, page, paginate
 from core_reads import local_ws, ADMIN_COMMANDS, request, STAT_ID, MASKED, instant, stamp
 from datetime import datetime, timezone, date
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from extended_read import DOMAIN
+from extended_read import DOMAIN, entity_details
 from bridge import ALL_ENTITY
 
 REGISTRIES={
@@ -40,7 +40,7 @@ HELPER_FIELDS=("id","name","icon","min","max","step","mode","unit_of_measurement
 ENERGY_FIELDS=frozenset(("energy_sources","device_consumption","device_consumption_water","type","name","flow_from","flow_to","stat_energy_from","stat_energy_to","stat_cost","stat_compensation","stat_consumption","stat_rate","entity_energy_price","entity_energy_price_from","entity_energy_price_to","number_energy_price","number_energy_price_from","number_energy_price_to","cost_adjustment_day","config_entry_solar_forecast","included_in_stat"))
 CONFIG_FIELDS=frozenset(("id","alias","mode","max","max_exceeded","initial_state","trigger","triggers","condition","conditions","action","actions","sequence","platform","entity_id","device_id","domain","type","event_type","from","to","above","below","for","hours","minutes","seconds","at","before","after","weekday","enabled","service","target","data","value","temperature","hvac_mode","brightness","percentage","option","state","delay","choose","default","if","then","else","parallel","repeat","count","while","until","name","entities"))
 CONFIG_ID=re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,149}\Z")
-DATASETS=tuple(REGISTRIES)+tuple(k for k in SUPERVISOR if k!="apps")+("dashboard_config","helpers","helper_configs","energy","automation_config","script_config","scene_config","catalog_snapshot","trace_list","trace_detail","system_health","config_flows","integration_catalog","blueprint_detail","todo_items","local_clock")
+DATASETS=tuple(REGISTRIES)+tuple(k for k in SUPERVISOR if k!="apps")+("dashboard_config","helpers","helper_configs","energy","automation_config","script_config","scene_config","catalog_snapshot","trace_list","trace_detail","system_health","config_flows","integration_catalog","blueprint_detail","todo_items","local_clock","registry_search","live_context","action_search")
 DASH_ID=re.compile(r"[a-z0-9_-]{1,80}\Z")
 IDENTIFIER=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,179}\Z")
 
@@ -470,12 +470,113 @@ def local_clock(args,read,now=None):
     except (ZoneInfoNotFoundError,ValueError):raise BridgeError("INVALID_UPSTREAM_RESPONSE") from None
     return {"dataset":"local_clock","result":{"timestamp":local.isoformat(timespec="seconds"),"time_zone":tz},"filtered":True,"scope":"bridge_clock_ha_timezone"}
 
+SEARCH_TYPES={"entity":"entities","device":"devices","area":"areas","floor":"floors","label":"labels","automation":"entities","script":"entities","scene":"entities"}
+def search_text(value):
+    return value.casefold().replace("_"," ") if isinstance(value,str) else ""
+
+def registry_search(args,ws):
+    offset,limit=page(args,("dataset","query","search_type","include_disabled"))
+    query,kind,disabled=args.get("query"),args.get("search_type"),args.get("include_disabled",False)
+    if not isinstance(query,str) or not query.strip() or len(query)>100 or SECRET.search(query) or ("search_type" in args and (not isinstance(kind,str) or kind not in SEARCH_TYPES)) or type(disabled) is not bool:raise BridgeError("INVALID_ARGUMENTS")
+    wanted=[kind] if kind else ["entity","device","area","floor","label"]
+    words=search_text(query).split()
+    found=[];seen=set()
+    for typ in wanted:
+        dataset=SEARCH_TYPES[typ];key=PRIMARY[dataset]
+        for row in rows_checked(ws(ADMIN_COMMANDS[dataset],{})):
+            identifier=row.get(key)
+            if not safe_identifier(identifier,ALL_ENTITY if dataset=="entities" else IDENTIFIER):continue
+            if dataset=="entities" and typ in ("automation","script","scene") and not identifier.startswith(typ+"."):continue
+            if not disabled and row.get("disabled_by") is not None:continue
+            label=row.get("name_by_user") or row.get("name") or row.get("original_name")
+            name=safe_text(label) if isinstance(label,str) else None
+            if not all(word in search_text(identifier)+" "+search_text(name) for word in words):continue
+            identity=(typ,identifier)
+            if identity in seen:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            seen.add(identity)
+            found.append({"type":typ,"id":identifier,"name":name,"disabled":row.get("disabled_by") is not None})
+    found.sort(key=lambda r:(0 if search_text(r["id"])==search_text(query) or search_text(r["name"])==search_text(query) else 1,r["type"],r["id"]))
+    return {"dataset":"registry_search",**paginate(found,offset,limit),"filtered":True,"scope":"registered_names_and_ids"}
+
+def live_context(settings,args,ws,read):
+    offset,limit=page(args,("dataset","name","domains","area"))
+    if limit>50:raise BridgeError("INVALID_ARGUMENTS")
+    domains=domain_filter(args)
+    name,area=args.get("name"),args.get("area")
+    for key,value in (("name",name),("area",area)):
+        if key in args and (not isinstance(value,str) or not value.strip() or len(value)>100 or SECRET.search(value)):raise BridgeError("INVALID_ARGUMENTS")
+    areas=None;entities={};devices={}
+    if area is not None:
+        areas=set()
+        for row in rows_checked(ws(ADMIN_COMMANDS["areas"],{})):
+            identifier=row.get("area_id");label=row.get("name")
+            if safe_identifier(identifier) and (search_text(area)==search_text(identifier) or isinstance(label,str) and search_text(area)==search_text(safe_text(label))):areas.add(identifier)
+        if len(areas)!=1:raise BridgeError("AREA_UNVERIFIED")
+        for dataset,key,target in (("entities","entity_id",entities),("devices","id",devices)):
+            for row in rows_checked(ws(ADMIN_COMMANDS[dataset],{})):
+                identifier=row.get(key)
+                if not safe_identifier(identifier,ALL_ENTITY if dataset=="entities" else IDENTIFIER):continue
+                if identifier in target:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+                target[identifier]=row
+    result=[];seen=set()
+    for row in rows_checked(read("states")):
+        identifier=row.get("entity_id")
+        if not safe_identifier(identifier,ALL_ENTITY):continue
+        if identifier in seen:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        seen.add(identifier)
+        if domains and identifier.split(".")[0] not in domains:continue
+        if areas is not None:
+            reg=entities.get(identifier,{})
+            area_id=reg.get("area_id") or devices.get(reg.get("device_id"),{}).get("area_id")
+            if area_id not in areas:continue
+        attrs=row.get("attributes",{})
+        if not isinstance(attrs,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        label=safe_text(attrs.get("friendly_name"))
+        if name and search_text(name) not in search_text(identifier) and search_text(name) not in search_text(label):continue
+        result.append(entity_details(settings,{"entity_id":identifier},lambda _ :row))
+    result.sort(key=lambda r:r["entity_id"])
+    return {"dataset":"live_context",**paginate(result,offset,limit),"filtered":True,"scope":"bridge_authorized_runtime"}
+
+def action_search(args,read):
+    offset,limit=page(args,("dataset","query"))
+    query=args.get("query")
+    if not isinstance(query,str) or not query.strip() or len(query)>100 or SECRET.search(query) or limit>50:raise BridgeError("INVALID_ARGUMENTS")
+    words=search_text(query).split()
+    results=[];seen=set()
+    for row in rows_checked(read("services")):
+        domain=row.get("domain")
+        if not safe_identifier(domain,DOMAIN):continue
+        services=row.get("services")
+        if not isinstance(services,dict) or len(services)>2000:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        for service,meta in services.items():
+            if not safe_identifier(service,DOMAIN):continue
+            action=domain+"."+service
+            if not isinstance(meta,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            name=safe_text(meta.get("name")) if isinstance(meta.get("name"),str) else None
+            head=search_text(action).replace("."," ")+" "+search_text(name)
+            if not all(w in head for w in words):continue
+            if action in seen:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            seen.add(action)
+            fields=meta.get("fields",{})
+            if not isinstance(fields,dict) or len(fields)>200:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            params=[]
+            for key,info in sorted(fields.items()):
+                if not safe_identifier(key,DOMAIN):continue
+                if not isinstance(info,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+                params.append({"key":key,"required":info.get("required") is True})
+            results.append({"action":action,"name":name,"fields":params,"has_target":isinstance(meta.get("target"),dict)})
+    results.sort(key=lambda r:(0 if search_text(r["action"])==search_text(query) else 1,r["action"]))
+    return {"dataset":"action_search",**paginate(results,offset,limit),"filtered":True,"scope":"service_metadata_only"}
+
 def admin_read(settings,args,ws=local_ws,read=request):
     if not settings.get("extended_read") or settings.get("read_scope")!="all":
         raise BridgeError("OPERATION_NOT_ALLOWED")
     if not isinstance(args,dict) or not isinstance(args.get("dataset"),str) or args["dataset"] not in DATASETS:
         raise BridgeError("INVALID_ARGUMENTS")
     dataset=args["dataset"]
+    if dataset=="registry_search":return registry_search(args,ws)
+    if dataset=="live_context":return live_context(settings,args,ws,read)
+    if dataset=="action_search":return action_search(args,read)
     if dataset=="blueprint_detail":return blueprint_detail(args,ws)
     if dataset=="config_flows":return config_flows(args,ws)
     if dataset=="integration_catalog":return integration_catalog(args,ws)
