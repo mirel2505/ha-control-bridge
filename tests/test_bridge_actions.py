@@ -39,6 +39,23 @@ class BridgeWriteTests(unittest.TestCase):
             operation({**self.settings,"writes_enabled":False},self.args,self.read)
         with self.assertRaisesRegex(BridgeError,"OPERATION_NOT_ALLOWED"):
             operation(self.settings,{**self.args,"entity_id":"number.other"},self.read)
+    def test_approved_scope_requires_full_read_and_explicit_write(self):
+        raw={"remote_enabled":True,"remote_provider":"tailscale","remote_host":"demo.example.ts.net","remote_token":"z"*64,"remote_entities":[],"remote_extended_read":True,"remote_read_scope":"all","remote_writes_enabled":True,"remote_write_scope":"approved","remote_write_entities":[]}
+        settings=validate_settings(raw)
+        self.assertTrue(settings["enabled"])
+        self.assertEqual(settings["write_scope"],"approved")
+        self.assertFalse(validate_settings({**raw,"remote_read_scope":"selected"})["enabled"])
+        self.assertFalse(validate_settings({**raw,"remote_write_scope":"selected"})["enabled"])
+        p=self.plans.prepare(settings,self.args,self.read)
+        with self.assertRaisesRegex(BridgeError,"CONFIRMATION_REQUIRED"):
+            self.plans.execute(settings,p["id"],self.read,self.write)
+        self.approve(p)
+        self.assertEqual(self.plans.execute(settings,p["id"],self.read,self.write)["observed"],7)
+        with self.assertRaisesRegex(BridgeError,"WRITE_DISABLED"):
+            operation({**settings,"writes_enabled":False},self.args,self.read)
+        for args in ({**self.args,"service":"shell_command.demo"},{**self.args,"entity_id":"number.api_key"}):
+            with self.assertRaisesRegex(BridgeError,"OPERATION_NOT_ALLOWED"):operation(settings,args,self.read)
+
     def test_exact_approval_and_single_execution(self):
         p=self.prepare()
         self.assertNotIn("nonce",p)
