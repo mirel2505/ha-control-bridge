@@ -1,39 +1,21 @@
-# HA Control Bridge 0.5.0
+# HA Control Bridge 0.6.0 — development candidate
 
-The local Ingress panel uses the internal Supervisor Core proxy for diagnostics. Configure the separate remote listener, allowed entities and YAML files in the add-on settings. Remote reads and writes are opt-in. Write plans require separate, local owner approval. With this release the Home Assistant configuration mount is writable by the add-on process, subject to its filesystem permissions and path checks.
+This app is experimental. Version 0.6.0 is prepared on the development branch, not published on main. See the [repository guide](../README.md) for English and Romanian installation steps and the [changelog](CHANGELOG.md).
 
-Add the repository through the Home Assistant App Store using the link in the repository README. Existing installations can update the add-on from the same repository. The app starts manually. Validate installation, connectivity and allowed file permissions on your own Supervisor.
+## Local access and setup
 
-Dedicated Tailscale enrollment and Funnel are opt-in; see docs/setup.md. Startup reads options and drops root before listeners open. No kernel tunnel or host networking is requested. The Docker build passed. Live installation and restore need separate verification.
+Install or update through the normal Home Assistant App Store only when the release is available. Preserve existing options, credentials and connections. Start the app and open its admin-only Ingress panel. The remote listener, extended reads and all write permissions are off by default. For initial setup follow the guided local wizard or configure the existing supported transport explicitly. Managed Tailscale/Funnel is opt-in. The wizard requests consent, saves only its own options, and restarts Bridge, not Home Assistant. For custom HTTPS or Cloudflare use a trusted TLS proxy; never expose raw HTTP directly. The token generator does not itself persist or activate credentials.
 
-The local Ingress panel has a secure browser-side token generator and copy button. Generation does not save, rotate or enable the configured token. Paste the generated token into remote_token in Configuration and save explicitly.
+The separate pairing bundle includes the existing long-lived bearer token. Export it only in local Ingress and paste it into your own authorized HA Control panel. Never include it in chat, logs, screenshots or URLs.
 
+## Permissions and changes
 
-## Development candidate — simplified first-time setup
+Full Read and Full Access describe supported, filtered operations. Write access must be enabled both in HA Control and Bridge; approve each exact plan locally. Structured changes are limited to validated schema subsets; complex configurations and secrets are refused. Existing YAML writes outside the managed workspace require exact startup-pinned paths; wildcard writes are not supported. The configuration mount is writable subject to filesystem permissions; the private privileged YAML broker relies on the caller for local approval. Do not treat this as an independently audited privilege sandbox.
 
-For a fresh, unconfigured installation, start the app and open its local Web UI. Generate a dedicated Remote Token and keep it securely for pairing with HA Control. Use the direct Tailscale key link and enter a short-lived auth key. The wizard explicitly asks for consent to publish the token-protected MCP endpoint through Funnel. Eligible extended reading is selected automatically; Enable Write is off by default. When enabled in the wizard, supported typed entity operations require exact local approval rather than a manually maintained entity list. Raw YAML writing still requires explicit file authorization.
+Supported system operations include eligible app lifecycle and full backups/restores; disruptive outcomes may remain uncertain until manually verified. Protected backup restoration is local. A failed or uncertain operation must not be automatically repeated. App options are limited to the supported scalar log-level schema and explicitly authorized apps. No arbitrary commands, roles, secret changes or unrestricted service calls.
 
-The wizard reads and saves only its own app options through the documented Supervisor self API, verifies the save and requests a Bridge-only restart. It does not request manager/admin role, change HA Core, or overwrite configured installations. Legacy native options remain available, including the two external proxy transports, for compatibility. No automatic migration to Tailscale is performed. The wizard is not the final unified panel; the separate HA Control pairing is still necessary.
+## Recovery and compatibility
 
-Reference: https://contributors.home-assistant.io/apps/supervisor-api/apps/ and https://contributors.home-assistant.io/apps/guides/options/
+Use verified backups and local state readback before acknowledging an uncertain result. The isolated candidate passed fresh installation, upgrade with option preservation, full restore, MCP communication, and non-admin Ingress denial in HAOS 18.4 / Core 2026.12.1 / Supervisor 2026.12.0. File Editor stop remains an unresolved Supervisor error; do not treat it as success. Public transport, hosted identity, physical devices and an independent audit remain outstanding. HA backup is not backup of hosted D1 data. Keep credentials and keys secure and preserve the existing configuration during updates.
 
-The candidate is not yet a production release. The privileged local YAML filesystem broker has an exact startup-pinned scope and does not expose a network listener; a security review and real Supervisor validation are required. The Docker tests use synthetic files and mocked HA validation; they do not prove a live HAOS installation works.
-
-
-### Development candidate: reversible structured configurations
-
-The Bridge-only connection can read an exact validated automation, script or scene configuration by its configuration ID, and prepare create, update, delete and restore operations. These are enabled only with full read, the approved write scope, and the explicit structured configuration write option. The fresh setup wizard opts in when the owner enables writing; existing installations are not silently expanded.
-
-Only a bounded supported schema is editable: simple state, numeric state and fixed-time triggers, simple state conditions, supported switch/light/fan/boolean actions, numeric helper actions, and simple on/off scenes. Complex templates, arbitrary services, unknown fields, custom action payloads and secret-bearing objects are refused rather than silently filtered and overwritten. Use filtered administrative reads for inspection only.
-
-Every change requires exact local approval, a fresh comparison of the current object, and an exclusive private backup before execution. Successful changes are verified by reading the configuration again; a separate receipt is required for restoration. Uncertain changes must be reconciled manually. Backups of these validated objects are not complete HA backups, and automatic rollback after an uncertain API response is not attempted. The private configuration backup directory is initialized without changing ownership of existing files. System operations and other structured domains are not yet migrated by this candidate.
-
-Tests use synthetic configurations and mocked Core API responses. Real HAOS validation is still required before release.
-
-### Development candidate: scoped file permissions and app options
-
-The development branch adds atomic edits to existing safe YAML files in the dedicated `ha_control_managed/` workspace. Exact managed reads and edits do not require individual root-broker paths; the workspace remains unprivileged. Edits require the original SHA-256, local approval, configuration validation, and a verified receipt. Folder creation/deletion is limited to empty directories. Non-workspace YAML writes still require an explicit exact startup-pinned scope. The local YAML permissions form can replace that list, preserves other stored options, refuses active/unresolved plans, pauses new remote changes and requests a Bridge-only restart after saving. Do not edit the native Configuration tab concurrently. No new permission is active before restart.
-
-The optional local `remote_app_option_slugs` list defaults to empty. The `supervisor_app_options` configuration domain supports only an eligible installed protected, non-system-managed app whose entire options object and UI schema contain one scalar `log_level` select. Accepted levels are the intersection of its schema with info, notice, warning, warn, error, critical and fatal; debug/trace and any other fields are rejected. The read returns the level, app version and allowed levels; retain the latter two unchanged. Update and restore require separate local approval and confirmed saved options. No automatic app restart occurs; options take effect on its next start. This is intentionally narrow because Supervisor exposes merged defaults and saves the options object as a whole. No other app options, credentials, protection mode, ports, arbitrary commands or role expansion are supported. These development changes are not evidence of live HAOS compatibility.
-
-References: https://contributors.home-assistant.io/apps/supervisor-api/apps/ and https://github.com/home-assistant/supervisor/blob/3bf9627c42c1ddad42aae43ad5ed91a17cabaec1/supervisor/apps/options.py .
+See [setup](../docs/setup.md), [security policy](../SECURITY.md) and [changelog](CHANGELOG.md).

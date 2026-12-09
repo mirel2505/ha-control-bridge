@@ -11,7 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, parse_qs
 from collections import Counter
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 REMOTE_STATUS = {"status": "Starting", "endpoint": ""}
 BASE = "http://supervisor/core/api/"
 INGRESS_IP = "172.30.32.2"

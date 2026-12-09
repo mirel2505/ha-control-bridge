@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.0 — candidate, not published on main
+
+- Guided initial setup, dedicated connection pairing and explicit local permission management; existing connections and options remain separate.
+- Expanded eligible inventory, history, statistics, Core and administrative reads.
+- Supported typed entity changes, bounded structured configuration edits and restores, scoped YAML replacement and managed YAML workspace operations. Exact local approval and readback are required.
+- Supported Supervisor app lifecycle and backup/restore plans, bounded verification, durable completion and manual reconciliation of uncertain operations. No automatic replay. Protected backups require local restoration.
+- Fresh installation, 0.5.0 upgrade, option preservation, isolated full restoration, real MCP client/Bridge communication and non-admin Ingress denial were verified in disposable HAOS 18.4 / Core 2026.12.1 / Supervisor 2026.12.0. External hosted identity, public transport, physical devices and independent security review remain separate. File Editor stop returned Supervisor error in one isolated test and remains an unresolved compatibility limitation.
+- Remote access and write permissions remain disabled by default. No automatic elevation or changes to existing tokens.
+
 ## 0.5.0
 
 - Adds opt-in extended and scoped YAML reads for HA Control 3.2.0.

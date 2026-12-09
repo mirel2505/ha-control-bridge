@@ -1,3 +1,3 @@
-# HA Control Bridge
+# HA Control Bridge 0.6.0 candidate
 
-Experimental local Ingress connection diagnostics and limited read-only entity lookup. No remote endpoint or writes. Installation validation pending. See DOCS.md.
+Admin-only local Ingress, opt-in authenticated MCP reads and supported owner-approved writes. Experimental; not yet published on main. Read [DOCS.md](DOCS.md) before configuring.

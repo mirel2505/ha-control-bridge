@@ -1,35 +1,22 @@
-# Connection setup (development candidate)
+# Connection setup — 0.6.0 development candidate
 
-No actual Tailscale node or public endpoint is created on installation by default.
+See the [bilingual installation guide](../README.md). No Tailscale node or public endpoint is created on installation by default. The release is not published on main.
 
-## Local first
+## First-time guided setup
 
-1. Start Bridge and open its Ingress UI. Confirm Home Assistant Core connectivity.
-2. Keep the existing HA Control connection intact.
-3. Validate the Docker build, Supervisor permissions and local UI on a test installation.
+1. Start the app and open local admin Ingress. Confirm local Core connectivity. Keep any existing HA Control connection unchanged.
+2. Use your own Tailscale account. Enable HTTPS and authorize Funnel under the tailnet policy for a dedicated node. Create a short-lived auth key in the [Tailscale console](https://login.tailscale.com/admin/settings/keys).
+3. Generate a dedicated Bridge token in the local panel, keep it private, enter the auth key and explicitly authorize publication of the token-protected MCP route. Read access is selected for eligible data; Enable Write is initially off. The wizard saves its own options and requests a Bridge-only restart. Never reuse an existing device identity or HA credential.
+4. Verify the assigned HTTPS endpoint ending in /mcp from an independent network. A successful Funnel CLI command alone is not proof of connectivity. Missing/incorrect bearer and browser Origin must be denied.
+5. Export the private connection bundle in Ingress after consent; paste it into your authenticated HA Control panel, then test connectivity. The token is persistent; clear the clipboard and do not share the bundle. The personal plugin is not a public catalog listing.
+6. If needed, separately enable supported write permissions and Site access mode. Approve every exact operation locally. Existing YAML paths outside the managed workspace must be individually authorized. Do not replay an uncertain write.
 
-## Dedicated Tailscale route
+## Existing installations and alternatives
 
-1. In the user's own Tailscale account, enable HTTPS certificates and allow Funnel for the dedicated Bridge node under the tailnet policy. Create a short-lived, preferably single-use auth key if a new node needs enrollment. Do not reuse an existing device's state or HA token.
-2. In the app Configuration tab choose tailscale, set tailscale_managed to true, leave remote_enabled false, set a unique hostname and the auth key. Save and restart. The local panel should report pairing and display the assigned endpoint. Clear the used auth key after pairing (the node state is persisted in /data/bridge-tailscale).
-3. Generate a unique random Bridge Bearer token using the local Ingress UI's Generate secure token button (64 hex characters, 256 bits of entropy), or a trusted password manager. In app Configuration set remote_token and the explicit list of permitted entities. The managed node discovers its own DNS name; optionally set remote_host to that exact name. Do not enter the existing HA Control endpoint.
-4. Explicitly set remote_enabled true and restart only when prepared to expose the authenticated read-only endpoint. The managed backend binds to loopback. The dedicated daemon forwards HTTPS to port 8100 only; Ingress is separate.
-5. Test the public HTTPS URL ending in /mcp from a separate network. Missing/incorrect token and browser Origin must be rejected. Confirm MCP initialize/list/call with the new token and test a forbidden entity. A successful Funnel CLI command alone is not proof of public connectivity.
-6. Pair the existing HA Control app with the Bridge only after adding a separate, optional Bridge adapter in HA Control. Do not replace its current upstream endpoint: the experimental Bridge exposes only three tools, not the existing HA catalog.
+Retain the installed identity, credentials and options when updating. No migration to managed Tailscale is automatic. Native Configuration remains supported; do not edit it concurrently with local permission forms. For custom HTTPS or Cloudflare, leave tailscale_managed false and use a trusted TLS proxy preserving the configured Host and Authorization. Never publish raw HTTP directly. Disable remote_enabled and restart for local-only operation.
 
-The UI reports progress, but does not edit Supervisor options. This is an assisted setup, not a fully automatic wizard. User-facing credential storage and rotation, install testing, platform interoperability, reconnection, backup/restore and write operations are still pending.
+## Recovery and evidence
 
-## Alternatives
+Keep Supervisor options and Tailscale node state private. Re-enrollment or token rotation must be deliberate. Never reset working credentials to troubleshoot an unrelated error. Inspect actual state before acknowledging an uncertain operation. Isolated HAOS installation, upgrade, full restore, Site–Bridge MCP and non-admin Ingress have passed; public transport and physical devices still require validation. See [app docs](../ha_control_bridge/DOCS.md).
 
-For custom HTTPS or Cloudflare, leave tailscale_managed false and use an independently configured trusted TLS proxy; preserve the configured Host and Authorization. Only map the remote backend port if necessary, and protect it from untrusted LAN access. No change to existing Tailscale is needed. Disable remote_enabled and restart for local-only operation.
-
-## Recovery
-
-Treat Supervisor options and Tailscale node state as credentials. Do not publish them or copy node state between installations. Re-enroll after a clean install and rotate the Bridge token. Disable or revoke the old node as appropriate. No automated recovery export/import exists yet.
-
-## Sources
-
-- https://tailscale.com/docs/concepts/userspace-networking
-- https://tailscale.com/docs/reference/tailscale-cli/funnel
-- https://tailscale.com/docs/reference/tailscale-cli/up
-- https://contributors.home-assistant.io/apps/guides/ingress/
+References: [Tailscale Funnel](https://tailscale.com/docs/reference/tailscale-cli/funnel), [Tailscale userspace networking](https://tailscale.com/docs/concepts/userspace-networking), [Home Assistant Ingress](https://developers.home-assistant.io/docs/apps/presentation/).
