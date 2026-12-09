@@ -50,7 +50,10 @@ def validate_settings(raw):
     except BridgeError:
         return {"enabled": False, "reason": "INVALID_YAML_SCOPE"}
     writes = raw.get("remote_writes_enabled",False) is True
-    if writes and (not extended or not (write_entities or yaml_write_files) or not isinstance(entities,list) or (scope=="selected" and not write_entities.issubset(e for e in entities if isinstance(e,str))) or (files!=("*",) and not yaml_write_files.issubset(files))):
+    write_mode = raw.get("remote_write_scope","selected")
+    if write_mode not in {"selected","approved"} or (write_mode=="approved" and scope!="all"):
+        return {"enabled":False,"reason":"INVALID_WRITE_SCOPE"}
+    if writes and (not extended or not (write_entities or yaml_write_files or write_mode=="approved") or not isinstance(entities,list) or (scope=="selected" and not write_entities.issubset(e for e in entities if isinstance(e,str))) or (files!=("*",) and not yaml_write_files.issubset(files))):
         return {"enabled":False,"reason":"INVALID_WRITE_SCOPE"}
     pattern = ALL_ENTITY if extended else ENTITY
     if (provider not in PROVIDERS or not isinstance(token, str)
@@ -64,7 +67,7 @@ def validate_settings(raw):
     return {"enabled": True, "provider": provider, "token": token,
             "host": host, "entities": frozenset(e for e in entities if ENTITY.fullmatch(e)),
             "extended_entities": frozenset(entities), "extended_read": extended,
-            "read_scope": scope, "yaml_files": files,"writes_enabled":writes,"write_entities":write_entities,"yaml_write_files":yaml_write_files}
+            "read_scope": scope, "yaml_files": files,"writes_enabled":writes,"write_scope":write_mode,"write_entities":write_entities,"yaml_write_files":yaml_write_files}
 
 
 def authorized(settings, authorization, host, origin):
