@@ -1,6 +1,7 @@
 """Bounded read-only Core REST adapter. Fixed routes; never proxy caller URLs."""
 from datetime import datetime, timezone, timedelta
 import json
+import math
 import os
 import re
 from urllib.parse import quote, urlencode
@@ -9,7 +10,10 @@ from urllib.error import HTTPError, URLError
 from bridge import BridgeError, BASE, NoRedirect, MAX_BYTES
 from extended_read import allowed_entity, safe_text, SECRET, REDACTED, ATTR_KEYS, attribute, page, paginate, DOMAIN
 
-DATASETS=("core","services","history")
+DATASETS=("core","services","history","statistics")
+PERIOD_DAYS={"5minute":1,"hour":14,"day":300,"week":1500,"month":7200,"year":30000}
+STAT_ID=re.compile(r"[a-z][a-z0-9_]*[.:][a-z0-9_]{1,160}\Z")
+STAT_FIELDS=("start","end","mean","min","max","sum","change","state")
 ISO=re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)\Z",re.I)
 MASKED={"text","input_text","conversation","event","notify","camera","image"}
 ID=re.compile(r"[a-z0-9_][a-z0-9_.-]{0,150}\Z")
@@ -49,10 +53,70 @@ def history_row(row,entity):
         "last_changed":changed,"last_updated":updated,
         "attributes":{} if masked else {k:attribute(v) for k,v in attrs.items() if k in ATTR_KEYS and not SECRET.search(k)}}
 
-def core_read(settings,args,read=request,now=None):
+def recorder_request(parameters,token=None,connect=None):
+    """Fixed local WebSocket command; no redirect, proxy, or caller-selected type."""
+    from websockets.sync.client import connect as ws_connect
+    from websockets.exceptions import WebSocketException
+    token=os.environ.get("SUPERVISOR_TOKEN") if token is None else token
+    if not token:raise BridgeError("SUPERVISOR_TOKEN_MISSING")
+    def message(ws):
+        raw=ws.recv(timeout=8)
+        if not isinstance(raw,str):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        obj=json.loads(raw)
+        if not isinstance(obj,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        return obj
+    try:
+        # A redirect could disclose credentials to another server, even on an
+        # internal network. websockets.sync.connect does not follow redirects.
+        with (connect or ws_connect)("ws://supervisor/core/websocket",proxy=None,
+                open_timeout=5,close_timeout=1,max_size=MAX_BYTES) as ws:
+            if message(ws).get("type")!="auth_required":raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            ws.send(json.dumps({"type":"auth","access_token":token}))
+            auth=message(ws)
+            if auth.get("type")!="auth_ok":raise BridgeError("AUTHENTICATION_FAILED")
+            ws.send(json.dumps({"id":1,"type":"recorder/statistics_during_period",**parameters},allow_nan=False))
+            result=message(ws)
+            if result.get("type")!="result" or result.get("id")!=1:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            if result.get("success") is not True:raise BridgeError("RECORDER_READ_FAILED")
+            return result.get("result")
+    except (OSError,TimeoutError,WebSocketException):raise BridgeError("RECORDER_UNAVAILABLE") from None
+    except (ValueError,TypeError,RecursionError):raise BridgeError("INVALID_UPSTREAM_RESPONSE") from None
+
+def statistics_read(settings,args,ws=recorder_request,now=None):
+    if set(args)!={"dataset","statistic_ids","period","start_time","end_time"}:raise BridgeError("INVALID_ARGUMENTS")
+    ids,period=args["statistic_ids"],args["period"]
+    if (not isinstance(ids,list) or not 1<=len(ids)<=12 or
+        any(not isinstance(i,str) or not STAT_ID.fullmatch(i) or SECRET.search(i) or i.split(".")[0] in MASKED for i in ids) or
+        len(set(ids))!=len(ids) or not isinstance(period,str) or period not in PERIOD_DAYS):
+        raise BridgeError("INVALID_STATISTICS")
+    if settings.get("read_scope")!="all" and any(not allowed_entity(settings,i) for i in ids):
+        raise BridgeError("ENTITY_NOT_ALLOWED")
+    start,end=instant(args["start_time"]),instant(args["end_time"])
+    if not start<end or end>(now or datetime.now(timezone.utc))+timedelta(seconds=60):raise BridgeError("INVALID_RANGE")
+    # Keep one response bounded; align with the existing period windows.
+    until=min(end,start+timedelta(days=PERIOD_DAYS[period]))
+    data=ws({"statistic_ids":ids,"period":period,"start_time":stamp(start),"end_time":stamp(until),"types":list(STAT_FIELDS[2:])})
+    if not isinstance(data,dict) or any(k not in ids for k in data):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    series={}
+    for id in ids:
+        rows=data.get(id,[])
+        if not isinstance(rows,list) or len(rows)>1500:raise BridgeError("RESPONSE_TOO_LARGE")
+        safe=[]
+        for row in rows:
+            if not isinstance(row,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            projected={k:row.get(k) if type(row.get(k)) in (int,float) and math.isfinite(row[k]) else None for k in STAT_FIELDS}
+            if projected["start"] is None or projected["end"] is None or projected["start"]>=projected["end"]:
+                raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            if safe and projected["start"]<safe[-1]["start"]:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            safe.append(projected)
+        series[id]=safe
+    return {"dataset":"statistics","period":period,"series":series,"start_time":stamp(start),"window_end":stamp(until),"end_time":stamp(end)}
+
+def core_read(settings,args,read=request,now=None,ws=recorder_request):
     if not settings.get("extended_read"):raise BridgeError("OPERATION_NOT_ALLOWED")
     if not isinstance(args,dict) or args.get("dataset") not in DATASETS:raise BridgeError("INVALID_ARGUMENTS")
     dataset=args["dataset"]
+    if dataset=="statistics":return statistics_read(settings,args,ws,now)
     offset,limit=page(args,("dataset","entity_id","start_time","end_time") if dataset=="history" else ("dataset",))
     if dataset=="history":
         if not {"entity_id","start_time","end_time"}<=set(args):raise BridgeError("INVALID_ARGUMENTS")
@@ -70,7 +134,6 @@ def core_read(settings,args,read=request,now=None):
     # System-wide metadata must never be exposed to a selected-entity-only client.
     if settings.get("read_scope")!="all":raise BridgeError("OPERATION_NOT_ALLOWED")
     if dataset=="core":
-        if "offset" in args or "limit" in args:raise BridgeError("INVALID_ARGUMENTS")
         data=read("config")
         if not isinstance(data,dict) or not isinstance(data.get("version"),str) or not isinstance(data.get("components"),list):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
         components=sorted({x for x in data["components"] if isinstance(x,str) and ID.fullmatch(x) and not SECRET.search(x)})
