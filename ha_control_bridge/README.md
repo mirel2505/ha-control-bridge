@@ -1,3 +1,3 @@
-# HA Control Bridge 0.6.0 candidate
+# HA Control Bridge 0.6.0
 
-Admin-only local Ingress, opt-in authenticated MCP reads and supported owner-approved writes. Experimental; not yet published on main. Read [DOCS.md](DOCS.md) before configuring.
+Experimental public app. Local admin Ingress, opt-in authenticated remote MCP and supported owner-approved writes. The companion HA Control plugin remains private. Read [DOCS.md](DOCS.md) and [the bilingual guide](../docs/setup.md).

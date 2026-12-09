@@ -1,70 +1,101 @@
-# HA Control Bridge
+# HA Control · Home Assistant + ChatGPT
 
-<img src="ha_control_bridge/icon.png" alt="HA Control Bridge icon" width="128" />
-
-> **Development candidate 0.6.0 / HA Control 3.3.0 — not released.** Main remains the current published version. This branch is not an instruction to install an unapproved update. / Candidat de dezvoltare, nepublicat. Ramura main rămâne versiunea publicată.
+<img src="docs/images/overview.svg" alt="HA Control architecture: ChatGPT, authenticated HA Control panel and Home Assistant Bridge with separate local approval" width="100%">
 
 [![Add repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fmirel2505%2Fha-control-bridge)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Support%20the%20project-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/rmirel2505o)
+
+**Bridge 0.6.0 · HA Control 3.3.0 · Public Beta documentation**
+
+[English](#english) · [Română](#română) · [Install / Instalare](docs/setup.md) · [Features](docs/features.md) · [FAQ](docs/faq.md) · [Security](SECURITY.md) · [Changelog](ha_control_bridge/CHANGELOG.md)
+
+> **Availability:** Bridge 0.6.0 is installable from this repository. HA Control 3.3.0 and the ChatGPT plugin are running in an existing private deployment; the public HA Control source package and public plugin listing are not yet available. Installing Bridge alone does not grant access from ChatGPT. This is an independent experimental community project, not an official Home Assistant or OpenAI product.
 
 ## English
 
 ### Your home. Your data. Your approval.
 
-HA Control Bridge connects Home Assistant to HA Control using a separately authenticated MCP endpoint. Start with read-only access. The owner can explicitly enable supported writes; each exact operation requires local approval. Full Read and Full Access describe supported, filtered capabilities, not unrestricted shell, secrets, arbitrary API calls or filesystem access.
+HA Control is designed to let ChatGPT help you understand and administer Home Assistant through two authenticated connections: the Home Assistant MCP route and the optional HA Control Bridge. Bridge provides scoped inventory, diagnostics, supported YAML and configuration management, and owner-approved operations. No specific sensor or thermostat is required for connection diagnostics.
 
-### Install
+| Explore | Manage with approval |
+| --- | --- |
+| Entity states, history, energy and statistics | Supported entity service actions |
+| Devices, rooms, floors and integrations | Structured configuration changes |
+| Automations, scripts, scenes, dashboards | Authorized YAML and managed files |
+| Logs, repairs, system health and backups | Supported app and system operations |
 
-- [Add repository to Home Assistant](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fmirel2505%2Fha-control-bridge). In the App Store select HA Control Bridge, install, start and open its local Web UI. The remote listener and writes are off by default. Existing installations should use the normal update; keep their credentials and options.
-- For first-time guided remote setup, use your own Tailscale account. Enable HTTPS and authorize Funnel under your tailnet policy. [Tailscale admin console](https://login.tailscale.com/admin/settings/keys): create a short-lived auth key for the dedicated node. Generate the separate Bridge remote token in the local panel, keep it private, enter the key and grant explicit consent to publish the token-protected MCP route. Read access is selected for eligible data; Enable Write is optional and initially off. Follow the local status until an endpoint is shown; the Funnel command alone is not proof of connectivity.
-- Open the authenticated HA Control panel supplied with your authorized plugin. In the local Bridge panel, export the connection bundle only after consent and paste it into your own HA Control panel. Run the connection test. The bundle contains a persistent bearer token: never share it or include it in screenshots; clear clipboard. The separate pairing step remains necessary. The personal plugin is not a public catalog listing; a public install link will be added only if approved and verified.
-- To allow changes, enable the relevant local Bridge scope and Site access mode. Review every proposed change in local Ingress before execution. Existing YAML outside the managed workspace requires an exact local file allowlist; no wildcard writes. On a connection failure, check both statuses; do not rotate a working token or replay an uncertain write. Use manual reconciliation.
+<img src="docs/images/access.svg" alt="Illustration of read-only access versus owner-approved changes" width="100%">
 
-### Capabilities and limits
+### Install Bridge
 
-Filtered inventory, current states, supported history/statistics and diagnostics; typed entity changes; validated structured configuration edits and restores; managed YAML lifecycle and explicitly scoped existing YAML edits; supported backup and system operations. Availability depends on installed versions, owner scopes and Home Assistant APIs. Some operations require manual verification after restart/restore. Protected backup restoration is local. No arbitrary commands, secret access, unsupported schemas or automatic approval. A Supervisor error is not successful completion.
+1. Use Home Assistant OS or a compatible Supervisor installation. The app manifest lists amd64 and aarch64.
+2. Click [Add repository to Home Assistant](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fmirel2505%2Fha-control-bridge), or add `https://github.com/mirel2505/ha-control-bridge` manually in the Apps repository manager.
+3. Select **HA Control Bridge**, install, start and open its local Web UI. Confirm Core connectivity. Remote access and write permissions are off by default.
+4. Configure your own authenticated HTTPS transport. For managed Tailscale, authorize Funnel, use a short-lived enrollment key and generate a dedicated Bridge token.
+5. Export the private connection bundle in local Ingress and import it into your own authorized HA Control panel when available. Run the connection test. Enable write permissions only if you need them.
 
-### Validation, updates and troubleshooting
+<img src="docs/images/setup.svg" alt="Illustration of the four setup stages: install, connect, pair and choose permissions" width="100%">
 
-Tested in disposable Core and HAOS with exact candidate source, including fresh install, upgrade, option preservation, Ingress, synthetic write and full restore readback. External transport/hosted identity and physical-device tests are separate from isolated QA. Confirm compatibility and unresolved limitations in release notes before installing. Never expose the raw HTTP backend directly; use the approved managed transport or a trusted HTTPS proxy. Back up HA and keep a separate hosting recovery point before upgrade. Retain the same application identity and connection; follow local restart instructions. If an operation is uncertain, check the actual state before acknowledging; never automatically resend it.
+[Detailed English and Romanian guide](docs/setup.md) · [Troubleshooting](docs/faq.md)
 
 ## Română
 
 ### Casa ta. Datele tale. Aprobarea ta.
 
-HA Control Bridge conectează Home Assistant la HA Control printr-un endpoint MCP autentificat separat. Accesul pornește doar în citire. Proprietarul poate activa explicit scrierea pentru operațiile suportate; fiecare modificare necesită aprobare locală exactă. Full Read și Full Access reprezintă funcțiile eligibile, filtrate, nu acces nelimitat la comenzi, secrete, API sau fișiere.
+HA Control este proiectat pentru monitorizarea și administrarea Home Assistant prin ChatGPT, cu acces în citire și operații de scriere aprobate. Bridge oferă acces la inventar, diagnostic, configurații și fișiere autorizate. Nu este necesar niciun senzor sau termostat specific pentru conectare.
 
-### Instalare
+**Disponibilitate:** Bridge 0.6.0 poate fi instalat din acest repository. HA Control 3.3.0 și pluginul ChatGPT funcționează într-o implementare privată existentă; pachetul sursă public și listarea publică a pluginului nu sunt încă disponibile. Instalarea Bridge singură nu oferă acces din ChatGPT.
 
-- [Adaugă repository-ul în Home Assistant](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fmirel2505%2Fha-control-bridge). În App Store selectează HA Control Bridge, instalează, pornește și deschide interfața locală. Listenerul remote și scrierea sunt dezactivate implicit. Pentru instalări existente folosește actualizarea normală și păstrează credențialele și setările.
-- Pentru configurarea inițială ghidată, folosește contul propriu Tailscale. Activează HTTPS și permite Funnel în politica tailnet. În [panoul Tailscale](https://login.tailscale.com/admin/settings/keys) creează o cheie de autentificare cu durată scurtă pentru nodul dedicat. Generează tokenul Bridge în panoul local și păstrează-l privat; introdu cheia și autorizează explicit publicarea endpointului MCP protejat. Citirea eligibilă este selectată implicit; Enable Write este opțional și inițial oprit. Urmărește statusul local; succesul comenzii Funnel nu confirmă singur conexiunea externă.
-- Deschide panoul HA Control autentificat asociat pluginului autorizat. Exportă pachetul de conectare din Bridge numai cu acord local și lipește-l în propriul panou HA Control. Testează conexiunea. Pachetul conține un token persistent: nu îl partaja, nu îl fotografia și golește clipboardul. Asocierea separată rămâne necesară. Pluginul personal nu este public în catalog; linkul public se adaugă numai după aprobare și verificare.
-- Pentru scriere activează permisiunea relevantă în Bridge și modul de acces din Site. Verifică fiecare plan și aprobă-l local în Ingress. Fișierele YAML existente în afara spațiului gestionat necesită o listă explicită de căi; wildcard la scriere nu este suportat. Dacă apare o problemă de conectare, verifică ambele stări; nu reseta automat credențialele și nu repeta scrieri incerte.
+### Instalare rapidă
 
-### Funcții și limite
+1. Folosește Home Assistant OS sau o instalare compatibilă cu Supervisor. Manifestul declară amd64 și aarch64.
+2. Apasă [Adaugă repository în Home Assistant](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fmirel2505%2Fha-control-bridge) sau introdu manual adresa acestui repository în managerul de aplicații.
+3. Instalează HA Control Bridge, pornește aplicația și deschide interfața locală. Verifică legătura Core.
+4. Configurează transportul HTTPS propriu, de exemplu Tailscale Funnel, și generează un token Bridge separat. Accesul remote și scrierea sunt dezactivate implicit.
+5. Exportă pachetul privat de conectare din Ingress și importă-l în panoul HA Control autorizat, când acesta este disponibil. Testează conexiunea, apoi activează numai permisiunile de care ai nevoie.
 
-Inventar filtrat, stări curente, istoric/statistici și diagnostic eligibile; modificări tipizate de entități; configurare structurată și restaurare pentru subseturi validate; administrare YAML gestionată și editare explicit autorizată; operații suportate de backup și sistem. Disponibilitatea depinde de versiuni, permisiuni și API-urile Home Assistant. Restartul și restaurarea pot necesita verificare manuală; backupurile protejate se restaurează local. Nu oferă comenzi arbitrare, secrete sau aprobări automate. Starea error din Supervisor nu este succes.
+[Ghid complet de instalare](docs/setup.md#română) · [Funcții și limite](docs/features.md#română) · [Întrebări frecvente](docs/faq.md#română)
 
-### Validare, actualizare și depanare
+## Compatibility and status / Compatibilitate și stare
 
-Candidatul a fost verificat în Core/HAOS izolat, inclusiv instalare nouă, actualizare, păstrarea opțiunilor, Ingress, modificare sintetică și restaurare cu recitire. Validarea transportului extern, identității găzduite și dispozitivelor fizice este separată. Consultă notele de lansare pentru compatibilitate și limitări. Nu expune direct backendul HTTP; folosește transportul aprobat sau proxy HTTPS de încredere. Păstrează backup HA și punct separat de recuperare pentru hosting. Nu schimba identitatea aplicației sau conexiunea fără motiv. Dacă rezultatul unei operații este incert, verifică starea efectivă înainte de confirmare; nu retrimite automat.
+| Component | Status |
+| --- | --- |
+| HA Control backend | 3.3.0 — verified in private deployment |
+| ChatGPT plugin | 3.3.1 registry label — private |
+| Bridge | 0.6.0 — available from this repository |
+| HAOS / Core / Supervisor | Isolated tests: 18.4 / 2026.12.1 / 2026.12.0 |
+| Architectures | amd64, aarch64 declared; not every device tested |
+| Independent security audit | Not completed |
+| File Editor stop | Known unverified result; do not assume completion |
 
-## Support / Susținere
+Private live verification confirmed both connections and the optional diagnostic setup. This does not establish compatibility with every installation. Public Beta documentation is not a claim that the private plugin is available publicly or that all security gates are fulfilled. Illustrations are explanatory diagrams, not live screenshots. The app's manifest retains its experimental stage.
 
-Independent community project / proiect independent al comunității. [Buy Me a Coffee](https://buymeacoffee.com/rmirel2505o). Contributions are optional and do not unlock access or features / contribuțiile sunt opționale și nu deblochează funcții sau acces.
+## Security and privacy / Securitate și confidențialitate
+
+No personal HA credentials, tokens, private URLs or database contents are included in these documentation examples. Create your own credentials and keep them private. Full Read and Full Access describe supported, filtered capabilities, not unrestricted shell, secrets, or arbitrary filesystem access. Each write requires applicable opt-in scopes and local approval. Hosted database recovery and Home Assistant backups are separate. See [security policy](SECURITY.md) and [privacy information](docs/privacy.md).
 
 ## Documentation / Documentație
 
-[Changelog](ha_control_bridge/CHANGELOG.md) · [Setup](docs/setup.md) · [App documentation](ha_control_bridge/DOCS.md) · [Security](SECURITY.md) · [Architecture](docs/architecture.md) · [Transports](docs/transports.md).
-
-### Candidate compatibility / Compatibilitate candidat
-
-| Verified in isolated environment / Verificat în mediu izolat | Result / Rezultat |
+| Guide | Description |
 | --- | --- |
-| HAOS 18.4, Core 2026.12.1, Supervisor 2026.12.0: install and upgrade, options | PASS |
-| Full HA restore: registry marker and Bridge options readback | PASS |
-| Actual Site–Bridge MCP, synthetic helper, restart and revocation | PASS |
-| Admin-only Ingress, non-admin WS and HTTP denial | PASS |
-| Official File Editor stop | Unresolved Supervisor error; do not treat as success |
-| Hosted identity, external TLS/Funnel, physical devices | Not yet verified for candidate |
+| [Setup](docs/setup.md) | English / Romanian installation, pairing and update |
+| [Features](docs/features.md) | Capabilities, scopes and limitations |
+| [FAQ](docs/faq.md) | Troubleshooting and recovery |
+| [Architecture](docs/architecture.md) | Transport and trust boundaries |
+| [Transports](docs/transports.md) | Tailscale and trusted HTTPS proxies |
+| [App documentation](ha_control_bridge/DOCS.md) | Local app reference |
+| [Changelog](ha_control_bridge/CHANGELOG.md) | Version history |
+| [Release notes 0.6.0](docs/releases/0.6.0.md) | Evidence and known limits |
+| [Security](SECURITY.md) · [Privacy](docs/privacy.md) | Responsible reporting and data handling |
 
-The tests do not constitute an independent security audit. Backup of the hosted database is a separate release requirement. Screenshots and public plugin listing are not yet available for this candidate.
+## Support / Susținere
+
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/rmirel2505o)
+
+If this project helps you, you can optionally support its development. Donations do not unlock access or features. / Dacă proiectul îți este util, poți susține dezvoltarea. Donațiile sunt opționale și nu deblochează acces sau funcții.
+
+[Report a non-sensitive issue](https://github.com/mirel2505/ha-control-bridge/issues). Never attach tokens, connection bundles, real entity inventories, private endpoints or unredacted logs. For security reports use the private method described in [SECURITY.md](SECURITY.md).
+
+## Source and distribution / Sursă și distribuție
+
+This repository distributes the Bridge app. A separate clean HA Control source release and a public plugin installation link will be linked here only when available. No general open-source license has been selected; do not infer redistribution rights from public repository visibility. Existing third-party licenses remain applicable.

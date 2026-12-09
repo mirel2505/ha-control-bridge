@@ -1,18 +1,19 @@
 # Security policy
 
-Development only. Do not expose this scaffold to the internet.
+Bridge 0.6.0 is an experimental app, publicly installable; the companion HA Control plugin is currently private. No independent audit is claimed.
 
-## Required release gates
+## Boundaries
+- Remote MCP and local admin Ingress are separate. Remote access and write permissions default off.
+- Authenticate remote requests; use dedicated per-installation credentials and exact supported routes. Never expose raw HTTP or local approval UI.
+- Writes require relevant explicit scopes and approval of the exact operation locally. No arbitrary shell, arbitrary HTTP proxy, unrestricted service invocation, templates or filesystem access.
+- Managed file and YAML operations use validated paths, size limits and backup/verification. Existing YAML paths outside the managed workspace need explicit authorization. The private privileged broker relies on the caller for local approval; this is not an independently audited privilege sandbox.
+- Do not retry uncertain operations automatically. Reconcile actual state and use appropriate local recovery.
+- Protect app options, audit records, backup contents and pairing bundles. Do not share credentials, private endpoints or personal inventories in GitHub or ChatGPT messages.
 
-- Default deny: read-only until a specific operation is supported and approved.
-- Separate remote MCP and local approval surfaces. Never accept remote approval as proof of local user confirmation.
-- Authenticate each remote request; scope credentials to each installation; support revocation and rotation. Never store or log plaintext credentials in Git.
-- No arbitrary shell, arbitrary HTTP proxy, unrestricted service invocation, unrestricted templates or unrestricted filesystem access.
-- File allowlist, canonical path checks, symlink protection, size limits, redacted previews and atomic updates.
-- Bind approved changes to a digest, expected prior revision and short expiry. Single-use approval, durable operation state and idempotency.
-- Pre-change validation, backups, rollback and post-change checks. If execution outcome is uncertain, reconcile before retry.
-- Protect secrets, audit records and backups from disclosure. Do not expose Home Assistant's UI through the Bridge.
-- Test malicious inputs, authorization boundaries, concurrent confirmations, crash/restart behavior, private-installation isolation and restoration before enabling writes.
-- Scan source, Git history, build artifacts and example screenshots for secrets before any public release.
+## Report a security issue
 
-Report security issues privately to the repository owner. Public security contact and license will be chosen before public release.
+Contact the repository owner privately. If GitHub's private vulnerability reporting is enabled, use the repository Security tab; do not post exploit details or credentials in a public issue. If it is unavailable, open a minimal issue asking for a private reporting channel, without vulnerability details or secrets.
+
+## Supported release
+
+0.6.0 is the current Bridge version. See [release notes](docs/releases/0.6.0.md) for verified scope and open limitations. No general license or public hosted companion listing is implied by repository visibility.
