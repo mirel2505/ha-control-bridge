@@ -129,20 +129,52 @@ with tempfile.TemporaryDirectory() as d:
         ("scene",{"name":"QA Demo","entities":{"input_boolean.qa_switch":"on"}})):
         probe(domain+" create/update/delete/restore",lambda domain=domain,value=value:config_cycle(domain,value))
     def yaml_cycle():
-        p=plans()
-        original_apply=y.apply
-        def apply(settings,op,id):return original_apply(settings,op,id,ROOT,yaml_backups,y.check_config)
-        prior=y.read_exact(SETTINGS,"qa_numbers.yaml",ROOT)
-        desired=prior["content"].replace("max: 10","max: 12")
-        assert desired!=prior["content"]
-        with patch.object(y,"apply",apply):
-            row=p._save(y.operation(SETTINGS,{"path":prior["path"],"sha256":prior["sha256"],"content":desired},ROOT))
-            done=execute(p,row)
-            assert done["observed"]["configuration_valid"]
-            assert (ROOT/"qa_numbers.yaml").read_text()==desired
-            reverse=y.restore_operation(SETTINGS,{"backup_id":row["id"]},ROOT,yaml_backups)
-            execute(p,p._save(reverse))
-            assert (ROOT/"qa_numbers.yaml").read_text()==prior["content"]
+        import pwd
+        import stat
+        import yaml_broker
+        user=pwd.getpwnam("bridge")
+        # Actual fixture files are owned by the CI runner (not bridge).
+        # Exercise the packaged privileged broker and drop UID in the caller.
+        path=ROOT/"qa_numbers.yaml"
+        before=path.read_bytes();meta=path.stat()
+        assert meta.st_uid!=user.pw_uid
+        private=base/"yaml-caller";private.mkdir(mode=0o700)
+        base.chmod(0o711)
+        os.chown(private,user.pw_uid,user.pw_gid)
+        for name in ("journal","backups"):
+            p=private/name;p.mkdir(mode=0o700);os.chown(p,user.pw_uid,user.pw_gid)
+        broker=yaml_broker.start({"remote_enabled":True,"remote_writes_enabled":True,"remote_extended_read":True,"remote_yaml_write_files":["qa_numbers.yaml"],"remote_yaml_files":["qa_numbers.yaml"]},ROOT)
+        assert broker is not None
+        try:
+            pid=os.fork()
+            if pid==0:
+                try:
+                    os.setgroups([]);os.setgid(user.pw_gid);os.setuid(user.pw_uid)
+                    y.ROOT=ROOT;y.FILESYSTEM_BROKER=broker
+                    p=a.Plans();p.attach_system_journal(Journal(private/"journal"))
+                    original_apply=y.apply
+                    def apply(settings,op,id):return original_apply(settings,op,id,ROOT,private/"backups",y.check_config)
+                    prior=y.read_exact(SETTINGS,"qa_numbers.yaml",ROOT)
+                    desired=prior["content"].replace("max: 10","max: 12")
+                    assert desired!=prior["content"]
+                    with patch.object(y,"apply",apply):
+                        row=p._save(y.operation(SETTINGS,{"path":prior["path"],"sha256":prior["sha256"],"content":desired},ROOT))
+                        done=execute(p,row)
+                        assert done["observed"]["configuration_valid"]
+                        assert path.read_text()==desired
+                        reverse=y.restore_operation(SETTINGS,{"backup_id":row["id"]},ROOT,private/"backups")
+                        execute(p,p._save(reverse))
+                        assert path.read_text()==prior["content"]
+                    os._exit(0)
+                except BaseException as exc:
+                    print("YAML_CALLER_FAILURE "+type(exc).__name__+" "+(str(exc) if isinstance(exc,bridge.BridgeError) else ""),flush=True)
+                    os._exit(1)
+            _,status=os.waitpid(pid,0)
+            assert os.waitstatus_to_exitcode(status)==0
+        finally:broker.close()
+        after=path.stat()
+        assert path.read_bytes()==before
+        assert (after.st_uid,after.st_gid,stat.S_IMODE(after.st_mode))==(meta.st_uid,meta.st_gid,stat.S_IMODE(meta.st_mode))
     probe("actual YAML write and restore with Core check_config",yaml_cycle)
     def registry():
         for dataset,cmd in (("areas","config/area_registry/list"),("floors","config/floor_registry/list"),("labels","config/label_registry/list")):
@@ -155,6 +187,8 @@ with tempfile.TemporaryDirectory() as d:
             assert m.update(domain,id,old,changed,ws)==changed
             assert m.update(domain,id,changed,old,ws)==old
     probe("real floor and label registry read/update/restore",registry)
-    probe("final Core configuration validation",lambda:denied(lambda:(_ for _ in ()).throw(bridge.BridgeError("OK" if y.check_config() else "INVALID_CONFIGURATION")),"OK"))
+    def final_check():
+        assert y.check_config() is True
+    probe("final Core configuration validation",final_check)
 print(f"BRIDGE_REAL_CORE_QA {passed} passed / {len(failures)} failed",flush=True)
 if failures:raise SystemExit(1)
