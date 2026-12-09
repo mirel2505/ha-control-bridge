@@ -3,7 +3,8 @@ import math
 import re
 from bridge import BridgeError
 from extended_read import safe_text, SECRET, REDACTED, page, paginate
-from core_reads import local_ws, ADMIN_COMMANDS
+from core_reads import local_ws, ADMIN_COMMANDS, request
+from bridge import ALL_ENTITY
 
 REGISTRIES={
     "entities":("entity_id","device_id","area_id","config_entry_id","platform","name","original_name","disabled_by","hidden_by","entity_category","icon","labels"),
@@ -23,7 +24,13 @@ SUPERVISOR={
 }
 SUPERVISOR_FIELDS=("version","version_latest","update_available","arch","machine","operating_system","kernel","board","boot","cpu_percent","memory_usage","memory_limit","memory_percent","network_tx","network_rx","blk_read","blk_write")
 DASH_FIELDS=frozenset(("title","type","path","icon","entity","entities","cards","views","sections","badges","header","footer","name","show_name","show_icon","show_state","columns","square","max_columns","visible","state_color","layout","view_layout","grid_options","rows","column_span"))
-DATASETS=tuple(REGISTRIES)+tuple(k for k in SUPERVISOR if k!="apps")+("dashboard_config",)
+HELPER_TYPES=("input_number","input_boolean","input_datetime","input_select","input_button","input_text","timer","counter","schedule")
+HELPER_PLATFORMS=frozenset((*HELPER_TYPES,"group","template","utility_meter","integration","derivative","threshold","statistics","min_max"))
+HELPER_FIELDS=("id","name","icon","min","max","step","mode","unit_of_measurement","device_class","has_date","has_time","duration","restore","initial","initial_state","options")
+ENERGY_FIELDS=frozenset(("energy_sources","device_consumption","device_consumption_water","type","name","flow_from","flow_to","stat_energy_from","stat_energy_to","stat_cost","stat_compensation","stat_consumption","stat_rate","entity_energy_price","entity_energy_price_from","entity_energy_price_to","number_energy_price","number_energy_price_from","number_energy_price_to","cost_adjustment_day","config_entry_solar_forecast","included_in_stat"))
+CONFIG_FIELDS=frozenset(("id","alias","mode","max","max_exceeded","initial_state","trigger","triggers","condition","conditions","action","actions","sequence","platform","entity_id","device_id","domain","type","event_type","from","to","above","below","for","hours","minutes","seconds","at","before","after","weekday","enabled","service","target","data","value","temperature","hvac_mode","brightness","percentage","option","state","delay","choose","default","if","then","else","parallel","repeat","count","while","until","name","entities"))
+CONFIG_ID=re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,149}\Z")
+DATASETS=tuple(REGISTRIES)+tuple(k for k in SUPERVISOR if k!="apps")+("dashboard_config","helpers","helper_configs","energy","automation_config","script_config","scene_config")
 DASH_ID=re.compile(r"[a-z0-9_-]{1,80}\Z")
 IDENTIFIER=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,179}\Z")
 
@@ -56,6 +63,44 @@ def dashboard_projection(value,depth=0,budget=None):
         return {k:dashboard_projection(v,depth+1,budget) for k,v in value.items() if k in DASH_FIELDS}
     return scalar(value)
 
+def filtered_tree(value,fields,depth=0,budget=None,scene_entities=False):
+    if budget is None:budget=[6000]
+    budget[0]-=1
+    if budget[0]<0 or depth>18:raise BridgeError("RESPONSE_TOO_LARGE")
+    if isinstance(value,list):
+        if len(value)>1000:raise BridgeError("RESPONSE_TOO_LARGE")
+        return [filtered_tree(v,fields,depth+1,budget) for v in value]
+    if isinstance(value,dict):
+        if scene_entities:
+            return {k:filtered_tree(v,fields,depth+1,budget) for k,v in value.items()
+                    if ALL_ENTITY.fullmatch(k) and not SECRET.search(k) and k.split(".")[0] not in {"input_text","text","notify","conversation"}}
+        return {k:filtered_tree(v,fields,depth+1,budget,scene_entities=k=="entities" and fields is CONFIG_FIELDS and isinstance(v,dict))
+                for k,v in value.items() if k in fields}
+    if isinstance(value,str) and ("{{" in value or "{%" in value or "{#" in value):return REDACTED
+    return scalar(value)
+
+def entity_configuration(dataset,entity,ws,read):
+    domain=dataset.removesuffix("_config")
+    if not isinstance(entity,str) or not ALL_ENTITY.fullmatch(entity) or not entity.startswith(domain+".") or SECRET.search(entity):
+        raise BridgeError("INVALID_ARGUMENTS")
+    registry=ws(ADMIN_COMMANDS["entities"],{})
+    if not isinstance(registry,list) or len(registry)>50000:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    rows=[r for r in registry if isinstance(r,dict) and r.get("entity_id")==entity]
+    # The registry unique ID is the configuration key, not the current
+    # entity slug. In particular, renamed scripts must not use a guessed key.
+    platform="homeassistant" if domain=="scene" else domain
+    if len(rows)!=1 or rows[0].get("platform")!=platform:
+        raise BridgeError("CONFIG_ID_UNVERIFIED")
+    identifier=rows[0].get("unique_id")
+    if not isinstance(identifier,str) or not CONFIG_ID.fullmatch(identifier) or SECRET.search(identifier):
+        raise BridgeError("CONFIG_ID_UNVERIFIED")
+    if domain=="script" and not re.fullmatch(r"[a-z0-9_]+",identifier):
+        raise BridgeError("CONFIG_ID_UNVERIFIED")
+    data=read("config/"+domain+"/config/"+identifier)
+    if not isinstance(data,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    if domain in {"automation","scene"} and data.get("id")!=identifier:raise BridgeError("CONFIG_ID_UNVERIFIED")
+    return {"dataset":dataset,"entity_id":entity,"config_id":identifier,"result":filtered_tree(data,CONFIG_FIELDS),"filtered":True,"editable":False}
+
 def response_data(value):
     if not isinstance(value,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
     if value.get("result")=="error":raise BridgeError("ADMIN_READ_FAILED")
@@ -63,13 +108,43 @@ def response_data(value):
     if not isinstance(data,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
     return data
 
-def admin_read(settings,args,ws=local_ws):
+def admin_read(settings,args,ws=local_ws,read=request):
     if not settings.get("extended_read") or settings.get("read_scope")!="all":
         raise BridgeError("OPERATION_NOT_ALLOWED")
     if not isinstance(args,dict) or not isinstance(args.get("dataset"),str) or args["dataset"] not in DATASETS:
         raise BridgeError("INVALID_ARGUMENTS")
     dataset=args["dataset"]
-    offset,limit=page(args,("dataset","dashboard") if dataset=="dashboard_config" else ("dataset",))
+    extra={"dashboard_config":("dashboard",),"helper_configs":("helper_type",),"automation_config":("entity_id",),"script_config":("entity_id",),"scene_config":("entity_id",)}
+    offset,limit=page(args,("dataset",*extra.get(dataset,())))
+    if dataset in {"automation_config","script_config","scene_config"}:
+        return entity_configuration(dataset,args.get("entity_id"),ws,read)
+    if dataset=="energy":
+        data=ws(ADMIN_COMMANDS["energy"],{})
+        if not isinstance(data,dict) or not isinstance(data.get("energy_sources"),list):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        return {"dataset":dataset,"result":filtered_tree(data,ENERGY_FIELDS),"filtered":True}
+    if dataset=="helper_configs":
+        kind=args.get("helper_type")
+        if not isinstance(kind,str) or kind not in HELPER_TYPES:raise BridgeError("INVALID_ARGUMENTS")
+        data=ws(ADMIN_COMMANDS[kind+"_configs"],{})
+        if not isinstance(data,list) or len(data)>50000:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        safe=[]
+        for row in data:
+            if not isinstance(row,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            identifier=row.get("id")
+            if not isinstance(identifier,str) or not IDENTIFIER.fullmatch(identifier) or SECRET.search(identifier):continue
+            fields=("id","name","min","max","mode") if kind=="input_text" else HELPER_FIELDS
+            projected=projection(row,tuple(k for k in fields if k!="options"))
+            if kind=="input_select" and isinstance(row.get("options"),list):
+                if len(row["options"])>1000:raise BridgeError("RESPONSE_TOO_LARGE")
+                projected["options"]=[scalar(x) for x in row["options"]]
+            safe.append(projected)
+        return {"dataset":dataset,"helper_type":kind,**paginate(safe,offset,limit),"filtered":True}
+    if dataset=="helpers":
+        data=ws(ADMIN_COMMANDS["entities"],{})
+        if not isinstance(data,list) or len(data)>50000:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        rows=[projection(row,REGISTRIES["entities"]) for row in data if isinstance(row,dict) and (row.get("platform") in HELPER_PLATFORMS or str(row.get("entity_id","")).split(".")[0] in HELPER_PLATFORMS)]
+        rows=[row for row in rows if isinstance(row.get("entity_id"),str) and ALL_ENTITY.fullmatch(row["entity_id"]) and not SECRET.search(row["entity_id"])]
+        return {"dataset":dataset,**paginate(rows,offset,limit),"filtered":True}
     if dataset=="dashboard_config":
         dashboard=args.get("dashboard")
         if dashboard is not None and (not isinstance(dashboard,str) or not DASH_ID.fullmatch(dashboard) or SECRET.search(dashboard)):
