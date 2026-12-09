@@ -12,6 +12,7 @@ import yaml_broker
 import yaml_editor
 import managed_files
 import config_editor
+import pairing
 from bridge_actions import PLANS
 from system_journal import Journal
 from bridge import Handler, Server
@@ -181,6 +182,7 @@ def run_remote_once(raw, stop, node_factory=DedicatedNode, server_factory=Remote
         else:
             report("MCP listening; trusted HTTPS proxy required",
                    "https://" + settings["host"] + "/mcp")
+        pairing.activate(settings)
         while not stop.wait(15):
             if node:
                 try:
@@ -202,6 +204,7 @@ def run_remote_once(raw, stop, node_factory=DedicatedNode, server_factory=Remote
         print("Bridge remote setup: " + stage + ": REMOTE_IO_ERROR", flush=True)
         return True
     finally:
+        pairing.deactivate()
         if node and public_requested:
             try:
                 node.unpublish()

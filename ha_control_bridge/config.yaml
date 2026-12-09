@@ -22,6 +22,7 @@ ports:
 ports_description:
   8100/tcp: Experimental MCP HTTP backend (trusted TLS proxy only)
 options:
+  control_panel_url: ""
   remote_enabled: false
   remote_provider: tailscale
   remote_host: ""
@@ -42,6 +43,7 @@ options:
   tailscale_hostname: ha-control-bridge
   tailscale_auth_key: ""
 schema:
+  control_panel_url: str
   remote_enabled: bool
   remote_provider: list(tailscale|custom_https|cloudflare)
   remote_host: str

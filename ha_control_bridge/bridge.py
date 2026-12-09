@@ -152,6 +152,34 @@ def render_yaml_scope():
             '<p><label><input type="checkbox" name="consent" value="yes" required> I authorize these exact paths and a Bridge-only restart.</label></p>'
             '<button type="submit">Save &amp; restart Bridge</button></form></section>')
 
+def render_pairing():
+    from pairing import form, panel_url
+    from setup_wizard import stored_options
+    link=""
+    try:
+        url=panel_url(stored_options().get("control_panel_url",""))
+        if url:link='<p><a href="'+escape(url)+'" target="_blank" rel="noopener noreferrer">Open HA Control in ChatGPT</a></p>'
+    except BridgeError:pass
+    info=form()
+    if info is None:return '<p>Start the remote connection first. Then return here to pair with your account.</p>'+link
+    return ('<p>Transport: '+escape(info["mode"])+' · Read scope: '+escape(info["read_scope"])+' · Local writes: '+("enabled, exact approval required" if info["writes_enabled"] else "disabled")+'</p>'
+            '<p>Export one private connection bundle, then paste it in the authenticated HA Control panel. No Tailscale key is included. This does not enable writes or install the ChatGPT plugin.</p>'+link+
+            '<form method="post" action="./pairing" autocomplete="off">'
+            '<input type="hidden" name="nonce" value="'+escape(info["nonce"])+'">'
+            '<p><label><input type="checkbox" name="consent" value="yes" required> I authorize exporting my existing Bridge bearer token. I will paste it only into my own authenticated HA Control panel and clear the clipboard afterwards.</label></p>'
+            '<button type="submit">Export connection bundle</button></form>')
+
+def render_pairing_export(bundle,nonce):
+    return ('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            '<title>Private connection bundle</title><style>body{font:16px system-ui;margin:20px;max-width:760px}textarea{width:100%;box-sizing:border-box}button{padding:10px;margin:6px}</style>'
+            '<h1>Private connection bundle</h1><p>This contains your existing long-lived Bridge token. Do not send it in chat, email or screenshots. The export confirmation was one-time; the credential itself does not expire here.</p>'
+            '<textarea id="bundle" rows="5" readonly autocomplete="off" spellcheck="false">'+escape(bundle)+'</textarea>'
+            '<button id="copy" type="button">Copy bundle</button><button id="clear" type="button">Clear</button><p id="message" role="status"></p><p><a href="./">Return to Control Panel</a></p>'
+            '<script nonce="'+escape(nonce)+'">"use strict";const f=document.getElementById("bundle"),m=document.getElementById("message");'
+            'document.getElementById("copy").onclick=async()=>{if(!f.value)return;try{await navigator.clipboard.writeText(f.value);m.textContent="Copied. Paste into your authenticated HA Control panel, then clear the clipboard.";}catch{f.focus();f.select();m.textContent="Select and copy the bundle manually.";}};'
+            'document.getElementById("clear").onclick=()=>{f.value="";m.textContent="Cleared from this page, not from the clipboard or saved settings.";};'
+            'window.addEventListener("pagehide",()=>{f.value="";});</script></html>')
+
 def render(query, nonce=""):
     status = connection()
     label = "Connected" if status["connected"] else status["error"]
@@ -176,6 +204,7 @@ def render(query, nonce=""):
             .replace("{{BRIDGE_VERSION}}", escape(VERSION))
             .replace("{{SETUP_WIZARD}}", render_setup())
             .replace("{{YAML_SCOPE}}", render_yaml_scope())
+            .replace("{{PAIRING}}", render_pairing())
             .replace("{{STATUS}}", escape(label))
             .replace("{{CORE}}", escape(core)).replace("{{COUNTS}}", counts)
             .replace("{{ENTITY_RESULT}}", "<pre>" + escape(value) + "</pre>" if value else "")
@@ -229,6 +258,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.do_setup()
         if self.path == "/yaml-scope":
             return self.do_yaml_scope()
+        if self.path == "/pairing":
+            return self.do_pairing()
         if self.path != "/approve" or self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/x-www-form-urlencoded":
             return self.send_payload(400, "Invalid local approval")
         try:
@@ -244,6 +275,24 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_payload(200, '<!doctype html><meta charset="utf-8"><p>Decision recorded. <a href="./">Return to Bridge</a></p>', "text/html; charset=utf-8")
         except (ValueError,UnicodeError,BridgeError):
             return self.send_payload(400, "Invalid or expired local approval")
+
+    def do_pairing(self):
+        if self.client_address[0]!=INGRESS_IP or self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/x-www-form-urlencoded":
+            return self.send_payload(403,"Invalid local pairing")
+        try:
+            if len(self.headers.get_all("Content-Length",[]))!=1:raise ValueError()
+            size=int(self.headers["Content-Length"])
+            if not 0<size<=1024:raise ValueError()
+            body=self.rfile.read(size)
+            if len(body)!=size:raise ValueError()
+            fields=parse_qs(body.decode("utf-8"),strict_parsing=True,max_num_fields=2)
+            if set(fields)!={"nonce","consent"} or any(len(v)!=1 for v in fields.values()):raise ValueError()
+            from pairing import export
+            bundle=export({k:v[0] for k,v in fields.items()})
+            nonce=secrets.token_urlsafe(24)
+            return self.send_payload(200,render_pairing_export(bundle,nonce),"text/html; charset=utf-8",nonce=nonce)
+        except (ValueError,TypeError,UnicodeError,BridgeError):
+            return self.send_payload(400,"Invalid or expired local pairing confirmation")
 
     def do_yaml_scope(self):
         if self.client_address[0] != INGRESS_IP or self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/x-www-form-urlencoded":

@@ -59,7 +59,7 @@ def fresh(options):
         "remote_yaml_write_files":[],"tailscale_managed":False,
         "tailscale_hostname":"ha-control-bridge","tailscale_auth_key":"",
     }
-    variable={"remote_extended_read","remote_read_scope","remote_yaml_files"}
+    variable={"remote_extended_read","remote_read_scope","remote_yaml_files","control_panel_url"}
     return (set(options)<=set(expected)|variable
         and all(options.get(k,v)==v for k,v in expected.items())
         and options.get("remote_extended_read",False) in (True,False)
