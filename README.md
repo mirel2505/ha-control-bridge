@@ -6,15 +6,13 @@
 
 A Home Assistant app (add-on) in development, designed to connect HA Control and ChatGPT to Home Assistant without making a particular tunnel provider mandatory.
 
-## Status: 0.4.2-dev.1
+## Version 0.5.0
 
-Experimental local connection and discovery scaffold. The local Ingress interface checks Core through the Supervisor API, counts entities and reads selected sensor, binary sensor and climate states. No user token input is needed for this local adapter. Installation and live behavior remain unverified.
+The Bridge connects HA Control 3.2.0 to Home Assistant through a separately configured endpoint. Its remote listener, extended reads and writes are disabled by default. When enabled by the owner, writes are restricted to configured entities and YAML files and require approval in local Ingress. The Home Assistant configuration mount is writable for those operations. Use the existing configuration when updating.
 
-An experimental separate read-only MCP listener is implemented, disabled by default. An opt-in dedicated userspace Tailscale node and assisted setup are implemented as a candidate. Actual routing, build, enrollment and interoperability need tests. Other remote providers use an external trusted TLS proxy. Remote writes, HA installation and restore are not yet implemented or validated. HA Control 3.0.3 remains independent. The repository is intended for public experimental distribution. No GitHub token is required when it is public.
+## Install in Home Assistant
 
-## Install in Home Assistant (experimental)
-
-> **Development preview.** CI checks passed for 0.4.0-dev.1; installation on a live Supervisor and remote connectivity are not yet validated. Start in local-only mode. Do not enable Funnel or expose port 8100 until validation is complete.
+The add-on retains its experimental status. The Bridge unit suite and Docker build passed. Installation on the owner's Supervisor, file permissions and a full restore require live verification.
 
 [![Add repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fmirel2505%2Fha-control-bridge)
 

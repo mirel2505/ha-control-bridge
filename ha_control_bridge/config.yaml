@@ -1,7 +1,7 @@
 name: HA Control Bridge
-version: "0.5.0-dev.1"
+version: "0.5.0"
 slug: ha_control_bridge
-description: Local read-only connection and setup diagnostics
+description: Local diagnostics, scoped reads and owner-approved changes
 arch:
   - amd64
   - aarch64

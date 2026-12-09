@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- Adds opt-in extended and scoped YAML reads for HA Control 3.2.0.
+- Adds allowlisted entity and YAML change plans with local Ingress approval. YAML changes use local backups and validation.
+- Keeps remote access and writes disabled by default.
+
 ## 0.4.2-dev.1
 - Local Ingress token generator using browser cryptographic randomness (256 bits).
 - Copy button with manual selection fallback; no token transmission, persistence or automatic activation.

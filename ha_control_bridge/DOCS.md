@@ -1,13 +1,9 @@
-# Development build 0.4.2-dev.1
+# HA Control Bridge 0.5.0
 
-Experimental build; local-only by default. The app uses Supervisor's injected SUPERVISOR_TOKEN and the fixed internal Core API proxy to issue GET requests only. The application-level allowlist is narrower than the underlying Supervisor credential; this is not a claim that the token itself is read-only. No arbitrary URLs or service calls, no config-folder mount or host network; optional MCP host port is disabled by default. Do not expose the Ingress listener externally.
+The local Ingress panel uses the internal Supervisor Core proxy for diagnostics. Configure the separate remote listener, allowed entities and YAML files in the add-on settings. Remote reads and writes are opt-in. Write plans require separate, local owner approval. With this release the Home Assistant configuration mount is writable by the add-on process, subject to its filesystem permissions and path checks.
 
-## Development installation
+Add the repository through the Home Assistant App Store using the link in the repository README. Existing installations can update the add-on from the same repository. The app starts manually. Validate installation, connectivity and allowed file permissions on your own Supervisor.
 
-Add the public repository through the Home Assistant App Store (see the installation button in the root README). Prefer an isolated development instance; leave remote access disabled. The app is experimental and manual-start. Build and installation tests on amd64/aarch64 are pending.
-
-Open Web UI should display connection diagnostics, Core version, entity counts and a limited sensor lookup. A separate experimental MCP endpoint is disabled by default; see docs/transports.md in the repository before configuring it. Existing HA Control 3.0.3 is unaffected.
-
-Dedicated Tailscale enrollment and Funnel are opt-in; see docs/setup.md. Startup reads options and drops root before listeners open. No kernel tunnel or host networking is requested. Container and live installation tests remain pending.
+Dedicated Tailscale enrollment and Funnel are opt-in; see docs/setup.md. Startup reads options and drops root before listeners open. No kernel tunnel or host networking is requested. The Docker build passed. Live installation and restore need separate verification.
 
 The local Ingress panel has a secure browser-side token generator and copy button. Generation does not save, rotate or enable the configured token. Paste the generated token into remote_token in Configuration and save explicitly.
