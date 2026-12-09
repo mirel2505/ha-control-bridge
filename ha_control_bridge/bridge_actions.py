@@ -36,7 +36,10 @@ def operation(settings,args,read=read_core):
     if not isinstance(args,dict) or set(args)-{"entity_id","service","value"} or not {"entity_id","service"}<=set(args):
         raise BridgeError("INVALID_ARGUMENTS")
     entity,service=args["entity_id"],args["service"]
-    if not isinstance(entity,str) or entity not in settings["write_entities"] or not isinstance(service,str) or service not in RULES or not entity.startswith(service.split(".")[0]+"."):
+    approved_scope = settings.get("write_scope")=="approved" and settings.get("read_scope")=="all"
+    if (not isinstance(entity,str) or not ALL_ENTITY.fullmatch(entity) or safe_text(entity)==REDACTED
+            or (not approved_scope and entity not in settings["write_entities"])
+            or not isinstance(service,str) or service not in RULES or not entity.startswith(service.split(".")[0]+".")):
         raise BridgeError("OPERATION_NOT_ALLOWED")
     row=read("states/"+entity)
     if not isinstance(row,dict) or row.get("entity_id")!=entity or not isinstance(row.get("state"),str) or row["state"] in {"unknown","unavailable"}:
