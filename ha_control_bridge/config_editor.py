@@ -10,9 +10,10 @@ from urllib.error import HTTPError, URLError
 from bridge import BridgeError, BASE, NoRedirect
 from extended_read import safe_text, REDACTED
 from managed_files import save_record, load_record, record_digest
+import metadata_editor
 
 BACKUPS=Path("/data/ha-control-config-backups")
-DOMAINS=("automation","script","scene")
+DOMAINS=("automation","script","scene",*metadata_editor.DOMAINS)
 ID=re.compile(r"[a-z0-9_][a-z0-9_-]{0,119}\Z")
 ENTITY=re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}\Z")
 STATE=re.compile(r"(?:on|off|open|closed|heat|cool|idle|unknown|unavailable|home|not_home|[-+]?\d+(?:\.\d+)?)\Z")
@@ -26,6 +27,7 @@ def enabled(settings):
     return settings.get("writes_enabled") is True and settings.get("read_scope")=="all" and settings.get("write_scope")=="approved" and settings.get("config_writes") is True
 
 def target(domain,id):
+    if domain in metadata_editor.DOMAINS:return metadata_editor.target(domain,id)
     if domain not in DOMAINS or not isinstance(id,str) or not ID.fullmatch(id) or safe_text(id)==REDACTED:invalid()
 
 def keys(v,allowed,required=()):
@@ -82,6 +84,7 @@ def paired(v,a,b):
 
 def normalize(domain,id,value):
     target(domain,id)
+    if domain in metadata_editor.DOMAINS:return metadata_editor.normalize(domain,id,value)
     if not isinstance(value,dict):invalid()
     v=copy.deepcopy(value)
     if "id" in v:
@@ -108,8 +111,12 @@ def normalize(domain,id,value):
     if len(json.dumps(v,ensure_ascii=False,allow_nan=False).encode())>6000:invalid()
     return v
 
-def request(domain,id,method="GET",value=None,token=None,opener=None):
+def request(domain,id,method="GET",value=None,token=None,opener=None,prior=None):
     target(domain,id)
+    if domain in metadata_editor.DOMAINS:
+        if method=="GET":return metadata_editor.read(domain,id)
+        if method=="POST" and prior is not None:return metadata_editor.update(domain,id,prior,value)
+        invalid()
     if method not in ("GET","POST","DELETE"):invalid()
     token=os.environ.get("SUPERVISOR_TOKEN") if token is None else token
     if not token:raise BridgeError("SUPERVISOR_TOKEN_MISSING")
@@ -142,7 +149,7 @@ def operation(settings,args,io=request):
     keys(args,("domain","config_id","operation","configuration"),("domain","config_id","operation"))
     domain,id,a=args["domain"],args["config_id"],args["operation"]
     target(domain,id)
-    if a not in ("create","update","delete") or ("configuration" in args)==(a=="delete"):invalid()
+    if a not in ("create","update","delete") or ("configuration" in args)==(a=="delete") or domain in metadata_editor.DOMAINS and a!="update":invalid()
     desired=None
     if a!="delete":
         raw=args["configuration"]
@@ -173,7 +180,8 @@ def apply(settings,op,id,io=request,backups=BACKUPS):
     if operation(settings,args,io)!=op:raise BridgeError("STATE_CHANGED")
     try:save_record(backups,id,op)
     except OSError:raise BridgeError("BACKUP_FAILED") from None
-    io(domain,key,"DELETE" if a=="delete" else "POST",op["desired"])
+    if domain in metadata_editor.DOMAINS:io(domain,key,"POST",op["desired"],prior=op["prior"])
+    else:io(domain,key,"DELETE" if a=="delete" else "POST",op["desired"])
     observed=read_config(settings,{"domain":domain,"config_id":key},io)["configuration"]
     if observed!=op["desired"]:raise BridgeError("WRITE_UNVERIFIED")
     try:save_record(backups,id,{"operation_digest":record_digest(op),"after":observed},True)
