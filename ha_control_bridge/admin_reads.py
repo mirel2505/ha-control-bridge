@@ -1,4 +1,6 @@
 """Filtered administrative inventory. All commands are fixed and read-only."""
+import hashlib
+import json
 import math
 import re
 from bridge import BridgeError
@@ -31,7 +33,7 @@ HELPER_FIELDS=("id","name","icon","min","max","step","mode","unit_of_measurement
 ENERGY_FIELDS=frozenset(("energy_sources","device_consumption","device_consumption_water","type","name","flow_from","flow_to","stat_energy_from","stat_energy_to","stat_cost","stat_compensation","stat_consumption","stat_rate","entity_energy_price","entity_energy_price_from","entity_energy_price_to","number_energy_price","number_energy_price_from","number_energy_price_to","cost_adjustment_day","config_entry_solar_forecast","included_in_stat"))
 CONFIG_FIELDS=frozenset(("id","alias","mode","max","max_exceeded","initial_state","trigger","triggers","condition","conditions","action","actions","sequence","platform","entity_id","device_id","domain","type","event_type","from","to","above","below","for","hours","minutes","seconds","at","before","after","weekday","enabled","service","target","data","value","temperature","hvac_mode","brightness","percentage","option","state","delay","choose","default","if","then","else","parallel","repeat","count","while","until","name","entities"))
 CONFIG_ID=re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,149}\Z")
-DATASETS=tuple(REGISTRIES)+tuple(k for k in SUPERVISOR if k!="apps")+("dashboard_config","helpers","helper_configs","energy","automation_config","script_config","scene_config")
+DATASETS=tuple(REGISTRIES)+tuple(k for k in SUPERVISOR if k!="apps")+("dashboard_config","helpers","helper_configs","energy","automation_config","script_config","scene_config","catalog_snapshot")
 DASH_ID=re.compile(r"[a-z0-9_-]{1,80}\Z")
 IDENTIFIER=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,179}\Z")
 
@@ -107,12 +109,67 @@ def response_data(value):
     if not isinstance(data,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
     return data
 
+def catalog_snapshot(ws,read):
+    """Bounded, filtered metadata snapshot. No state values or raw config hashes."""
+    def digest(value):
+        return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False).encode()).hexdigest()
+    def identifier(value,pattern=IDENTIFIER):
+        return isinstance(value,str) and pattern.fullmatch(value) and not SECRET.search(value)
+    def rows(value):
+        if not isinstance(value,list) or len(value)>4000 or any(not isinstance(row,dict) for row in value):
+            raise BridgeError("CATALOG_SNAPSHOT_UNVERIFIED")
+        return value
+    def indexed(value,key,pattern=IDENTIFIER):
+        out={}
+        for row in rows(value):
+            v=row.get(key)
+            if not isinstance(v,str) or not v:raise BridgeError("CATALOG_SNAPSHOT_UNVERIFIED")
+            if not identifier(v,pattern):continue
+            if v in out:raise BridgeError("CATALOG_SNAPSHOT_UNVERIFIED")
+            out[v]=row
+        return out
+    registry=indexed(ws(ADMIN_COMMANDS["entities"],{}),"entity_id",ALL_ENTITY)
+    runtime=indexed(read("states"),"entity_id",ALL_ENTITY)
+    devices=indexed(ws(ADMIN_COMMANDS["devices"],{}),"id")
+    entries=indexed(ws(ADMIN_COMMANDS["integrations"],{}),"entry_id")
+    config=read("config")
+    if not isinstance(config,dict) or not isinstance(config.get("components"),list) or len(config["components"])>5000 or any(not isinstance(x,str) for x in config["components"]):
+        raise BridgeError("CATALOG_SNAPSHOT_UNVERIFIED")
+    result=[];seen=set()
+    def add(category,key,id,name,meta):
+        identity=digest([category,key])
+        if identity in seen or len(result)>=3000:raise BridgeError("CATALOG_SNAPSHOT_UNVERIFIED")
+        seen.add(identity)
+        label=safe_text(name) if isinstance(name,str) else None
+        result.append({"category":category,"key":identity,"id":id,"name":label,"metadata":digest(meta)})
+    for id in sorted(set(registry)|set(runtime)):
+        row=registry.get(id,{})
+        attrs=runtime.get(id,{}).get("attributes",{})
+        if not isinstance(attrs,dict):raise BridgeError("CATALOG_SNAPSHOT_UNVERIFIED")
+        stable=row.get("id")
+        key=["registry",stable] if isinstance(stable,str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,180}",stable) else ["entity",id]
+        name=row.get("name") or row.get("original_name") or attrs.get("friendly_name")
+        meta={**projection(row,tuple(k for k in REGISTRIES["entities"] if k not in ("entity_id","name","original_name"))),
+              **projection(attrs,("device_class","state_class","unit_of_measurement","supported_features"))}
+        add("entities",key,id,name,meta)
+        if id.startswith("automation."):add("automations",key,id,name,meta)
+    for id,row in sorted(devices.items()):
+        add("devices",id,id,row.get("name_by_user") or row.get("name"),projection(row,tuple(k for k in REGISTRIES["devices"] if k not in ("id","name","name_by_user"))))
+    for id,row in sorted(entries.items()):
+        add("integrations",["entry",id],id,row.get("title"),projection(row,tuple(k for k in REGISTRIES["integrations"] if k not in ("entry_id","title"))))
+    for component in sorted(set(config["components"])):
+        if identifier(component):add("integrations",["component",component],component,component,{"kind":"loaded_component"})
+    return {"dataset":"catalog_snapshot","items":result,"filtered":True,"scope":"filtered_metadata_only","automation_configs_included":False}
+
 def admin_read(settings,args,ws=local_ws,read=request):
     if not settings.get("extended_read") or settings.get("read_scope")!="all":
         raise BridgeError("OPERATION_NOT_ALLOWED")
     if not isinstance(args,dict) or not isinstance(args.get("dataset"),str) or args["dataset"] not in DATASETS:
         raise BridgeError("INVALID_ARGUMENTS")
     dataset=args["dataset"]
+    if dataset=="catalog_snapshot":
+        if set(args)!={"dataset"}:raise BridgeError("INVALID_ARGUMENTS")
+        return catalog_snapshot(ws,read)
     extra={"dashboard_config":("dashboard",),"helper_configs":("helper_type",),"automation_config":("entity_id",),"script_config":("entity_id",),"scene_config":("entity_id",)}
     if dataset in DETAIL_DATASETS:extra[dataset]=("registry_id",)
     offset,limit=page(args,("dataset",*extra.get(dataset,())))

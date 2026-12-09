@@ -24,6 +24,21 @@ class AdminTests(unittest.TestCase):
                 self.assertNotIn("synthetic-private",json.dumps(result))
                 self.assertEqual(admin_read(SETTINGS,{"dataset":dataset,"offset":1,"limit":1},ws)["items"][0][key],"demo.two")
                 self.assertEqual(ws.call_args.args[1],{})
+    def test_catalog_snapshot_filters_secrets_and_refuses_partial_or_duplicate_sources(self):
+        def ws(cmd,args):
+            return {"config/entity_registry/list":[{"entity_id":"sensor.demo","id":"stable123","name":"Demo","options":{"token":"synthetic-private"}},{"entity_id":"sensor.api_key","name":"secret"}],"config/device_registry/list":[{"id":"device1","name":"Device","identifiers":[["serial","synthetic-private"]]}],"config_entries/get":[{"entry_id":"entry1","title":"Entry","domain":"demo","data":{"password":"synthetic-private"}}]}[cmd]
+        def read(path):
+            return [{"entity_id":"sensor.demo","state":"synthetic-private","attributes":{"unit_of_measurement":"°C"}},{"entity_id":"automation.demo","state":"on","attributes":{"friendly_name":"Auto"}}] if path=="states" else {"components":["demo"],"latitude":45,"token":"synthetic-private"}
+        a=admin_read(SETTINGS,{"dataset":"catalog_snapshot"},ws,read)
+        self.assertEqual(len(a["items"]),6)
+        self.assertFalse(a["automation_configs_included"])
+        self.assertNotIn("synthetic-private",json.dumps(a))
+        self.assertNotIn("sensor.api_key",json.dumps(a))
+        self.assertEqual(a,admin_read(SETTINGS,{"dataset":"catalog_snapshot"},ws,read))
+        with self.assertRaisesRegex(BridgeError,"CATALOG_SNAPSHOT_UNVERIFIED"):
+            admin_read(SETTINGS,{"dataset":"catalog_snapshot"},ws,lambda path:read(path)*2 if path=="states" else read(path))
+        with self.assertRaises(BridgeError):admin_read(SETTINGS,{"dataset":"catalog_snapshot","limit":1},ws,read)
+        with self.assertRaises(BridgeError):admin_read({**SETTINGS,"read_scope":"selected"},{"dataset":"catalog_snapshot"},ws,read)
     def test_exact_registry_detail_and_fail_closed(self):
         for dataset,key in (("entities","entity_id"),("devices","id"),("areas","area_id"),("floors","floor_id"),("labels","label_id")):
             identifier="sensor.demo" if dataset=="entities" else "demo"
