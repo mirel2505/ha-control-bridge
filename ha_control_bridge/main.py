@@ -12,11 +12,14 @@ import yaml_broker
 import yaml_editor
 import managed_files
 import config_editor
+from bridge_actions import PLANS
+from system_journal import Journal
 from bridge import Handler, Server
 from mcp_server import RemoteServer, PORT, validate_settings
 from tailscale_provider import DedicatedNode, TunnelError, STATE_DIR, node_host
 
 OPTIONS = Path("/data/options.json")
+SYSTEM_DIR = Path("/data/ha-control-system-journal")
 
 
 def read_options():
@@ -81,6 +84,19 @@ def prepare_and_drop(raw):
         except (OSError,RuntimeError):
             raw["remote_config_writes_enabled"]=False
             print("Bridge config backup directory unavailable",flush=True)
+    if raw.get("remote_system_writes_enabled") is True or SYSTEM_DIR.exists() or SYSTEM_DIR.is_symlink():
+        try:
+            try:
+                SYSTEM_DIR.mkdir(mode=0o700)
+                os.chown(SYSTEM_DIR,user.pw_uid,user.pw_gid,follow_symlinks=False)
+            except FileExistsError:pass
+            meta=SYSTEM_DIR.lstat()
+            if not stat.S_ISDIR(meta.st_mode) or meta.st_uid!=user.pw_uid or meta.st_gid!=user.pw_gid or stat.S_IMODE(meta.st_mode)!=0o700:
+                raise RuntimeError("UNSAFE_SYSTEM_JOURNAL_DIRECTORY")
+        except (OSError,RuntimeError):
+            raw["remote_system_writes_enabled"]=False
+            raw["remote_writes_enabled"]=False
+            print("Bridge system journal unsafe; remote writes disabled",flush=True)
     os.setgroups([])
     os.setgid(user.pw_gid)
     os.setuid(user.pw_uid)
@@ -209,6 +225,12 @@ def main():
     except BaseException:
         if broker:broker.close()
         raise
+    if raw.get("remote_system_writes_enabled") is True or SYSTEM_DIR.exists() or SYSTEM_DIR.is_symlink():
+        try:PLANS.attach_system_journal(Journal(SYSTEM_DIR))
+        except (OSError,bridge.BridgeError,ValueError):
+            raw["remote_system_writes_enabled"]=False
+            raw["remote_writes_enabled"]=False
+            print("Bridge system journal unavailable; remote writes disabled",flush=True)
     local = Server(("0.0.0.0", 8099), Handler)
     stop = threading.Event()
     worker = threading.Thread(target=run_remote, args=(raw, stop), daemon=True)

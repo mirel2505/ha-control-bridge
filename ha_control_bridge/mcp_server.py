@@ -12,6 +12,7 @@ from bridge_actions import PLANS, RULES, write_scope
 from yaml_editor import file_scope, read_exact
 import managed_files
 import config_editor
+import system_operations
 from core_reads import core_read, DATASETS
 from admin_reads import admin_read, DATASETS as ADMIN_DATASETS
 
@@ -71,7 +72,7 @@ def validate_settings(raw):
     return {"enabled": True, "provider": provider, "token": token,
             "host": host, "entities": frozenset(e for e in entities if ENTITY.fullmatch(e)),
             "extended_entities": frozenset(entities), "extended_read": extended, "core_reads":extended,
-            "read_scope": scope, "yaml_files": files,"writes_enabled":writes,"write_scope":write_mode,"managed_files":raw.get("remote_managed_files_enabled") is True,"config_writes":raw.get("remote_config_writes_enabled") is True,"write_entities":write_entities,"yaml_write_files":yaml_write_files}
+            "read_scope": scope, "yaml_files": files,"writes_enabled":writes,"write_scope":write_mode,"managed_files":raw.get("remote_managed_files_enabled") is True,"config_writes":raw.get("remote_config_writes_enabled") is True,"system_writes":raw.get("remote_system_writes_enabled") is True,"write_entities":write_entities,"yaml_write_files":yaml_write_files}
 
 
 def authorized(settings, authorization, host, origin):
@@ -132,6 +133,8 @@ def definitions(settings=None):
             base += [tool("bridge_read_editable_config","Read only the exact validated editable configuration subset",config_target,("domain","config_id")),
                      write_tool("bridge_prepare_config_change","Prepare an exact reversible configuration change",{**config_target,"operation":{"type":"string","enum":["create","update","delete"]},"configuration":{"type":"string"}},("domain","config_id","operation")),
                      write_tool("bridge_prepare_config_restore","Prepare restoration of a verified configuration backup",{"backup_id":{"type":"string"}},("backup_id",))]
+        if PLANS.system_enabled(settings):
+            base += [write_tool("bridge_prepare_system_action","Prepare an exact system operation for local owner approval; interruptions require manual reconciliation",{"action":{"type":"string","enum":list(system_operations.ACTIONS)},"target":{"type":"string"},"recovery_backup":{"type":"string"}},("action",),True)]
         if managed_files.enabled(settings):
             base += [write_tool("bridge_prepare_file_change","Prepare a managed YAML file or empty directory change for exact local approval",{"action":{"type":"string","enum":list(managed_files.ACTIONS)},"path":{"type":"string"},"destination":{"type":"string"},"sha256":{"type":"string"},"content":{"type":"string"}},("action","path")),
                      write_tool("bridge_prepare_file_restore","Prepare restoration of a verified managed file backup",{"backup_id":{"type":"string"}},("backup_id",))]
@@ -200,6 +203,8 @@ def dispatch(message, settings, state_reader=entity_state, status_reader=connect
                 result=tool_result(config_editor.read_config(settings,args))
             elif config_editor.enabled(settings) and name in {"bridge_prepare_config_change","bridge_prepare_config_restore"}:
                 result=tool_result(PLANS.prepare_config(settings,args,name=="bridge_prepare_config_restore"))
+            elif PLANS.system_enabled(settings) and name=="bridge_prepare_system_action":
+                result=tool_result(PLANS.prepare_system(settings,args))
             elif managed_files.enabled(settings) and name in {"bridge_prepare_file_change","bridge_prepare_file_restore"}:
                 result=tool_result(PLANS.prepare_managed(settings,args,name=="bridge_prepare_file_restore"))
             elif settings.get("writes_enabled") and name=="bridge_prepare_change":

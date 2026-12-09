@@ -116,9 +116,32 @@ def write_core(op,token=None,opener=None):
 
 class Plans:
     def __init__(self,clock=time.time):
-        self.clock=clock; self.lock=threading.RLock(); self.rows={}
+        self.clock=clock; self.lock=threading.RLock(); self.rows={}; self.system_journal=None
+    def _system_row(self,record):
+        return {"id":record["id"],"nonce":secrets.token_urlsafe(32),"stage":record["stage"],"expires":int(self.clock())+TTL,
+                "operation":{"kind":"system",**record["operation"],"recovered":True},"observed":record["observed"]}
+    def attach_system_journal(self,journal):
+        # Startup only: local approvals are never persisted or replayed.
+        with self.lock:
+            if self.rows or self.system_journal is not None:raise BridgeError("SYSTEM_JOURNAL_UNAVAILABLE")
+            journal.recover()
+            recovered=[self._system_row(record) for record in journal.unresolved()]
+            self.rows.update({r["id"]:r for r in recovered})
+            self.system_journal=journal
+    def system_enabled(self,settings):
+        import system_operations
+        return self.system_journal is not None and system_operations.enabled(settings)
+    def prepare_system(self,settings,args):
+        import system_operations
+        if not self.system_enabled(settings):raise BridgeError("WRITE_DISABLED")
+        args=system_operations.parse(args)
+        prior=system_operations.inspect(args)
+        return self._save({"kind":"system",**args,"prior":prior})
     def _row(self,id):
-        if not isinstance(id,str) or not ID.fullmatch(id) or id not in self.rows:raise BridgeError("PLAN_NOT_FOUND")
+        if not isinstance(id,str) or not ID.fullmatch(id):raise BridgeError("PLAN_NOT_FOUND")
+        if id not in self.rows:
+            if self.system_journal is None:raise BridgeError("PLAN_NOT_FOUND")
+            return self._system_row(self.system_journal.status(id))
         row=self.rows[id]
         if row["stage"] in {"pending","approved"} and row["expires"]<=self.clock():row["stage"]="expired"
         return row
@@ -167,6 +190,9 @@ class Plans:
             if row["stage"]=="pending" and decision in {"approve","reject"}:
                 row["stage"]="approved" if decision=="approve" else "failed"
             elif row["stage"]=="uncertain" and decision=="acknowledge":
+                if row["operation"].get("kind")=="system":
+                    if self.system_journal is None:raise BridgeError("SYSTEM_JOURNAL_UNAVAILABLE")
+                    self.system_journal.acknowledge(id)
                 row["stage"]="acknowledged_uncertain"
             else:raise BridgeError("PLAN_CONSUMED")
             row["nonce"]=secrets.token_urlsafe(32)
@@ -181,6 +207,23 @@ class Plans:
             row["stage"]="running"
         stage="failed"
         try:
+            if op["kind"]=="system":
+                import system_operations
+                if not self.system_enabled(settings):raise BridgeError("WRITE_DISABLED")
+                args={k:v for k,v in op.items() if k not in {"kind","prior"}}
+                if system_operations.inspect(args)!=op["prior"]:raise BridgeError("STATE_CHANGED")
+                if row["expires"]<=self.clock():raise BridgeError("PLAN_EXPIRED")
+                self.system_journal.begin(id,args)
+                stage="uncertain"
+                try:
+                    final_stage,observed=system_operations.dispatch(args,id)
+                except BridgeError:
+                    self.system_journal.finish(id,"uncertain",None)
+                    raise
+                self.system_journal.finish(id,final_stage,observed)
+                stage=final_stage
+                with self.lock:row["observed"]=observed
+                return {**self._safe(row),"stage":stage}
             if op["kind"] in {"yaml","managed_file","configuration"}:
                 import yaml_editor
                 import managed_files

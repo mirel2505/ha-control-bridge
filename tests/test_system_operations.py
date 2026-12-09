@@ -89,3 +89,40 @@ class JournalTests(unittest.TestCase):
             j=Journal(d);j.begin(ID,{"action":"backup_full"})
             with self.assertRaisesRegex(BridgeError,"INVALID_ARGUMENTS"):j.finish(ID,"done",{"bad":"x"*5000})
             self.assertEqual(j.status(ID)["stage"],"running")
+
+class SystemPlanTests(unittest.TestCase):
+    def test_exact_approval_recovery_and_no_replay(self):
+        from bridge_actions import Plans
+        from unittest.mock import patch
+        settings={"extended_read":True,"read_scope":"all","writes_enabled":True,"write_scope":"approved","system_writes":True}
+        with tempfile.TemporaryDirectory() as d:
+            plans=Plans();plans.attach_system_journal(Journal(d))
+            with patch.object(s,"inspect",return_value="valid"),patch.object(s,"dispatch",return_value=("uncertain",{"request_accepted":True})) as send:
+                with self.assertRaisesRegex(BridgeError,"WRITE_DISABLED"):plans.prepare_system({**settings,"system_writes":False},{"action":"restart_core"})
+                row=plans.prepare_system(settings,{"action":"restart_core"});id=row["id"]
+                self.assertNotIn("nonce",row)
+                with self.assertRaisesRegex(BridgeError,"CONFIRMATION_REQUIRED"):plans.execute(settings,id)
+                send.assert_not_called()
+                nonce=plans.local_pending()[0]["nonce"]
+                plans.local_decision(id,nonce,"approve")
+                self.assertEqual(plans.execute(settings,id)["stage"],"uncertain")
+                send.assert_called_once_with({"action":"restart_core"},id)
+                restarted=Plans();restarted.attach_system_journal(Journal(d))
+                self.assertEqual(restarted.status(id)["stage"],"uncertain")
+                with self.assertRaisesRegex(BridgeError,"PLAN_BLOCKED"):restarted.prepare_system(settings,{"action":"backup_full"})
+                with self.assertRaisesRegex(BridgeError,"CONFIRMATION_REQUIRED"):restarted.execute(settings,id)
+                restarted.local_decision(id,restarted.local_pending()[0]["nonce"],"acknowledge")
+                self.assertEqual(restarted.status(id)["stage"],"acknowledged_uncertain")
+                send.assert_called_once()
+    def test_stale_preflight_no_intent_no_send(self):
+        from bridge_actions import Plans
+        from unittest.mock import patch
+        settings={"extended_read":True,"read_scope":"all","writes_enabled":True,"write_scope":"approved","system_writes":True}
+        with tempfile.TemporaryDirectory() as d:
+            journal=Journal(d);plans=Plans();plans.attach_system_journal(journal)
+            with patch.object(s,"inspect",side_effect=[{"state":"stopped"},{"state":"started"}]),patch.object(s,"dispatch") as send:
+                row=plans.prepare_system(settings,{"action":"app_start","target":"demo"});id=row["id"]
+                plans.local_decision(id,plans.local_pending()[0]["nonce"],"approve")
+                with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):plans.execute(settings,id)
+                send.assert_not_called()
+                with self.assertRaisesRegex(BridgeError,"PLAN_NOT_FOUND"):journal.status(id)

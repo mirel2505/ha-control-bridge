@@ -84,6 +84,10 @@ class Journal:
             row=db.execute("SELECT operation,stage,observed FROM operations WHERE id=?",(id,)).fetchone()
         if row is None:fail("PLAN_NOT_FOUND")
         return {"id":id,"operation":json.loads(row[0]),"stage":row[1],"observed":json.loads(row[2]) if row[2] is not None else None}
+    def unresolved(self):
+        with self._transaction() as db:
+            rows=db.execute("SELECT id,operation,stage,observed FROM operations WHERE stage IN ('running','uncertain')").fetchall()
+        return [{"id":r[0],"operation":parse(json.loads(r[1])),"stage":r[2],"observed":json.loads(r[3]) if r[3] is not None else None} for r in rows]
     def acknowledge(self,id):
         # Reserved for a future locally authenticated decision; no remote caller.
         with self._transaction() as db:

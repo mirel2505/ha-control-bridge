@@ -20,6 +20,9 @@ PLAN=re.compile(r"[a-f0-9]{32}\Z")
 
 def fail(code):raise BridgeError(code)
 
+def enabled(settings):
+    return settings.get("extended_read") is True and settings.get("read_scope")=="all" and settings.get("writes_enabled") is True and settings.get("write_scope")=="approved" and settings.get("system_writes") is True
+
 def identifier(value,pattern):
     return isinstance(value,str) and pattern.fullmatch(value) is not None and not SECRET.search(value)
 
@@ -97,14 +100,15 @@ def inspect(args,ws=_exchange,send=post,now=None):
 
 def dispatch(args,id,ws=_exchange,send=post,now=None):
     """Call only after durable intent and approval. Never retry transport failures."""
-    op=parse(args); action=op["action"]; now=now or datetime.now(timezone.utc)
+    op=parse(args); action=op["action"]; started=now or datetime.now(timezone.utc)
     if not identifier(id,PLAN):fail("INVALID_ARGUMENTS")
     if action=="backup_full":
         v=send("services/hassio/backup_full?return_response",{"name":"HA Control "+id},timeout=90)
         response=v.get("service_response") if isinstance(v,dict) else None
         slug=response.get("backup") if isinstance(response,dict) else None
         if not identifier(slug,SLUG):fail("BACKUP_UNVERIFIED")
-        observed=backup_info(slug,ws,now)
+        observed=backup_info(slug,ws,now or datetime.now(timezone.utc))
+        if datetime.fromisoformat(observed["date"])<started-timedelta(seconds=60):fail("BACKUP_UNVERIFIED")
         return "done",{"backup":slug,"verification":"service_response_and_inventory",**observed}
     if action.startswith("app_"):
         send("services/hassio/addon_"+action[4:],{"addon":op["target"]})
