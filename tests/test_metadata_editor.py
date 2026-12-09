@@ -114,6 +114,8 @@ class AppOptionTests(unittest.TestCase):
             old=c.read_config(settings,args,io)["configuration"]
             self.assertEqual(old,{"log_level":"info","version":"1.0","allowed_levels":["error","info","warning"]})
             desired={**old,"log_level":"warning"}
+            with self.assertRaisesRegex(BridgeError,"INVALID_CONFIGURATION"):
+                c.operation(settings,{**args,"operation":"update","configuration":json.dumps({**desired,"version":"2.0"})},io)
             op=c.operation(settings,{**args,"operation":"update","configuration":json.dumps(desired)},io)
             self.assertEqual(c.apply(settings,op,"a"*32,io,backups)["configuration"],desired)
             restore=c.restore_operation(settings,{"backup_id":"a"*32},io,backups)
