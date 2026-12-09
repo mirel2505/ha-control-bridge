@@ -10,6 +10,7 @@ from bridge import BridgeError, ENTITY, ALL_ENTITY, Server, VERSION, connection,
 from extended_read import inventory_page, entity_details, yaml_list, yaml_read, yaml_scope
 from bridge_actions import PLANS, RULES, write_scope
 from yaml_editor import file_scope, read_exact
+import managed_files
 
 PROTOCOL = "2025-03-26"
 PORT = 8100
@@ -67,7 +68,7 @@ def validate_settings(raw):
     return {"enabled": True, "provider": provider, "token": token,
             "host": host, "entities": frozenset(e for e in entities if ENTITY.fullmatch(e)),
             "extended_entities": frozenset(entities), "extended_read": extended,
-            "read_scope": scope, "yaml_files": files,"writes_enabled":writes,"write_scope":write_mode,"write_entities":write_entities,"yaml_write_files":yaml_write_files}
+            "read_scope": scope, "yaml_files": files,"writes_enabled":writes,"write_scope":write_mode,"managed_files":raw.get("remote_managed_files_enabled") is True,"write_entities":write_entities,"yaml_write_files":yaml_write_files}
 
 
 def authorized(settings, authorization, host, origin):
@@ -117,6 +118,9 @@ def definitions(settings=None):
             base += [tool("bridge_yaml_read_exact","Read exact explicitly authorized safe YAML file",{"path":{"type":"string"}},("path",)),
                      write_tool("bridge_prepare_yaml_change","Prepare exact YAML replacement with hash and local approval",{"path":{"type":"string"},"sha256":{"type":"string"},"content":{"type":"string"}},("path","sha256","content")),
                      write_tool("bridge_prepare_yaml_restore","Prepare restoration of an exact path-bound YAML backup",{"backup_id":{"type":"string"}},("backup_id",))]
+        if managed_files.enabled(settings):
+            base += [write_tool("bridge_prepare_file_change","Prepare a managed YAML file or empty directory change for exact local approval",{"action":{"type":"string","enum":list(managed_files.ACTIONS)},"path":{"type":"string"},"destination":{"type":"string"},"sha256":{"type":"string"},"content":{"type":"string"}},("action","path")),
+                     write_tool("bridge_prepare_file_restore","Prepare restoration of a verified managed file backup",{"backup_id":{"type":"string"}},("backup_id",))]
     return base
 
 
@@ -174,6 +178,8 @@ def dispatch(message, settings, state_reader=entity_state, status_reader=connect
                 result=tool_result(read_exact(settings,args["path"]))
             elif settings.get("writes_enabled") and settings.get("yaml_write_files") and name in {"bridge_prepare_yaml_change","bridge_prepare_yaml_restore"}:
                 result=tool_result(PLANS.prepare_yaml(settings,args,name=="bridge_prepare_yaml_restore"))
+            elif managed_files.enabled(settings) and name in {"bridge_prepare_file_change","bridge_prepare_file_restore"}:
+                result=tool_result(PLANS.prepare_managed(settings,args,name=="bridge_prepare_file_restore"))
             elif settings.get("writes_enabled") and name=="bridge_prepare_change":
                 result=tool_result(PLANS.prepare(settings,args))
             elif settings.get("writes_enabled") and name in {"bridge_change_status","bridge_execute_change"} and set(args)=={"id"}:
