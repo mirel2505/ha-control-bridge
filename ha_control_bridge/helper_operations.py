@@ -1,0 +1,143 @@
+"""Fixed native storage-helper CRUD; no arbitrary commands or YAML edits."""
+import hashlib
+import json
+import math
+import re
+from datetime import date, time
+from bridge import BridgeError
+from extended_read import safe_text, REDACTED, SECRET
+
+DOMAINS=("input_number","input_boolean","input_button","input_select","input_datetime","timer","counter")
+ACTIONS=("helper_create","helper_update","helper_delete")
+ID=re.compile(r"[a-z0-9_]{1,120}\Z")
+FIELDS={
+    "input_number":("min","max","step","mode","initial","unit_of_measurement","device_class"),
+    "input_boolean":("initial",),
+    "input_button":(),
+    "input_select":("options","initial"),
+    "input_datetime":("has_date","has_time","initial"),
+    "timer":("duration","restore"),
+    "counter":("minimum","maximum","initial","step","restore"),
+}
+def fail(code="INVALID_CONFIGURATION"):raise BridgeError(code)
+def text(v,limit=120):return isinstance(v,str) and 0<len(v)<=limit and safe_text(v)!=REDACTED
+def number(v):return type(v) in (int,float) and math.isfinite(v) and abs(v)<=1e12
+def integer(v):return number(v) and int(v)==v
+def boolval(v):return type(v) is bool
+def normalize(domain,value):
+    if domain not in DOMAINS or not isinstance(value,dict) or set(value)-{"name","icon",*FIELDS[domain]} or not text(value.get("name"),100):fail()
+    v=dict(value)
+    if "icon" in v and (not isinstance(v["icon"],str) or not re.fullmatch(r"mdi:[a-z0-9-]{1,80}",v["icon"])):fail()
+    if domain=="input_number":
+        v.setdefault("step",1);v.setdefault("mode","slider")
+        if not all(number(v.get(k)) for k in ("min","max","step")) or v["min"]>=v["max"] or v["step"]<1e-9 or v["mode"] not in ("box","slider"):fail()
+        if "initial" in v and (not number(v["initial"]) or not v["min"]<=v["initial"]<=v["max"]):fail()
+        if "unit_of_measurement" in v and not text(v["unit_of_measurement"],40):fail()
+        if "device_class" in v and (not isinstance(v["device_class"],str) or not re.fullmatch(r"[a-z_]{1,50}",v["device_class"])):fail()
+    elif domain=="input_boolean":
+        if "initial" in v and not boolval(v["initial"]):fail()
+    elif domain=="input_select":
+        options=v.get("options")
+        if not isinstance(options,list) or not 1<=len(options)<=20 or not all(text(x,80) for x in options) or len(set(options))!=len(options):fail()
+        if "initial" in v and v["initial"] not in options:fail()
+    elif domain=="input_datetime":
+        v.setdefault("has_date",False);v.setdefault("has_time",False)
+        if not boolval(v["has_date"]) or not boolval(v["has_time"]) or not (v["has_date"] or v["has_time"]):fail()
+        if "initial" in v:
+            s=v["initial"]
+            if not isinstance(s,str):fail()
+            try:
+                if v["has_date"] and v["has_time"]:
+                    if not re.fullmatch(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d",s):fail()
+                    date.fromisoformat(s[:10]);time.fromisoformat(s[11:])
+                elif v["has_date"]:
+                    if not re.fullmatch(r"\d{4}-\d\d-\d\d",s):fail()
+                    date.fromisoformat(s)
+                else:
+                    if not re.fullmatch(r"\d\d:\d\d:\d\d",s):fail()
+                    time.fromisoformat(s)
+            except ValueError:fail()
+    elif domain=="timer":
+        v.setdefault("duration","0:00:00");v.setdefault("restore",False)
+        duration=v["duration"]
+        if not isinstance(duration,str) or not re.fullmatch(r"\d{1,2}:[0-5]\d:[0-5]\d",duration) or not boolval(v["restore"]):fail()
+        h,m,s=duration.split(":");v["duration"]=f"{int(h)}:{m}:{s}"
+    elif domain=="counter":
+        for k,default in (("minimum",None),("maximum",None),("initial",0),("step",1),("restore",True)):v.setdefault(k,default)
+        low,high,initial,step=v["minimum"],v["maximum"],v["initial"],v["step"]
+        if not integer(initial) or not integer(step) or step<=0 or not boolval(v["restore"]) or any(x is not None and not integer(x) for x in (low,high)) or (low is not None and initial<low) or (high is not None and initial>high) or (low is not None and high is not None and low>high):fail()
+    if len(json.dumps(v,ensure_ascii=True,separators=(",",":"),allow_nan=False))>1400:fail()
+    return v
+
+def pairs(items):
+    result={}
+    for k,v in items:
+        if k in result:fail()
+        result[k]=v
+    return result
+
+def parse(args):
+    a=args.get("action");t=args.get("target")
+    expected={"action","target"}|({"configuration"} if a!="helper_delete" else set())
+    if a not in ACTIONS or set(args)!=expected or not isinstance(t,str):fail("INVALID_ARGUMENTS")
+    domain,sep,id=t.partition(".")
+    if domain not in DOMAINS or (a=="helper_create" and sep) or (a!="helper_create" and (not sep or not ID.fullmatch(id) or SECRET.search(id))):fail("INVALID_ARGUMENTS")
+    if a!="helper_delete":
+        c=args["configuration"]
+        if not isinstance(c,str) or len(c)>1500:fail()
+        try:normalize(domain,json.loads(c,object_pairs_hook=pairs))
+        except (ValueError,TypeError,RecursionError):fail()
+    return dict(args)
+
+def collection(domain,ws):
+    rows=ws(domain+"/list",{})
+    if not isinstance(rows,list) or len(rows)>5000:fail("INVALID_UPSTREAM_RESPONSE")
+    result={}
+    for r in rows:
+        if not isinstance(r,dict) or not isinstance(r.get("id"),str) or not ID.fullmatch(r["id"]) or r["id"] in result:fail("INVALID_UPSTREAM_RESPONSE")
+        result[r["id"]]={k:v for k,v in r.items() if k!="id"}
+    return result
+
+def fingerprint(rows):
+    return {"count":len(rows),"identity":hashlib.sha256("\n".join(sorted(rows)).encode()).hexdigest()}
+
+def inspect(op,ws):
+    a,t=op["action"],op["target"];domain,_,id=t.partition(".")
+    rows=collection(domain,ws)
+    if a=="helper_create":
+        desired=normalize(domain,json.loads(op["configuration"]))
+        if any(v.get("name")==desired["name"] for v in rows.values()):fail("HELPER_NAME_EXISTS")
+        return fingerprint(rows)
+    if id not in rows:fail("NOT_FOUND")
+    prior=normalize(domain,rows[id])
+    if a=="helper_update" and prior==normalize(domain,json.loads(op["configuration"])):fail("CONFIG_NO_CHANGE")
+    return {"id":id,"configuration":prior}
+
+def verify(op,prior,receipt,ws):
+    domain,_,target_id=op["target"].partition(".")
+    id=receipt.get("id")
+    if not isinstance(id,str) or not ID.fullmatch(id) or SECRET.search(id) or (target_id and id!=target_id):fail("WRITE_UNVERIFIED")
+    rows=collection(domain,ws)
+    if op["action"]=="helper_delete":
+        if id in rows:fail("WRITE_UNVERIFIED")
+        return {"id":id,"exists":False}
+    if id not in rows:fail("WRITE_UNVERIFIED")
+    if op["action"]=="helper_create" and fingerprint({k:v for k,v in rows.items() if k!=id})!=prior:fail("WRITE_UNVERIFIED")
+    observed=normalize(domain,rows[id])
+    if observed!=normalize(domain,json.loads(op["configuration"])):fail("WRITE_UNVERIFIED")
+    return {"id":id,"exists":True,"configuration":observed}
+
+def dispatch(op,prior,ws,receipt,retry):
+    if prior is None or inspect(op,ws)!=prior:fail("STATE_CHANGED")
+    a=op["action"];domain,_,id=op["target"].partition(".")
+    if a=="helper_create":
+        raw=ws(domain+"/create",normalize(domain,json.loads(op["configuration"])))
+        if not isinstance(raw,dict) or not isinstance(raw.get("id"),str) or not ID.fullmatch(raw["id"]) or SECRET.search(raw["id"]):fail("WRITE_UNVERIFIED")
+        id=raw["id"]
+    elif a=="helper_update":
+        ws(domain+"/update",{domain+"_id":id,**normalize(domain,json.loads(op["configuration"]))})
+    else:
+        ws(domain+"/delete",{domain+"_id":id})
+    evidence={"accepted":True,"id":id}
+    receipt(evidence)
+    return "done",retry(lambda:verify(op,prior,evidence,ws))

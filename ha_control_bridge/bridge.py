@@ -113,6 +113,11 @@ def render_write_plans():
             prior=operation.get("prior",{})
             label="Instalare" if operation["action"]=="marketplace_install" else "Dezinstalare"
             summary='<p><strong>'+label+' Marketplace: '+escape(prior.get("full_name","?"))+'</strong><br>Versiune: '+escape(operation["version"])+' · Domeniu: '+escape(prior.get("domain","?"))+'</p><details><summary>Detalii exacte</summary><pre>'+op+'</pre></details>'
+        elif operation.get("kind")=="system" and operation.get("action") in ("helper_create","helper_update","helper_delete"):
+            labels={"helper_create":"Creare","helper_update":"Modificare","helper_delete":"Ștergere"}
+            label=labels[operation["action"]]
+            warning="<p>ID-ul nou este atribuit de Home Assistant.</p>" if operation["action"]=="helper_create" else "<p>Ștergerea poate afecta automatizări și dashboarduri care folosesc helperul.</p>" if operation["action"]=="helper_delete" else ""
+            summary='<p><strong>'+label+' helper: '+escape(operation["target"])+'</strong></p>'+warning+'<pre>'+op+'</pre>'
         else:
             summary='<pre>'+op+'</pre>'
         if row["stage"]=="pending":
