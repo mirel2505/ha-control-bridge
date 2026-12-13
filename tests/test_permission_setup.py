@@ -88,3 +88,25 @@ class PermissionSetupTests(unittest.TestCase):
         self.options.update(remote_write_scope="selected",remote_writes_enabled=True,remote_write_entities=["switch.demo"])
         with self.assertRaisesRegex(BridgeError,"INVALID_WRITE_SCOPE"):self.save(self.fields("selected",write_entities=""))
         self.assertEqual(self.options["remote_write_entities"],["switch.demo"])
+
+    def test_presets_are_explicit_and_keep_credentials_and_scopes(self):
+        before=self.options.copy()
+        for preset,system in (("read_write",False),("full_access",True),("read",True)):
+            info=p.form(self.request)
+            self.assertTrue(self.save({"nonce":info["nonce"],"consent":"yes","preset":preset}))
+            self.assertEqual(p.effective_preset(self.options),preset)
+            self.assertEqual(self.options["remote_system_writes_enabled"],system)
+            self.assertEqual(self.options["remote_writes_enabled"],preset!="read")
+            for key in ("remote_token","tailscale_auth_key","remote_yaml_files","remote_yaml_write_files","remote_app_option_slugs","control_panel_url"):
+                self.assertEqual(self.options[key],before[key])
+            self.plans=Plans()
+    def test_presets_do_not_migrate_or_escalate_without_consent(self):
+        self.options.update(remote_read_scope="selected",remote_entities=["sensor.demo"],remote_yaml_files=[])
+        info=p.form(self.request)
+        self.assertEqual(info["preset"],"custom")
+        self.assertEqual(self.posts,0)
+        with self.assertRaises(BridgeError):self.save({"nonce":info["nonce"],"consent":"no","preset":"full_access"})
+        self.assertEqual(self.posts,0)
+        self.assertTrue(self.save({"nonce":info["nonce"],"consent":"yes","preset":"full_access"}))
+        self.assertEqual(self.options["remote_read_scope"],"all")
+        self.assertEqual(self.options["remote_yaml_files"],[])

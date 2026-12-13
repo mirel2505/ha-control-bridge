@@ -103,14 +103,20 @@ def render_write_plans():
     cards = []
     for row in PLANS.local_pending():
         identifier, nonce = escape(row["id"]), escape(row["nonce"])
-        op = escape(json.dumps(row["operation"], ensure_ascii=False, indent=2))
+        operation=row["operation"]
+        op = escape(json.dumps(operation, ensure_ascii=False, indent=2))
+        if operation.get("kind")=="system" and operation.get("action")=="install_update":
+            prior=operation.get("prior",{})
+            summary='<p><strong>Actualizare '+escape(operation["target"])+'</strong><br>'+escape(prior.get("installed_version","?"))+' → '+escape(operation["version"])+'<br>Backup înainte de actualizare: '+("Da" if operation["backup"] else "Nu solicitat")+'</p><details><summary>Detalii exacte</summary><pre>'+op+'</pre></details>'
+        else:
+            summary='<pre>'+op+'</pre>'
         if row["stage"]=="pending":
             buttons='<button name="decision" value="approve">Aprobă modificarea exactă</button> <button name="decision" value="reject">Respinge</button>'
         elif row["stage"]=="approved":
             buttons='<p>Aprobată, încă neexecutată. Poți retrage aprobarea.</p><button name="decision" value="reject">Retrage aprobarea</button>'
         else:
             buttons='<p>Verifică rezultatul în Home Assistant. Închiderea manuală nu înseamnă succes și nu repetă operația.</p><button name="decision" value="acknowledge">Am verificat manual — deblochează</button>'
-        cards.append('<div class="panel"><strong>'+escape(row["stage"])+'</strong><p>Plan '+identifier+'</p><pre>'+op+'</pre><form method="post" action="./approve"><input type="hidden" name="id" value="'+identifier+'"><input type="hidden" name="nonce" value="'+nonce+'">'+buttons+'</form></div>')
+        cards.append('<div class="panel"><strong>'+escape(row["stage"])+'</strong><p>Plan '+identifier+'</p>'+summary+'<form method="post" action="./approve"><input type="hidden" name="id" value="'+identifier+'"><input type="hidden" name="nonce" value="'+nonce+'">'+buttons+'</form></div>')
     return '<p>'+str(len(cards))+' cereri care necesită atenție.</p>'+"".join(cards) if cards else "<p>Nu există cereri în așteptare.</p>"
 
 
@@ -181,8 +187,18 @@ def render_permissions():
     def checked(k):return " checked" if info[k] else ""
     choices=[("read_only","Doar citire"),("selected","Acces restricționat"),("approved","Acces complet eligibil · cu aprobare locală")]
     modes="".join('<option value="'+key+'"'+(" selected" if info["mode"]==key else "")+'>'+label+'</option>' for key,label in choices)
-    return ('<section class="panel"><h2>Nivel de acces</h2><p>Politică locală salvată: '+escape(info["read_scope"])+' · Scriere: '+escape(info["mode"])+'</p>'
-            '<p>Nivelul efectiv depinde și de plafonul contului ChatGPT. Acest panou afișează numai politica locală. Fiecare scriere necesită aprobare.</p>'
+    presets=[("read","Read — doar citire"),("read_write","Read/Write — citire și modificare"),("full_access","Full Access — administrare eligibilă")]
+    preset_options=('<option value="" selected disabled>Politică personalizată existentă</option>' if info["preset"]=="custom" else "")+"".join('<option value="'+key+'"'+(" selected" if info["preset"]==key else "")+'>'+label+'</option>' for key,label in presets)
+    primary=('<section class="panel"><h2>Nivel de acces</h2>'
+            '<p>Acces local. Plafonul contului ChatGPT și funcțiile disponibile pot limita accesul efectiv.</p>'
+            '<form method="post" action="./permissions" autocomplete="off">'
+            '<input type="hidden" name="nonce" value="'+escape(info["nonce"])+'">'
+            '<label for="access-preset">Acces ChatGPT</label><select required id="access-preset" name="preset">'+preset_options+'</select>'
+            '<p>Read: citire eligibilă completă. Read/Write: modificări eligibile. Full Access: include operațiuni de sistem. Fiecare scriere necesită aprobare locală. Fișierele și opțiunile sensibile păstrează autorizările existente.</p>'
+            '<p><label><input type="checkbox" name="consent" value="yes" required> Autorizez nivelul ales și repornirea exclusivă a Bridge.</label></p>'
+            '<button type="submit">Salvează accesul</button></form>')
+    return primary+('<details><summary>Politică personalizată (avansat)</summary>'
+            '<p>Citire: '+escape(info["read_scope"])+' · Scriere: '+escape(info["mode"])+'</p>'
             '<form method="post" action="./permissions" autocomplete="off">'
             '<input type="hidden" name="nonce" value="'+escape(info["nonce"])+'">'
             '<label for="write-mode">Acces ChatGPT local</label><select id="write-mode" name="mode">'+modes+'</select>'
@@ -195,7 +211,7 @@ def render_permissions():
             '<textarea id="app-slugs" name="app_slugs" rows="3" maxlength="1700">'+escape("\n".join(info["app_slugs"]))+'</textarea>'
             '<p><small>Never enter passwords or tokens here. Selected mode edits the exact entity list; file permissions are managed separately below. Read-only retains but disables the saved write policy. A running or uncertain operation must be resolved first.</small></p></details>'
             '<p><label><input type="checkbox" name="consent" value="yes" required> Autorizez politica afișată și repornirea exclusivă a Bridge.</label></p>'
-            '<button type="submit">Salvează accesul</button></form></section>')
+            '<button type="submit">Salvează politica avansată</button></form></details></section>')
 
 def render_pairing():
     from pairing import form

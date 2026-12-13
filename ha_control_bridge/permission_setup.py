@@ -13,6 +13,14 @@ TTL=300
 MAX_NONCES=32
 FLAGS={"managed":"remote_managed_files_enabled","config":"remote_config_writes_enabled","system":"remote_system_writes_enabled"}
 MODES=("read_only","selected","approved")
+PRESETS=("read","read_write","full_access")
+
+def effective_preset(options):
+    if options.get("remote_read_scope")!="all":return "custom"
+    if not options.get("remote_writes_enabled"):return "read"
+    if options.get("remote_write_scope")!="approved":return "custom"
+    if not all(options.get(FLAGS[k]) is True for k in ("managed","config")):return "custom"
+    return "full_access" if options.get(FLAGS["system"]) is True else "read_write"
 
 def eligible(options):
     return options.get("remote_enabled") is True and options.get("remote_extended_read") is True and options.get("remote_read_scope") in ("selected","all")
@@ -30,10 +38,33 @@ def form(request=request_self,clock=time.monotonic):
         while len(NONCES)>=MAX_NONCES:del NONCES[next(iter(NONCES))]
         nonce=secrets.token_urlsafe(32)
         NONCES[nonce]=(now+TTL,fingerprint(options))
-        return {"nonce":nonce,"mode":mode,"read_scope":options["remote_read_scope"],"app_slugs":sorted(slugs),"write_entities":sorted(write_scope(options.get("remote_write_entities",[]))),
+        return {"nonce":nonce,"mode":mode,"preset":effective_preset(options),"read_scope":options["remote_read_scope"],"app_slugs":sorted(slugs),"write_entities":sorted(write_scope(options.get("remote_write_entities",[]))),
                 **{k:options.get(v) is True for k,v in FLAGS.items()}}
 
+def save_preset(fields,request=request_self,plans=PLANS,clock=time.monotonic):
+    if not isinstance(fields,dict) or set(fields)!={"nonce","consent","preset"} or not all(isinstance(v,str) for v in fields.values()) or fields["consent"]!="yes" or len(fields["nonce"])!=43 or fields["preset"] not in PRESETS:
+        raise BridgeError("PERMISSION_INVALID_FORM")
+    with LOCK:
+        saved=NONCES.pop(fields["nonce"],None)
+        if saved is None or saved[0]<=clock():raise BridgeError("PERMISSION_CONFIRMATION_EXPIRED")
+        options=stored_options(request)
+        if not eligible(options) or saved[1]!=fingerprint(options):raise BridgeError("SETTINGS_CONFLICT")
+        preset=fields["preset"]
+        # Explicit local consent changes the eligible read/write preset.
+        # Existing credentials, exact file/app scopes and selected IDs are retained.
+        new={**options,"remote_read_scope":"all","remote_writes_enabled":preset!="read"}
+        if preset!="read":
+            new.update(remote_write_scope="approved",remote_managed_files_enabled=True,remote_config_writes_enabled=True,remote_system_writes_enabled=preset=="full_access")
+        if new==options:raise BridgeError("CONFIG_NO_CHANGE")
+        host=new.get("remote_host")
+        if not host and new.get("tailscale_managed") is True and new.get("remote_provider")=="tailscale":host="bridge.example.ts.net"
+        if not validate_settings({**new,"remote_host":host}).get("enabled"):raise BridgeError("INVALID_WRITE_SCOPE")
+        save_with_pause(options,new,request,plans,disabling=preset=="read" and options.get("remote_read_scope")=="all")
+        NONCES.clear()
+        return True
+
 def save(fields,request=request_self,plans=PLANS,clock=time.monotonic):
+    if isinstance(fields,dict) and "preset" in fields:return save_preset(fields,request,plans,clock)
     required={"nonce","consent","mode","app_slugs"}
     if (not isinstance(fields,dict) or not required<=set(fields)<=required|set(FLAGS)|{"write_entities"}
             or not all(isinstance(v,str) for v in fields.values()) or fields["consent"]!="yes"

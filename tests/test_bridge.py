@@ -106,3 +106,22 @@ class SimplifiedPanelTests(unittest.TestCase):
         p=Nav();p.feed(bridge.TEMPLATE)
         self.assertEqual(p.links,["#connection","#permissions","#approvals","#history"])
         self.assertIn('<details class="panel" id="advanced">',bridge.TEMPLATE)
+
+    def test_primary_access_preset_and_exact_update_summary(self):
+        from unittest.mock import patch
+        from bridge_actions import PLANS
+        info={"nonce":"x"*43,"mode":"approved","preset":"read_write","read_scope":"all","managed":True,"config":True,"system":False,"app_slugs":[],"write_entities":[]}
+        with patch("permission_setup.form",return_value=info):
+            html=bridge.render_permissions()
+            self.assertIn('name="preset"',html)
+            self.assertIn('value="read_write" selected',html)
+            self.assertIn('value="full_access"',html)
+            self.assertIn('<details><summary>Politică personalizată (avansat)</summary>',html)
+        row={"id":"a"*32,"nonce":"x"*43,"stage":"pending","operation":{"kind":"system","action":"install_update","target":"update.fixture","version":"2.0","backup":False,"prior":{"installed_version":"1.0"}}}
+        with patch.object(PLANS,"local_pending",return_value=[row]):
+            html=bridge.render_write_plans()
+            self.assertIn("1.0 → 2.0",html)
+            self.assertIn("Actualizare update.fixture",html)
+            self.assertIn("Nu solicitat",html)
+            self.assertIn("Detalii exacte",html)
+            self.assertIn('value="approve"',html)
