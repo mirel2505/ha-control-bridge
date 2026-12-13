@@ -104,9 +104,7 @@ def definitions(settings=None):
          "annotations": {"readOnlyHint": True}}
     ]
     if not (settings or {}).get("extended_read"):
-        if settings and settings.get("extended_read") and settings.get("yaml_raw_read_files"):
-        base += [tool("bridge_yaml_read_exact","Read exact explicitly authorized safe YAML file",{"path":{"type":"string"}},("path",))]
-    return base
+        return base
     def tool(name,description,props,required=()):
         return {"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":list(required),"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False}}
     paging={"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}
@@ -148,6 +146,8 @@ def definitions(settings=None):
         if managed_files.enabled(settings):
             base += [write_tool("bridge_prepare_file_change","Prepare a managed YAML file or empty directory change for exact local approval",{"action":{"type":"string","enum":list(managed_files.ACTIONS)},"path":{"type":"string"},"destination":{"type":"string"},"sha256":{"type":"string"},"content":{"type":"string"}},("action","path")),
                      write_tool("bridge_prepare_file_restore","Prepare restoration of a verified managed file backup",{"backup_id":{"type":"string"}},("backup_id",))]
+    if settings.get("yaml_raw_read_files"):
+        base += [tool("bridge_yaml_read_exact","Read exact explicitly authorized safe YAML file",{"path":{"type":"string"}},("path",))]
     return base
 
 
