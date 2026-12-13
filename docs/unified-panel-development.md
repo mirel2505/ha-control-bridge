@@ -13,3 +13,6 @@ Local read-policy editor uses exact consent, revision fingerprint and existing w
 
 ## Lot 3
 Exact selected write-entity list is editable in local Ingress using existing consent, fingerprint and pause transaction. Read-only and approved modes cannot silently alter selected list; selected mode cannot exceed read scope. A configured local diagnostic selection remains local-only when read scope is narrowed, preventing fallback to stale Site settings. No remote permission-write endpoint.
+
+## Packaging candidate
+Runtime version labels are now 0.7.0 on development/0.7.0 only. Main remains stable 0.6.0. No update offered to users until coordinated release gate passes. Do not copy any live credentials into this public repository.

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.0 — release candidate, not published
+
+- Local optional diagnostics, read policy and selected write targets in Home Assistant Ingress.
+- Retained execution history and opt-in diagnostic sharing with HA Control 3.4.0.
+- Existing credentials and transport options preserved; no new remote approval tool.
+- Candidate requires coordinated private Site update and isolated/live upgrade verification before promotion to main. Not yet available in the HA update channel.
+
 ## 0.6.0 — 9 December 2026
 
 - Guided initial setup, dedicated connection pairing and explicit local permission management; existing connections and options remain separate.
