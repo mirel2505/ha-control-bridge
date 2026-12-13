@@ -14,7 +14,7 @@ from core_reads import _exchange
 from extended_read import safe_text, REDACTED, SECRET
 
 # Bounded read-only retries; never retry the dispatch or treat a failed read as success.
-TRANSIENT_READ={"ADMIN_READ_FAILED","ADMIN_READ_UNAVAILABLE","STATE_UNAVAILABLE","BACKUP_UNVERIFIED","WRITE_UNVERIFIED"}
+TRANSIENT_READ={"CONFIG_READ_FAILED","ADMIN_READ_FAILED","ADMIN_READ_UNAVAILABLE","STATE_UNAVAILABLE","BACKUP_UNVERIFIED","WRITE_UNVERIFIED"}
 def retry_read(probe,attempts=4):
     for i in range(attempts):
         try:return probe()

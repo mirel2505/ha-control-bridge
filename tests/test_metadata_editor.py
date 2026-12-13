@@ -28,6 +28,7 @@ def fixture(domain,id,state):
     def ws(command,args):
         nonlocal live
         calls.append((command,copy.deepcopy(args)))
+        if domain in ("device_registry","entity_registry") and command=="config/area_registry/list":return [{"area_id":"room"}]
         if domain=="dashboard":
             if command=="lovelace/dashboards/list":return [{"url_path":id,"mode":"storage"}]
             if command=="lovelace/config":return copy.deepcopy(live)
@@ -58,6 +59,7 @@ class MetadataEditorTests(unittest.TestCase):
                 ws,calls=fixture(domain,id,old)
                 def io(d,k,method="GET",value=None,prior=None):
                     if method=="GET":return m.read(d,k,ws)
+                    if method=="VALIDATE_REFERENCES":return m.validate_references(d,value,ws)
                     self.assertEqual(method,"POST")
                     return m.update(d,k,prior,value,ws)
                 args={"domain":domain,"config_id":id,"operation":"update","configuration":json.dumps(new)}
@@ -154,3 +156,10 @@ class AppOptionTests(unittest.TestCase):
             self.assertEqual(state,{"log_level":"info","log_format":"plain"})
             for bad in ({**desired,"allowed_formats":["json"]},{**desired,"log_format":"xml"},{**desired,"password":"synthetic"}):
                 with self.assertRaises(BridgeError):c.operation(settings,{**args,"operation":"update","configuration":json.dumps(bad)},io)
+
+class RegistryReferences(unittest.TestCase):
+    def test_missing_and_duplicate_areas_rejected(self):
+        for rows in ([],[{"area_id":"room"},{"area_id":"room"}],[{"area_id":"other"}]):
+            with self.assertRaisesRegex(BridgeError,"REGISTRY_ID_UNVERIFIED"):
+                m.validate_references("device_registry",{"area_id":"room"},lambda *_:rows)
+        m.validate_references("device_registry",{"area_id":"room"},lambda *_:[{"area_id":"room"}])

@@ -207,11 +207,21 @@ def inspect(domain,id,ws):
 def read(domain,id,ws=_exchange):
     return inspect(domain,id,ws)[0]
 
+def validate_references(domain,desired,ws=_exchange):
+    """Fixed read-only reference checks; never infer identity from a name."""
+    if domain in ("entity_registry","device_registry") and desired.get("area_id") is not None:
+        area=desired["area_id"]
+        rows=ws("config/area_registry/list",{})
+        if not isinstance(rows,list) or len(rows)>50000 or sum(isinstance(row,dict) and row.get("area_id")==area for row in rows)!=1:
+            raise BridgeError("REGISTRY_ID_UNVERIFIED")
+
 def update(domain,id,prior,desired,ws=_exchange):
     old=normalize(domain,id,prior);new=normalize(domain,id,desired)
     live,capabilities=inspect(domain,id,ws)
     if live!=old:raise BridgeError("STATE_CHANGED")
     if old==new:raise BridgeError("CONFIG_NO_CHANGE")
+    if domain in ("entity_registry","device_registry") and old.get("area_id")!=new.get("area_id"):
+        validate_references(domain,new,ws)
     if domain=="dashboard":
         ws("lovelace/config/save",{"url_path":None if id=="default" else id,"config":new})
     elif domain=="supervisor_app_options":

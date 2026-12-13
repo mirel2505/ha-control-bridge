@@ -217,3 +217,20 @@ class ContextReadTests(unittest.TestCase):
     def test_action_exact_id(self):
         r=admin_read(SETTINGS,{"dataset":"action_search","query":"light.turn_on"},read=lambda _:[{"domain":"light","services":{"turn_on":{},"turn_off":{}}}])
         self.assertEqual([x["action"] for x in r["items"]],["light.turn_on"])
+
+class RegistrySnapshotTests(unittest.TestCase):
+    def test_stable_entity_snapshot_and_helper_slug(self):
+        ids=["sensor."+("long_entity_name_"*4)+"one","sensor."+("long_entity_name_"*4)+"two"]
+        rows=[{"entity_id":i,"name":"Demo"} for i in ids]
+        a=admin_read(SETTINGS,{"dataset":"entities","limit":1},lambda *_:rows)
+        b=admin_read(SETTINGS,{"dataset":"entities","limit":1,"offset":1},lambda *_:list(reversed(rows)))
+        self.assertEqual(a["snapshot"],b["snapshot"])
+        self.assertNotEqual(a["items"][0]["entity_id"],b["items"][0]["entity_id"])
+        changed=admin_read(SETTINGS,{"dataset":"entities","limit":1},lambda *_:[{**rows[0],"name":"Changed"},rows[1]])
+        self.assertNotEqual(a["snapshot"],changed["snapshot"])
+        slug="long_helper_name_"*3+"test"
+        data=admin_read(SETTINGS,{"dataset":"helper_configs","helper_type":"input_number"},lambda *_:[{"id":slug,"min":0,"max":100,"step":0.1}])
+        self.assertEqual(data["items"][0]["id"],slug)
+        self.assertEqual(data["items"][0]["step"],0.1)
+        with self.assertRaisesRegex(BridgeError,"HELPER_TYPE_REQUIRED"):
+            admin_read(SETTINGS,{"dataset":"helper_configs"},lambda *_:self.fail("network"))

@@ -611,6 +611,7 @@ def admin_read(settings,args,ws=local_ws,read=request):
         return {"dataset":dataset,"result":filtered_tree(data,ENERGY_FIELDS),"filtered":True}
     if dataset=="helper_configs":
         kind=args.get("helper_type")
+        if kind is None:raise BridgeError("HELPER_TYPE_REQUIRED")
         if not isinstance(kind,str) or kind not in HELPER_TYPES:raise BridgeError("INVALID_ARGUMENTS")
         data=ws(ADMIN_COMMANDS[kind+"_configs"],{})
         if not isinstance(data,list) or len(data)>50000:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
@@ -621,10 +622,17 @@ def admin_read(settings,args,ws=local_ws,read=request):
             if not isinstance(identifier,str) or not IDENTIFIER.fullmatch(identifier) or SECRET.search(identifier):continue
             fields=("id","name","min","max","mode") if kind=="input_text" else HELPER_FIELDS
             projected=projection(row,tuple(k for k in fields if k!="options"))
+            # A helper ID is a structured object slug, not a free-text value.
+            # Long segmented slugs are valid; opaque unsegmented strings stay filtered.
+            if projected["id"]==REDACTED and not re.fullmatch(r"[a-z0-9]{1,35}(?:_[a-z0-9]{1,35})+",identifier):
+                continue
+            projected["id"]=identifier
             if kind=="input_select" and isinstance(row.get("options"),list):
                 if len(row["options"])>1000:raise BridgeError("RESPONSE_TOO_LARGE")
                 projected["options"]=[scalar(x) for x in row["options"]]
             safe.append(projected)
+        safe.sort(key=lambda row:row["id"])
+        if len({row["id"] for row in safe})!=len(safe):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
         return {"dataset":dataset,"helper_type":kind,**paginate(safe,offset,limit),"filtered":True}
     if dataset=="helpers":
         data=ws(ADMIN_COMMANDS["entities"],{})
@@ -681,4 +689,11 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if lookup is not None:
         if len(safe)!=1:raise BridgeError("REGISTRY_ID_UNVERIFIED")
         return {"dataset":dataset,"registry_id":lookup,"result":safe[0],"filtered":True}
+    if dataset=="entities":
+        # Hash the complete, sorted, filtered snapshot before slicing. No raw
+        # registry metadata or secret values are included in the fingerprint.
+        safe.sort(key=lambda row:row["entity_id"])
+        if len({row["entity_id"] for row in safe})!=len(safe):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        snapshot=hashlib.sha256(json.dumps(safe,sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False).encode()).hexdigest()
+        return {"dataset":dataset,**paginate(safe,offset,limit),"filtered":True,"snapshot":snapshot}
     return {"dataset":dataset,**paginate(safe,offset,limit),"filtered":True}

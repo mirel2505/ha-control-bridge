@@ -175,7 +175,13 @@ def _exchange(command,parameters,token=None,connect=None):
             ws.send(json.dumps({"id":1,"type":command,**parameters},allow_nan=False))
             result=message(ws)
             if result.get("type")!="result" or result.get("id")!=1:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-            if result.get("success") is not True:raise BridgeError("RECORDER_READ_FAILED" if command=="recorder/statistics_during_period" else "ADMIN_READ_FAILED")
+            if result.get("success") is not True:
+                error=result.get("error")
+                code=error.get("code") if isinstance(error,dict) else None
+                # Only known protocol codes, never free-text upstream messages.
+                codes={"unauthorized":"PERMISSION_DENIED","not_allowed":"PERMISSION_DENIED","not_found":"NOT_FOUND","unknown_command":"ADMIN_READ_UNAVAILABLE","invalid_format":"INVALID_UPSTREAM_RESPONSE"}
+                fallback="RECORDER_READ_FAILED" if command=="recorder/statistics_during_period" else "ADMIN_READ_FAILED"
+                raise BridgeError(codes.get(code,fallback) if isinstance(code,str) else fallback)
             if command=="system_health/info":return health_events(lambda:message(ws))
             return result.get("result")
     except (OSError,TimeoutError,WebSocketException):raise BridgeError("RECORDER_UNAVAILABLE" if command=="recorder/statistics_during_period" else "ADMIN_READ_UNAVAILABLE") from None

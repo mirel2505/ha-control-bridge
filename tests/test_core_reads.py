@@ -97,3 +97,13 @@ class HealthEventsTests(unittest.TestCase):
         with self.assertRaisesRegex(BridgeError,"HEALTH_UNVERIFIED"):
             local_ws("system_health/info",{},token="synthetic",connect=conn)
         with self.assertRaises(BridgeError):local_ws("system_health/info",{"url":"https://other.example"},token="synthetic",connect=conn)
+
+class SafeProtocolErrors(unittest.TestCase):
+    def test_error_allowlist(self):
+        from core_reads import local_ws
+        for code,expected in [("unauthorized","PERMISSION_DENIED"),("not_found","NOT_FOUND"),("unknown_command","ADMIN_READ_UNAVAILABLE"),("synthetic-secret","ADMIN_READ_FAILED")]:
+            ws=Mock()
+            ws.recv.side_effect=[json.dumps(x) for x in [{"type":"auth_required"},{"type":"auth_ok"},{"id":1,"type":"result","success":False,"error":{"code":code,"message":"synthetic-secret"}}]]
+            conn=Mock();conn.return_value.__enter__=Mock(return_value=ws);conn.return_value.__exit__=Mock(return_value=False)
+            with self.assertRaisesRegex(BridgeError,"^"+expected+"$"):
+                local_ws("energy/get_prefs",{},token="synthetic",connect=conn)

@@ -92,3 +92,17 @@ class TemplateSecurityTests(unittest.TestCase):
             page=bridge.render({},"test-nonce")
         self.assertEqual(page.count("<p>synthetic plan</p>"),1)
         self.assertIn("{{WRITE_PLANS}}",page)
+
+class SimplifiedPanelTests(unittest.TestCase):
+    def test_four_main_sections_and_advanced_details(self):
+        from html.parser import HTMLParser
+        class Nav(HTMLParser):
+            def __init__(self):super().__init__();self.nav=False;self.links=[]
+            def handle_starttag(self,tag,attrs):
+                if tag=="nav":self.nav=True
+                if self.nav and tag=="a":self.links.append(dict(attrs).get("href"))
+            def handle_endtag(self,tag):
+                if tag=="nav":self.nav=False
+        p=Nav();p.feed(bridge.TEMPLATE)
+        self.assertEqual(p.links,["#connection","#permissions","#approvals","#history"])
+        self.assertIn('<details class="panel" id="advanced">',bridge.TEMPLATE)

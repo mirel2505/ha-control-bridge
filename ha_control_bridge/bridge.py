@@ -105,13 +105,13 @@ def render_write_plans():
         identifier, nonce = escape(row["id"]), escape(row["nonce"])
         op = escape(json.dumps(row["operation"], ensure_ascii=False, indent=2))
         if row["stage"]=="pending":
-            buttons='<button name="decision" value="approve">Approve exact change</button> <button name="decision" value="reject">Reject</button>'
+            buttons='<button name="decision" value="approve">Aprobă modificarea exactă</button> <button name="decision" value="reject">Respinge</button>'
         elif row["stage"]=="approved":
-            buttons='<p>Approved, not yet executing. You may withdraw approval now.</p><button name="decision" value="reject">Withdraw approval</button>'
+            buttons='<p>Aprobată, încă neexecutată. Poți retrage aprobarea.</p><button name="decision" value="reject">Retrage aprobarea</button>'
         else:
-            buttons='<p>Check the actual result in Home Assistant. This does not mark the write as successful or retry it.</p><button name="decision" value="acknowledge">I checked manually — unblock</button>'
+            buttons='<p>Verifică rezultatul în Home Assistant. Închiderea manuală nu înseamnă succes și nu repetă operația.</p><button name="decision" value="acknowledge">Am verificat manual — deblochează</button>'
         cards.append('<div class="panel"><strong>'+escape(row["stage"])+'</strong><p>Plan '+identifier+'</p><pre>'+op+'</pre><form method="post" action="./approve"><input type="hidden" name="id" value="'+identifier+'"><input type="hidden" name="nonce" value="'+nonce+'">'+buttons+'</form></div>')
-    return "".join(cards) or "<p>No pending local approvals.</p>"
+    return '<p>'+str(len(cards))+' cereri care necesită atenție.</p>'+"".join(cards) if cards else "<p>Nu există cereri în așteptare.</p>"
 
 
 def render_setup():
@@ -179,23 +179,23 @@ def render_permissions():
     except BridgeError:return "<p>Permissions unavailable. Use the native Configuration tab.</p>"
     if info is None:return "<p>Enable the remote extended-read connection first.</p>"
     def checked(k):return " checked" if info[k] else ""
-    choices=[("read_only","Read only"),("selected","Selected entities and YAML files"),("approved","Full eligible write with exact local approval")]
+    choices=[("read_only","Doar citire"),("selected","Acces restricționat"),("approved","Acces complet eligibil · cu aprobare locală")]
     modes="".join('<option value="'+key+'"'+(" selected" if info["mode"]==key else "")+'>'+label+'</option>' for key,label in choices)
-    return ('<section class="panel"><h2>Local access policy</h2><p>Saved read scope: '+escape(info["read_scope"])+' · Saved write policy: '+escape(info["mode"])+'</p>'
-            '<p>The ChatGPT account has its own independent access setting. Both gates must allow writes, and every exact change still requires local approval.</p>'
+    return ('<section class="panel"><h2>Nivel de acces</h2><p>Politică locală salvată: '+escape(info["read_scope"])+' · Scriere: '+escape(info["mode"])+'</p>'
+            '<p>Nivelul efectiv depinde și de plafonul contului ChatGPT. Acest panou afișează numai politica locală. Fiecare scriere necesită aprobare.</p>'
             '<form method="post" action="./permissions" autocomplete="off">'
             '<input type="hidden" name="nonce" value="'+escape(info["nonce"])+'">'
-            '<label for="write-mode">Write mode</label><select id="write-mode" name="mode">'+modes+'</select>'
-            '<label for="write-entities">Exact writable entity IDs (selected mode, one per line)</label><textarea id="write-entities" name="write_entities" rows="5" maxlength="22000">'+escape("\n".join(info["write_entities"]))+'</textarea>'
+            '<label for="write-mode">Acces ChatGPT local</label><select id="write-mode" name="mode">'+modes+'</select>'
+            '<details><summary>Permisiuni avansate</summary><label for="write-entities">Exact writable entity IDs (selected mode, one per line)</label><textarea id="write-entities" name="write_entities" rows="5" maxlength="22000">'+escape("\n".join(info["write_entities"]))+'</textarea>'
             '<p>Advanced permissions are active only with approved write and full eligible read. Change these options only in approved mode.</p>'
             '<p><label><input type="checkbox" name="managed"'+checked("managed")+'> Managed files</label></p>'
             '<p><label><input type="checkbox" name="config"'+checked("config")+'> Structured configuration</label></p>'
             '<p><label><input type="checkbox" name="system"'+checked("system")+'> System operations (backup, restart, restore)</label></p>'
             '<label for="app-slugs">Eligible app option slugs (one per line)</label>'
             '<textarea id="app-slugs" name="app_slugs" rows="3" maxlength="1700">'+escape("\n".join(info["app_slugs"]))+'</textarea>'
-            '<p><small>Never enter passwords or tokens here. Selected mode edits the exact entity list; file permissions are managed separately below. Read-only retains but disables the saved write policy. A running or uncertain operation must be resolved first.</small></p>'
-            '<p><label><input type="checkbox" name="consent" value="yes" required> I authorize the displayed policy and a Bridge-only restart.</label></p>'
-            '<button type="submit">Save access policy</button></form></section>')
+            '<p><small>Never enter passwords or tokens here. Selected mode edits the exact entity list; file permissions are managed separately below. Read-only retains but disables the saved write policy. A running or uncertain operation must be resolved first.</small></p></details>'
+            '<p><label><input type="checkbox" name="consent" value="yes" required> Autorizez politica afișată și repornirea exclusivă a Bridge.</label></p>'
+            '<button type="submit">Salvează accesul</button></form></section>')
 
 def render_pairing():
     from pairing import form
@@ -264,9 +264,10 @@ def render_local_history():
         if journal is None:return '<p>Persistent operation journal unavailable. No success is assumed.</p>'
         try:rows=journal.local_history()
         except BridgeError:return '<p>Persistent operation journal unavailable.</p>'
-    if not rows:return '<p>No retained execution records.</p>'
+    if not rows:return '<p>Nu există operațiuni în istoric.</p>'
     # Only IDs, operation category and stage; no payload, token, nonce or backup contents.
-    return '<ul>'+"".join('<li><strong>'+escape(r["stage"])+'</strong> · '+escape(r["kind"])+' · <code>'+escape(r["id"])+'</code><br><small>Plan expiry (Unix seconds): '+escape(r["expires"])+'</small></li>' for r in rows)+'</ul>'
+    labels={"done":"Reușită","failed":"Respinsă sau eșuată","expired":"Expirată","running":"În curs","uncertain":"Rezultat incert","acknowledged_uncertain":"Incert · verificat manual"}
+    return '<ul>'+"".join('<li><strong>'+escape(labels.get(r["stage"],r["stage"]))+'</strong> · '+escape(r["kind"])+' · <code>'+escape(r["id"])+'</code><br><small>Plan expiry (Unix seconds): '+escape(r["expires"])+'</small></li>' for r in rows)+'</ul>'
 
 
 def render(query, nonce=""):
