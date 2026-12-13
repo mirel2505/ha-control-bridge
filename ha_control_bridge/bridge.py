@@ -239,6 +239,35 @@ def render_local_diagnostics():
             '<button type="submit">Save diagnostics</button></form></section>')
 
 
+def render_read_policy():
+    from read_scope_setup import form
+    try:info=form()
+    except BridgeError:return '<section class="panel"><h2>Read permissions</h2><p>Read policy unavailable.</p></section>'
+    if info is None:return ""
+    choices="".join('<option value="'+key+'"'+(" selected" if info["scope"]==key else "")+'>'+label+'</option>' for key,label in (("selected","Selected entities"),("all","Full eligible read")))
+    paused='<p role="status">Remote requests paused. Restart Bridge to apply saved changes.</p>' if info["paused"] else ""
+    return ('<section class="panel" id="read-policy"><h2>Read permissions / Permisiuni citire</h2>'+paused+
+            '<p>Configure eligible remote reads. Write permissions are unchanged; incompatible changes are rejected. Resolve active plans first.</p>'
+            '<form method="post" action="./read-policy" autocomplete="off">'
+            '<input type="hidden" name="nonce" value="'+escape(info["nonce"])+'">'
+            '<label for="read-mode">Read scope</label><select id="read-mode" name="scope">'+choices+'</select>'
+            '<label for="read-entities">Selected entity IDs, one per line</label><textarea id="read-entities" name="entities" rows="5" maxlength="22000">'+escape("\n".join(info["entities"]))+'</textarea>'
+            '<label for="read-yaml">Eligible YAML paths, one per line (empty disables YAML; * enables filtered eligible files)</label><textarea id="read-yaml" name="yaml" rows="4" maxlength="52000">'+escape("\n".join(info["yaml"]))+'</textarea>'
+            '<p><label><input type="checkbox" name="consent" value="yes" required> I authorize the displayed read policy and a Bridge-only restart.</label></p>'
+            '<button type="submit">Save read policy</button></form></section>')
+
+def render_local_history():
+    from bridge_actions import PLANS
+    with PLANS.lock:
+        journal=PLANS.system_journal
+        if journal is None:return '<p>Persistent operation journal unavailable. No success is assumed.</p>'
+        try:rows=journal.local_history()
+        except BridgeError:return '<p>Persistent operation journal unavailable.</p>'
+    if not rows:return '<p>No retained execution records.</p>'
+    # Only IDs, operation category and stage; no payload, token, nonce or backup contents.
+    return '<ul>'+"".join('<li><strong>'+escape(r["stage"])+'</strong> · '+escape(r["kind"])+' · <code>'+escape(r["id"])+'</code><br><small>Plan expiry (Unix seconds): '+escape(r["expires"])+'</small></li>' for r in rows)+'</ul>'
+
+
 def render(query, nonce=""):
     status = connection()
     label = "Connected" if status["connected"] else status["error"]
@@ -267,7 +296,7 @@ def render(query, nonce=""):
         "ENTITY_RESULT":"<pre>"+escape(value)+"</pre>" if value else "",
         "REMOTE_STATUS":escape(REMOTE_STATUS["status"]),
         "REMOTE_ENDPOINT":escape(REMOTE_STATUS["endpoint"]),
-        "WRITE_PLANS":render_write_plans(), "LOCAL_DIAGNOSTICS":render_local_diagnostics()
+        "WRITE_PLANS":render_write_plans(), "LOCAL_DIAGNOSTICS":render_local_diagnostics(), "READ_POLICY":render_read_policy(), "LOCAL_HISTORY":render_local_history()
     }
     # Substitute only original template placeholders, never rescan inserted
     # dynamic text for placeholders or inject markup into escaped values.
@@ -323,6 +352,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.do_pairing()
         if self.path == "/diagnostic-settings":
             return self.do_diagnostic_settings()
+        if self.path == "/read-policy":
+            return self.do_read_policy()
         if self.path == "/permissions":
             return self.do_permissions()
         if self.path != "/approve" or self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/x-www-form-urlencoded":
@@ -361,6 +392,30 @@ class Handler(BaseHTTPRequestHandler):
             if not re.fullmatch(r"[A-Z_]{1,80}",code):code="PANEL_SAVE_UNVERIFIED"
             return self.send_payload(409,code)
         return self.send_payload(200,'<!doctype html><meta charset="utf-8"><p>Diagnostics saved locally. No restart or credential change.</p><a href="./#local-diagnostics">Return to Control Panel</a>',"text/html; charset=utf-8")
+
+    def do_read_policy(self):
+        if self.client_address[0]!=INGRESS_IP or self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/x-www-form-urlencoded":
+            return self.send_payload(403,"Invalid local read policy")
+        try:
+            if len(self.headers.get_all("Content-Length",[]))!=1:raise ValueError()
+            size=int(self.headers["Content-Length"])
+            if not 0<size<=262144:raise ValueError()
+            body=self.rfile.read(size)
+            if len(body)!=size:raise ValueError()
+            fields=parse_qs(body.decode("utf-8"),strict_parsing=True,keep_blank_values=True,max_num_fields=5)
+            if any(len(v)!=1 for v in fields.values()):raise ValueError()
+            from read_scope_setup import save
+            from setup_wizard import request_self
+            save({k:v[0] for k,v in fields.items()})
+        except (ValueError,TypeError,UnicodeError):
+            return self.send_payload(400,"Invalid read policy")
+        except BridgeError as exc:
+            code=str(exc)
+            if not re.fullmatch(r"[A-Z_]{1,80}",code):code="READ_SCOPE_SAVE_FAILED"
+            return self.send_payload(409,code)
+        self.send_payload(200,'<!doctype html><meta charset="utf-8"><p>Read policy saved. New remote requests paused until Bridge restarts. If necessary restart Bridge only.</p><a href="./#read-policy">Return to local Control Panel</a>',"text/html; charset=utf-8")
+        try:request_self("restart")
+        except BridgeError:pass
 
     def do_permissions(self):
         if self.client_address[0]!=INGRESS_IP or self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/x-www-form-urlencoded":

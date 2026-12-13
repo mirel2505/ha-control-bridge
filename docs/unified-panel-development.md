@@ -7,3 +7,6 @@ Branch development/0.7.0; runtime version stays 0.6.0 until release packaging. T
 - Explicit opt-in can share the validated selection through existing authenticated Bridge status for full-read clients. No additional MCP tool, no remote mutation. Old Site ignores the extra status property.
 - Existing direct HA MCP settings, site access mode and legacy approval workflow are not migrated yet. Do not remove the Site UI. Companion 3.4.0 consumes shared selection only for explicitly Bridge-primary accounts. No implicit reassignment of a direct HA connection.
 - Test and upgrade in isolation before packaging. The live user installation is not touched. Remaining work includes safe explicit route/identity migration, local policy authority and legacy approval migration without silently replacing connections or reusing secrets.
+
+## Lot 2
+Local read-policy editor uses exact consent, revision fingerprint and existing write-pause transaction; does not modify credentials or write permissions. Incompatible read/write scopes and active plans block the change. New remote HTTP requests pause until Bridge restarts; requests already admitted may finish. Local history exposes only retained plan ID, category, stage and expiry from the existing journal. No new MCP tool. Revoking diagnostic sharing explicitly signals local-only rather than silently reverting to older selection.

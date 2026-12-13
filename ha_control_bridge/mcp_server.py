@@ -297,6 +297,8 @@ class RemoteHandler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeError, TimeoutError, RecursionError):
             return self.reply(400, rpc_error(None, -32700, "Parse error"))
         try:
+            from read_scope_setup import PAUSED
+            if PAUSED.is_set():return self.reply(503, rpc_error(None,-32603,"Read policy restart required"))
             result = handle_message(message, self.server.settings)
             return self.reply(202 if result is None else 200, result)
         except (ValueError, TypeError, KeyError, RecursionError):

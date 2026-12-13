@@ -51,7 +51,7 @@ class LocalDiagnosticsTests(unittest.TestCase):
         self.assertIsNone(p.shared({"extended_read":False,"read_scope":"all"},self.root))
         self.assertEqual(p.shared(full,self.root),{"status":"configured","revision":1,"entities":{"sensor":"sensor.demo"}})
         p.save(self.fields(),self.root)
-        self.assertIsNone(p.shared(full,self.root))
+        self.assertEqual(p.shared(full,self.root),{"status":"local_only"})
     def test_symlink_and_invalid_store_denied(self):
         target=self.root/"target"
         target.write_text("unchanged")

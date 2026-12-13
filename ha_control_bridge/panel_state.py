@@ -121,7 +121,7 @@ def shared(settings,root=ROOT):
     if not settings.get("extended_read") or settings.get("read_scope")!="all":return None
     try:state=load(root)
     except BridgeError:return {"status":"unavailable"}
-    if not state["share"]:return None
+    if not state["share"]:return {"status":"local_only"} if state["revision"] else None
     return {"status":"configured","revision":state["revision"],"entities":state["entities"]}
 
 def probe(entities,reader):

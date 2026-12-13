@@ -117,6 +117,17 @@ class Journal:
         with self._transaction() as db:
             rows=db.execute("SELECT id,operation,expires,stage,observed FROM operations WHERE stage IN ('running','uncertain')").fetchall()
         return [{"id":r[0],"operation":json.loads(r[1]),"expires":r[2],"stage":r[3],"observed":json.loads(r[4]) if r[4] is not None else None} for r in rows]
+    def local_history(self,limit=30):
+        if type(limit) is not int or not 1<=limit<=50:fail("INVALID_ARGUMENTS")
+        with self._transaction() as db:
+            rows=db.execute("SELECT id,operation,expires,stage FROM operations ORDER BY CASE WHEN stage IN ('running','uncertain') THEN 0 ELSE 1 END, expires DESC,id DESC LIMIT ?",(limit,)).fetchall()
+        allowed={"entity","yaml","managed_file","configuration","system"}
+        result=[]
+        for id,op,expires,stage in rows:
+            kind=json.loads(op).get("kind","entity")
+            result.append({"id":id,"kind":kind if kind in allowed else "entity","expires":expires,"stage":stage})
+        return result
+
     def acknowledge(self,id):
         # Reserved for a future locally authenticated decision; no remote caller.
         with self._transaction() as db:
