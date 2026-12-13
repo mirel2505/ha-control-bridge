@@ -49,3 +49,15 @@ class AppLifecycleTests(unittest.TestCase):
             if args["endpoint"].endswith("/info"):return {"slug":"demo_app","version":"2.0","state":"started","system_managed":False}
             return ws(cmd,args)
         with self.assertRaisesRegex(BridgeError,"APP_STOP_REQUIRED"):s.inspect({**op,"action":"app_uninstall"},ws=managed)
+
+    def test_ineligible_catalog_rows_do_not_break_valid_entries_or_authorize_ambiguous_targets(self):
+        row={"slug":"demo_app","repository":"demo","version":None,"version_latest":"2.0","installed":False,"available":True}
+        rows=[row,{**row,"slug":"demo_secret"},{"slug":"invalid/route"},{**row,"slug":"duplicated"},{**row,"slug":"duplicated"},{**row,"slug":"local_ha_control_bridge"},{**row,"slug":"bad_flags","available":None},None]
+        ws=Mock(return_value={"addons":rows})
+        result,summary=s.app_store_catalog(ws,with_summary=True)
+        self.assertEqual(result,[row])
+        self.assertEqual(summary,{"source_total":8,"omitted":{"unsupported_identity":3,"duplicate_identity":2,"protected":1,"unsupported_metadata":1}})
+        self.assertEqual(s.app_store_state("demo_app",ws),row)
+        for slug in ("duplicated","bad_flags","local_ha_control_bridge"):
+            with self.assertRaisesRegex(BridgeError,"APP_STORE_UNVERIFIED"):s.app_store_state(slug,ws)
+        with self.assertRaisesRegex(BridgeError,"INVALID_UPSTREAM_RESPONSE"):s.app_store_catalog(Mock(return_value={"addons":{}}))

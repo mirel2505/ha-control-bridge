@@ -616,7 +616,8 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if dataset=="app_store":
         from system_operations import app_store_catalog
         offset,limit=page(args,("dataset",))
-        return {"dataset":dataset,**paginate(app_store_catalog(ws),offset,limit),"filtered":True,"scope":"supervisor_store_catalog"}
+        rows,summary=app_store_catalog(ws,with_summary=True)
+        return {"dataset":dataset,**paginate(rows,offset,limit),**summary,"filtered":True,"scope":"supervisor_store_catalog"}
     if dataset=="marketplace_repositories":
         from system_operations import marketplace_catalog
         offset,limit=page(args,("dataset",))

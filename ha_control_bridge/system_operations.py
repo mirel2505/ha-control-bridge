@@ -98,22 +98,37 @@ def post(path,data,timeout=15,token=None,opener=None):
     except (HTTPError,URLError,OSError,TimeoutError):fail("SYSTEM_REQUEST_FAILED")
     except (ValueError,UnicodeError,RecursionError):fail("INVALID_UPSTREAM_RESPONSE")
 
-def app_store_catalog(ws):
-    """Fixed Supervisor store read. No repository URLs, app config or raw options."""
+def app_store_catalog(ws,*,with_summary=False):
+    """Project eligible entries; one unsupported row must not hide the store.
+    Duplicate identity is never eligible for a write. No raw fields or
+    rejected identifiers leave this adapter.
+    """
     data=supervisor_data(ws("supervisor/api",{"endpoint":"/store/addons","method":"get"}))
     rows=data.get("addons")
     if not isinstance(rows,list) or len(rows)>10000:fail("INVALID_UPSTREAM_RESPONSE")
-    result=[];seen=set()
+    counts={}
     for r in rows:
-        if not isinstance(r,dict) or not identifier(r.get("slug"),APP) or r["slug"] in seen:fail("INVALID_UPSTREAM_RESPONSE")
-        target=r["slug"];seen.add(target)
-        if target=="self" or "ha_control_bridge" in target:continue
-        if not identifier(r.get("repository"),APP) or not identifier(r.get("version_latest"),VERSION):continue
-        if type(r.get("installed")) is not bool or type(r.get("available")) is not bool:fail("INVALID_UPSTREAM_RESPONSE")
-        current=r.get("version")
-        if r["installed"] and not identifier(current,VERSION):continue
-        result.append({"slug":target,"repository":r["repository"],"version":current if r["installed"] else None,"version_latest":r["version_latest"],"installed":r["installed"],"available":r["available"]})
-    return sorted(result,key=lambda r:r["slug"])
+        if isinstance(r,dict) and isinstance(r.get("slug"),str):
+            target=r["slug"]
+            counts[target]=counts.get(target,0)+1
+    result=[]
+    omitted={"unsupported_identity":0,"duplicate_identity":0,"protected":0,"unsupported_metadata":0}
+    for r in rows:
+        if not isinstance(r,dict) or not identifier(r.get("slug"),APP):
+            omitted["unsupported_identity"]+=1;continue
+        target=r["slug"]
+        if counts[target]!=1:
+            omitted["duplicate_identity"]+=1;continue
+        if target=="self" or "ha_control_bridge" in target:
+            omitted["protected"]+=1;continue
+        if (not identifier(r.get("repository"),APP) or not identifier(r.get("version_latest"),VERSION)
+            or type(r.get("installed")) is not bool or type(r.get("available")) is not bool
+            or (r["installed"] and not identifier(r.get("version"),VERSION))):
+            omitted["unsupported_metadata"]+=1;continue
+        result.append({"slug":target,"repository":r["repository"],"version":r["version"] if r["installed"] else None,"version_latest":r["version_latest"],"installed":r["installed"],"available":r["available"]})
+    result.sort(key=lambda r:r["slug"])
+    if with_summary:return result,{"source_total":len(rows),"omitted":omitted}
+    return result
 
 def app_store_state(target,ws):
     rows=[r for r in app_store_catalog(ws) if r["slug"]==target]
