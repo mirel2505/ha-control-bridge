@@ -71,7 +71,7 @@ def local_ws(command,parameters,token=None,connect=None):
         raise BridgeError("OPERATION_NOT_ALLOWED")
     if not isinstance(parameters,dict) or set(parameters)&{"type","id","access_token"}:
         raise BridgeError("INVALID_ARGUMENTS")
-    if command=="supervisor/api" and (set(parameters)!={"endpoint","method"} or parameters.get("method")!="get" or parameters.get("endpoint") not in ("/supervisor/info","/os/info","/host/info","/core/stats","/supervisor/stats","/addons")):
+    if command=="supervisor/api" and (set(parameters)!={"endpoint","method"} or parameters.get("method")!="get" or parameters.get("endpoint") not in ("/supervisor/info","/os/info","/host/info","/core/stats","/supervisor/stats","/addons","/store/addons")):
         raise BridgeError("OPERATION_NOT_ALLOWED")
     if command in ADMIN_COMMANDS.values():
         if command=="marketplace/repositories/list":
@@ -158,8 +158,10 @@ def _exchange(command,parameters,token=None,connect=None):
     token=os.environ.get("SUPERVISOR_TOKEN") if token is None else token
     if not token:raise BridgeError("SUPERVISOR_TOKEN_MISSING")
     deadline=time.monotonic()+12 if command=="system_health/info" else None
-    def message(ws):
-        timeout=8 if deadline is None else min(8,deadline-time.monotonic())
+    # Longer result timeout only for the already validated uninstall route.
+    long_result=command=="supervisor/api" and parameters.get("method")=="post" and parameters.get("timeout")==60 and isinstance(parameters.get("endpoint"),str) and re.fullmatch(r"/addons/[a-z0-9][a-z0-9_-]{0,79}/uninstall",parameters["endpoint"]) is not None
+    def message(ws,wait=8):
+        timeout=wait if deadline is None else min(wait,deadline-time.monotonic())
         if timeout<=0:raise BridgeError("HEALTH_UNVERIFIED")
         raw=ws.recv(timeout=timeout)
         if not isinstance(raw,str):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
@@ -176,7 +178,7 @@ def _exchange(command,parameters,token=None,connect=None):
             auth=message(ws)
             if auth.get("type")!="auth_ok":raise BridgeError("AUTHENTICATION_FAILED")
             ws.send(json.dumps({"id":1,"type":command,**parameters},allow_nan=False))
-            result=message(ws)
+            result=message(ws,65 if long_result else 8)
             if result.get("type")!="result" or result.get("id")!=1:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
             if result.get("success") is not True:
                 error=result.get("error")

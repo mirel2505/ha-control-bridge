@@ -113,6 +113,11 @@ def render_write_plans():
             prior=operation.get("prior",{})
             label="Instalare" if operation["action"]=="marketplace_install" else "Dezinstalare"
             summary='<p><strong>'+label+' Marketplace: '+escape(prior.get("full_name","?"))+'</strong><br>Versiune: '+escape(operation["version"])+' · Domeniu: '+escape(prior.get("domain","?"))+'</p><details><summary>Detalii exacte</summary><pre>'+op+'</pre></details>'
+        elif operation.get("kind")=="system" and operation.get("action") in ("app_install","app_uninstall"):
+            install=operation["action"]=="app_install"
+            label="Instalare add-on" if install else "Dezinstalare add-on"
+            warning="Se instalează ultima versiune disponibilă; versiunea afișată este cea așteptată, nu garantată." if install else "Se păstrează folderul public app_config. Datele private ale aplicației pot fi pierdute."
+            summary='<p><strong>'+label+': '+escape(operation["target"])+'</strong><br>Versiune: '+escape(operation["version"])+'</p><p>'+warning+'</p><details><summary>Detalii exacte</summary><pre>'+op+'</pre></details>'
         elif operation.get("kind")=="system" and operation.get("action") in ("helper_create","helper_update","helper_delete"):
             labels={"helper_create":"Creare","helper_update":"Modificare","helper_delete":"Ștergere"}
             label=labels[operation["action"]]

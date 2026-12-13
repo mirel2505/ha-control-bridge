@@ -30,7 +30,7 @@ def supervisor_data(value):
     if not isinstance(data,dict):fail("INVALID_UPSTREAM_RESPONSE")
     return data
 
-ACTIONS=("backup_full","restart_core","app_start","app_stop","app_restart","reload_integration","restore_full","install_update","marketplace_install","marketplace_uninstall","install_latest_update",*helper_operations.ACTIONS)
+ACTIONS=("backup_full","restart_core","app_start","app_stop","app_restart","reload_integration","restore_full","install_update","marketplace_install","marketplace_uninstall","install_latest_update","app_install","app_uninstall",*helper_operations.ACTIONS)
 APP=re.compile(r"[a-z0-9][a-z0-9_-]{0,79}\Z")
 SLUG=re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
 ENTRY=re.compile(r"[A-Za-z0-9_-]{1,120}\Z")
@@ -56,6 +56,10 @@ def parse(args):
         fail("INVALID_ARGUMENTS")
     action=args["action"]
     if action in helper_operations.ACTIONS:return helper_operations.parse(args)
+    if action in ("app_install","app_uninstall"):
+        if set(args)!={"action","target","version"} or not identifier(args["target"],APP) or not identifier(args["version"],VERSION):fail("INVALID_ARGUMENTS")
+        if args["target"]=="self" or "ha_control_bridge" in args["target"]:fail("OPERATION_NOT_ALLOWED")
+        return dict(args)
     if action in ("marketplace_install","marketplace_uninstall"):
         if set(args)!={"action","target","version"} or not isinstance(args["target"],str) or not re.fullmatch(r"[0-9]{1,20}",args["target"]) or not identifier(args["version"],VERSION):
             fail("INVALID_ARGUMENTS")
@@ -91,6 +95,49 @@ def post(path,data,timeout=15,token=None,opener=None):
             return json.loads(raw) if raw else None
     except (HTTPError,URLError,OSError,TimeoutError):fail("SYSTEM_REQUEST_FAILED")
     except (ValueError,UnicodeError,RecursionError):fail("INVALID_UPSTREAM_RESPONSE")
+
+def app_store_catalog(ws):
+    """Fixed Supervisor store read. No repository URLs, app config or raw options."""
+    data=supervisor_data(ws("supervisor/api",{"endpoint":"/store/addons","method":"get"}))
+    rows=data.get("addons")
+    if not isinstance(rows,list) or len(rows)>10000:fail("INVALID_UPSTREAM_RESPONSE")
+    result=[];seen=set()
+    for r in rows:
+        if not isinstance(r,dict) or not identifier(r.get("slug"),APP) or r["slug"] in seen:fail("INVALID_UPSTREAM_RESPONSE")
+        target=r["slug"];seen.add(target)
+        if target=="self" or "ha_control_bridge" in target:continue
+        if not identifier(r.get("repository"),APP) or not identifier(r.get("version_latest"),VERSION):continue
+        if type(r.get("installed")) is not bool or type(r.get("available")) is not bool:fail("INVALID_UPSTREAM_RESPONSE")
+        current=r.get("version")
+        if r["installed"] and not identifier(current,VERSION):continue
+        result.append({"slug":target,"repository":r["repository"],"version":current if r["installed"] else None,"version_latest":r["version_latest"],"installed":r["installed"],"available":r["available"]})
+    return sorted(result,key=lambda r:r["slug"])
+
+def app_store_state(target,ws):
+    rows=[r for r in app_store_catalog(ws) if r["slug"]==target]
+    if len(rows)!=1:fail("APP_STORE_UNVERIFIED")
+    return rows[0]
+
+def inspect_app_lifecycle(op,ws):
+    prior=app_store_state(op["target"],ws)
+    if op["action"]=="app_install":
+        if prior["installed"] or not prior["available"] or prior["version_latest"]!=op["version"]:fail("STATE_CHANGED")
+        # A successful availability response is required, not inferred from metadata alone.
+        supervisor_data(ws("supervisor/api",{"endpoint":"/store/addons/"+op["target"]+"/availability","method":"get"}))
+    else:
+        if not prior["installed"] or prior["version"]!=op["version"]:fail("STATE_CHANGED")
+        installed=app_state(op["target"],ws)
+        if installed["state"]!="stopped" or installed["version"]!=op["version"]:fail("APP_STOP_REQUIRED")
+        prior={**prior,"state":"stopped"}
+    return prior
+
+def verify_app_lifecycle(op,prior,ws):
+    observed=app_store_state(op["target"],ws)
+    if observed["repository"]!=prior["repository"]:fail("WRITE_UNVERIFIED")
+    if op["action"]=="app_install":
+        if not observed["installed"] or observed["version"]!=op["version"]:fail("WRITE_UNVERIFIED")
+    elif observed["installed"]:fail("WRITE_UNVERIFIED")
+    return observed
 
 def app_state(target,ws,*,readback=False):
     v=supervisor_data(ws("supervisor/api",{"endpoint":"/addons/"+target+"/info","method":"get"}))
@@ -197,6 +244,7 @@ def verify_update(op,prior,ws,read):
 def inspect(args,ws=_exchange,send=post,now=None,read=None):
     op=parse(args); action=op["action"]; now=now or datetime.now(timezone.utc)
     if action in helper_operations.ACTIONS:return helper_operations.inspect(op,ws)
+    if action in ("app_install","app_uninstall"):return inspect_app_lifecycle(op,ws)
     if action in ("marketplace_install","marketplace_uninstall"):
         prior=marketplace_state(op["target"],ws)
         if action=="marketplace_install":
@@ -275,6 +323,7 @@ def reconcile(record,receipt,ws=None,now=None,read=None):
         return named_backup(id,ws,expiry-timedelta(seconds=360),min(now+timedelta(seconds=60),expiry+timedelta(minutes=10)),expected)
     if not isinstance(receipt,dict) or receipt.get("accepted") is not True:return None
     if action in helper_operations.ACTIONS:return helper_operations.verify(op,op["prior"],receipt,ws)
+    if action in ("app_install","app_uninstall"):return verify_app_lifecycle(op,op["prior"],ws)
     if action in ("marketplace_install","marketplace_uninstall"):
         return verify_marketplace(op,op["prior"],ws)
     if action in ("install_update","install_latest_update"):
@@ -295,6 +344,17 @@ def dispatch(args,id,ws=_exchange,send=post,now=None,receipt=lambda value:None,p
     op=parse(args); action=op["action"]; started=now or datetime.now(timezone.utc)
     if not identifier(id,PLAN):fail("INVALID_ARGUMENTS")
     if action in helper_operations.ACTIONS:return helper_operations.dispatch(op,prior,ws,receipt,retry_read)
+    if action in ("app_install","app_uninstall"):
+        if prior is None or inspect_app_lifecycle(op,ws)!=prior:fail("STATE_CHANGED")
+        if action=="app_install":
+            result=supervisor_data(ws("supervisor/api",{"endpoint":"/store/addons/"+op["target"]+"/install","method":"post","data":{"background":True}}))
+            job=result.get("job_id")
+            if not isinstance(job,str) or not PLAN.fullmatch(job):fail("WRITE_UNVERIFIED")
+            receipt({"accepted":True,"job_id":job})
+        else:
+            ws("supervisor/api",{"endpoint":"/addons/"+op["target"]+"/uninstall","method":"post","data":{"remove_config":False},"timeout":60})
+            receipt({"accepted":True})
+        return "done",retry_read(lambda:verify_app_lifecycle(op,prior,ws))
     if action in ("marketplace_install","marketplace_uninstall"):
         if prior is None or inspect(op,ws,send,now,read)!=prior:fail("STATE_CHANGED")
         if action=="marketplace_install":
