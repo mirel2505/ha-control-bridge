@@ -37,6 +37,15 @@ class ConfigEditor(unittest.TestCase):
         return c.operation(SETTINGS,{"domain":domain,"config_id":"demo","operation":action,**({} if action=="delete" else {"configuration":json.dumps(value)})},self.io)
     def restore(self,id):
         return self.execute(c.restore_operation(SETTINGS,{"backup_id":id},self.io,self.backups))
+    def test_nested_config_bounded_actions_and_conditions(self):
+        on={"action":"switch.turn_on","target":{"entity_id":"switch.fixture"}}
+        cond={"condition":"state","entity_id":"binary_sensor.fixture","state":"on"}
+        value={"alias":"Fixture","sequence":[{"choose":[{"conditions":[{"condition":"and","conditions":[cond]}],"sequence":[{"delay":"00:00:05"},on]}],"default":[{"if":[cond],"then":[on]}]}]}
+        self.assertEqual(c.normalize("script","fixture",value),value)
+        for sequence in ([{"delay":0}],[{"if":[cond],"then":[{"action":"shell_command.run","target":{"entity_id":"switch.fixture"}}]}],[{"choose":[{"conditions":[{"condition":"template","value_template":"{{ anything }}"}],"sequence":[on]}]}]):
+            with self.assertRaisesRegex(BridgeError,"INVALID_CONFIGURATION"):
+                c.normalize("script","fixture",{"alias":"Fixture","sequence":sequence})
+
     def test_create_update_delete_restore(self):
         for domain,value in (("automation",AUTO),("script",SCRIPT),("scene",SCENE)):
             with self.subTest(domain=domain):
