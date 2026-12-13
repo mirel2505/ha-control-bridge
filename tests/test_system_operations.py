@@ -344,3 +344,31 @@ class MarketplaceLifecycleTests(unittest.TestCase):
         self.assertEqual(s.marketplace_catalog(ws),[])
         for bad in ({**op,"target":"https://example.invalid"},{**op,"confirm_replace_built_in":True},{**op,"version":"../main"}):
             with self.assertRaises(BridgeError):s.parse(bad)
+
+class LatestUpdateTests(unittest.TestCase):
+    fixtures=ExactUpdateTests.fixtures
+    def test_latest_only_is_explicit_and_never_sends_version(self):
+        ws,read,row=self.fixtures("hassio",29)
+        op={"action":"install_latest_update","target":"update.fixture","version":"2.0","backup":True}
+        prior=s.inspect(op,ws=ws,read=read)
+        def mutate(*a,**kw):
+            row["attributes"]["installed_version"]="2.0"
+            row["state"]="off"
+        send=Mock(side_effect=mutate)
+        self.assertEqual(s.dispatch(op,ID,ws,send,NOW,prior=prior,read=read)[0],"done")
+        send.assert_called_once_with("services/update/install",{"entity_id":"update.fixture","backup":True},timeout=90)
+    def test_latest_drift_cannot_be_confirmed_and_no_fallback(self):
+        from unittest.mock import patch
+        op={"action":"install_latest_update","target":"update.fixture","version":"2.0","backup":False}
+        ws,read,row=self.fixtures("hassio",29)
+        prior=s.inspect(op,ws=ws,read=read)
+        def mutate(*a,**kw):
+            row["attributes"]["installed_version"]="3.0"
+            row["state"]="off"
+        send=Mock(side_effect=mutate)
+        with patch("system_operations.time.sleep"),self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):
+            s.dispatch(op,ID,ws,send,NOW,prior=prior,read=read)
+        send.assert_called_once()
+        for provider,features in (("marketplace",29),("hassio",15)):
+            ws,read,_=self.fixtures(provider,features)
+            with self.assertRaisesRegex(BridgeError,"UPDATE_FEATURE_UNSUPPORTED"):s.inspect(op,ws=ws,read=read)

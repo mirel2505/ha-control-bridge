@@ -105,9 +105,14 @@ def render_write_plans():
         identifier, nonce = escape(row["id"]), escape(row["nonce"])
         operation=row["operation"]
         op = escape(json.dumps(operation, ensure_ascii=False, indent=2))
-        if operation.get("kind")=="system" and operation.get("action")=="install_update":
+        if operation.get("kind")=="system" and operation.get("action") in ("install_update","install_latest_update"):
             prior=operation.get("prior",{})
-            summary='<p><strong>Actualizare '+escape(operation["target"])+'</strong><br>'+escape(prior.get("installed_version","?"))+' → '+escape(operation["version"])+'<br>Backup înainte de actualizare: '+("Da" if operation["backup"] else "Nu solicitat")+'</p><details><summary>Detalii exacte</summary><pre>'+op+'</pre></details>'
+            warning='<br><strong>Ultima versiune disponibilă:</strong> furnizorul nu permite fixarea versiunii. Versiunea afișată este cea așteptată, nu garantată.' if operation["action"]=="install_latest_update" else ""
+            summary='<p><strong>Actualizare '+escape(operation["target"])+'</strong><br>'+escape(prior.get("installed_version","?"))+' → '+escape(operation["version"])+warning+'<br>Backup înainte de actualizare: '+("Da" if operation["backup"] else "Nu solicitat")+'</p><details><summary>Detalii exacte</summary><pre>'+op+'</pre></details>'
+        elif operation.get("kind")=="system" and operation.get("action") in ("marketplace_install","marketplace_uninstall"):
+            prior=operation.get("prior",{})
+            label="Instalare" if operation["action"]=="marketplace_install" else "Dezinstalare"
+            summary='<p><strong>'+label+' Marketplace: '+escape(prior.get("full_name","?"))+'</strong><br>Versiune: '+escape(operation["version"])+' · Domeniu: '+escape(prior.get("domain","?"))+'</p><details><summary>Detalii exacte</summary><pre>'+op+'</pre></details>'
         else:
             summary='<pre>'+op+'</pre>'
         if row["stage"]=="pending":

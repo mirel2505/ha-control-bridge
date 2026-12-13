@@ -29,7 +29,7 @@ def supervisor_data(value):
     if not isinstance(data,dict):fail("INVALID_UPSTREAM_RESPONSE")
     return data
 
-ACTIONS=("backup_full","restart_core","app_start","app_stop","app_restart","reload_integration","restore_full","install_update","marketplace_install","marketplace_uninstall")
+ACTIONS=("backup_full","restart_core","app_start","app_stop","app_restart","reload_integration","restore_full","install_update","marketplace_install","marketplace_uninstall","install_latest_update")
 APP=re.compile(r"[a-z0-9][a-z0-9_-]{0,79}\Z")
 SLUG=re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
 ENTRY=re.compile(r"[A-Za-z0-9_-]{1,120}\Z")
@@ -58,7 +58,7 @@ def parse(args):
         if set(args)!={"action","target","version"} or not isinstance(args["target"],str) or not re.fullmatch(r"[0-9]{1,20}",args["target"]) or not identifier(args["version"],VERSION):
             fail("INVALID_ARGUMENTS")
         return dict(args)
-    if action=="install_update":
+    if action in ("install_update","install_latest_update"):
         if set(args)!={"action","target","version","backup"} or not identifier(args["target"],UPDATE_ENTITY) or not identifier(args["version"],VERSION) or type(args["backup"]) is not bool:
             fail("INVALID_ARGUMENTS")
         if "ha_control_bridge" in args["target"]:fail("OPERATION_NOT_ALLOWED")
@@ -204,11 +204,14 @@ def inspect(args,ws=_exchange,send=post,now=None,read=None):
             if not isinstance(entries,list) or any(not isinstance(e,dict) or not isinstance(e.get("domain"),str) for e in entries):fail("INVALID_UPSTREAM_RESPONSE")
             if any(e["domain"]==prior["domain"] for e in entries):fail("MARKETPLACE_REPOSITORY_IN_USE")
         return prior
-    if action=="install_update":
+    if action in ("install_update","install_latest_update"):
         prior=update_state(op["target"],ws,read or read_core)
         if prior["state"]!="on" or prior["installed_version"]==op["version"] or prior["latest_version"]!=op["version"]:fail("STATE_CHANGED")
-        if prior["supported_features"]&(UPDATE_INSTALL|UPDATE_SPECIFIC_VERSION)!=(UPDATE_INSTALL|UPDATE_SPECIFIC_VERSION) or op["backup"] and not prior["supported_features"]&UPDATE_BACKUP:
+        features=prior["supported_features"]
+        if not features&UPDATE_INSTALL or op["backup"] and not features&UPDATE_BACKUP:
             fail("UPDATE_FEATURE_UNSUPPORTED")
+        if action=="install_update" and not features&UPDATE_SPECIFIC_VERSION:fail("UPDATE_FEATURE_UNSUPPORTED")
+        if action=="install_latest_update" and (prior["provider"]!="hassio" or features&UPDATE_SPECIFIC_VERSION):fail("UPDATE_FEATURE_UNSUPPORTED")
         return prior
     if action.startswith("app_"):
         prior=app_state(op["target"],ws)
@@ -270,7 +273,7 @@ def reconcile(record,receipt,ws=None,now=None,read=None):
     if not isinstance(receipt,dict) or receipt.get("accepted") is not True:return None
     if action in ("marketplace_install","marketplace_uninstall"):
         return verify_marketplace(op,op["prior"],ws)
-    if action=="install_update":
+    if action in ("install_update","install_latest_update"):
         return verify_update(op,op["prior"],ws,read or read_core)
     if action in ("app_start","app_stop"):
         a=app_state(op["target"],ws,readback=True)
@@ -295,10 +298,12 @@ def dispatch(args,id,ws=_exchange,send=post,now=None,receipt=lambda value:None,p
             ws("marketplace/repository/uninstall",{"repository":op["target"]})
         receipt({"accepted":True})
         return "done",retry_read(lambda:verify_marketplace(op,prior,ws))
-    if action=="install_update":
-        # Exact preflight again after approval; do not dispatch latest-only actions.
+    if action in ("install_update","install_latest_update"):
+        # Latest-only mode is a separate explicitly approved operation, not
+        # an automatic fallback. The version is an expectation, not a pin.
         if prior is None or inspect(op,ws,send,now,read)!=prior:fail("STATE_CHANGED")
-        payload={"entity_id":op["target"],"version":op["version"]}
+        payload={"entity_id":op["target"]}
+        if action=="install_update":payload["version"]=op["version"]
         if op["backup"]:payload["backup"]=True
         send("services/update/install",payload,timeout=90)
         receipt({"accepted":True})
