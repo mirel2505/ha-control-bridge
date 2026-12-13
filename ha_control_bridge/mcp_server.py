@@ -219,7 +219,7 @@ def dispatch(message, settings, state_reader=entity_state, status_reader=connect
             elif settings.get("writes_enabled") and name=="bridge_prepare_change":
                 result=tool_result(PLANS.prepare(settings,args))
             elif settings.get("writes_enabled") and name in {"bridge_change_status","bridge_execute_change"} and set(args)=={"id"}:
-                result=tool_result(PLANS.status(args["id"]) if name=="bridge_change_status" else PLANS.execute(settings,args["id"]))
+                result=tool_result(PLANS.status(args["id"],settings) if name=="bridge_change_status" else PLANS.execute(settings,args["id"]))
             else:
                 return rpc_error(identifier, -32602, "Unknown tool or invalid arguments")
         except BridgeError as e:

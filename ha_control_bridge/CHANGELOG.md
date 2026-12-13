@@ -1,3 +1,9 @@
+# 0.7.1
+
+- Exact Core backup inventory verification and durable receipt recovery; no replay.
+- Read-only bounded retries for app/integration/configuration checks; restart and restore remain uncertain without decisive evidence.
+- Preserve local approval and journal; no permission or transport changes.
+
 # Changelog
 
 ## 0.7.0 — release candidate, not published

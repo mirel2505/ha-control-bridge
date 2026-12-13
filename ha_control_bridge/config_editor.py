@@ -183,7 +183,11 @@ def apply(settings,op,id,io=request,backups=BACKUPS):
     save_verified_record(backups,id,op)
     if domain in metadata_editor.DOMAINS:io(domain,key,"POST",op["desired"],prior=op["prior"])
     else:io(domain,key,"DELETE" if a=="delete" else "POST",op["desired"])
-    observed=read_config(settings,{"domain":domain,"config_id":key},io)["configuration"]
-    if observed!=op["desired"]:raise BridgeError("WRITE_UNVERIFIED")
+    from system_operations import retry_read
+    def verify():
+        observed=read_config(settings,{"domain":domain,"config_id":key},io)["configuration"]
+        if observed!=op["desired"]:raise BridgeError("WRITE_UNVERIFIED")
+        return observed
+    observed=retry_read(verify)
     save_verified_record(backups,id,{"operation_digest":record_digest(op),"after":observed},True)
     return {"configuration":observed,"backup_id":id,"verified":True}

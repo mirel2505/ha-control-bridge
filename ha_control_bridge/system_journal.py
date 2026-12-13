@@ -45,6 +45,7 @@ class Journal:
         with self._transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, operation TEXT NOT NULL, expires INTEGER NOT NULL, stage TEXT NOT NULL CHECK(stage IN ('running','uncertain','done','acknowledged_uncertain')), observed TEXT)")
             db.execute("CREATE TABLE IF NOT EXISTS consumed_ids (id TEXT PRIMARY KEY)")
+            db.execute("CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, evidence TEXT NOT NULL)")
             db.execute("CREATE INDEX IF NOT EXISTS operations_retention ON operations(stage,expires)")
     def _compact(self,db):
         # Same transaction as begin: never discard a consumed ID. Retain all
@@ -55,6 +56,7 @@ class Journal:
         if db.execute("SELECT count(*) FROM consumed_ids").fetchone()[0]+len(rows)>MAX_TOMBSTONES:
             fail("SYSTEM_JOURNAL_LIMIT")
         db.executemany("INSERT INTO consumed_ids(id) VALUES (?)",rows)
+        db.executemany("DELETE FROM receipts WHERE id=?",rows)
         db.executemany("DELETE FROM operations WHERE id=? AND stage IN ('done','acknowledged_uncertain')",rows)
     def _directory_check(self):
         try:m=self.directory.lstat()
@@ -103,6 +105,19 @@ class Journal:
             if row is None:fail("PLAN_CONSUMED")
             value=encoded(observed,4096 if json.loads(row[0]).get("kind")=="system" else MAX_JSON)
             if db.execute("UPDATE operations SET stage=?, observed=? WHERE id=? AND stage='running'",(stage,value,id)).rowcount!=1:fail("PLAN_CONSUMED")
+    def record_receipt(self,id,evidence):
+        value=encoded(evidence,1024)
+        with self._transaction() as db:
+            if not db.execute("SELECT 1 FROM operations WHERE id=? AND stage='running'",(id,)).fetchone():fail("PLAN_CONSUMED")
+            db.execute("INSERT INTO receipts VALUES (?,?)",(id,value))
+    def receipt(self,id):
+        with self._transaction() as db:
+            row=db.execute("SELECT evidence FROM receipts WHERE id=?",(id,)).fetchone()
+            return json.loads(row[0]) if row else None
+    def reconcile(self,id,observed):
+        value=encoded(observed,4096)
+        with self._transaction() as db:
+            if db.execute("UPDATE operations SET stage='done', observed=? WHERE id=? AND stage='uncertain'",(value,id)).rowcount!=1:fail("PLAN_CONSUMED")
     def recover(self):
         # Startup only, before serving requests; not while an executor is alive.
         with self._transaction() as db:

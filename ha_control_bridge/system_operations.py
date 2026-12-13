@@ -13,6 +13,21 @@ from bridge import BridgeError, BASE, NoRedirect
 from core_reads import _exchange
 from extended_read import safe_text, REDACTED, SECRET
 
+# Bounded read-only retries; never retry the dispatch or treat a failed read as success.
+TRANSIENT_READ={"ADMIN_READ_FAILED","ADMIN_READ_UNAVAILABLE","STATE_UNAVAILABLE","BACKUP_UNVERIFIED","WRITE_UNVERIFIED"}
+def retry_read(probe,attempts=4):
+    for i in range(attempts):
+        try:return probe()
+        except BridgeError as e:
+            if str(e) not in TRANSIENT_READ or i==attempts-1:raise
+            time.sleep(1)
+
+def supervisor_data(value):
+    if not isinstance(value,dict) or value.get("result")=="error":fail("ADMIN_READ_FAILED")
+    data=value.get("data",value)
+    if not isinstance(data,dict):fail("INVALID_UPSTREAM_RESPONSE")
+    return data
+
 ACTIONS=("backup_full","restart_core","app_start","app_stop","app_restart","reload_integration","restore_full")
 APP=re.compile(r"[a-z0-9][a-z0-9_-]{0,79}\Z")
 SLUG=re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
@@ -59,7 +74,7 @@ def post(path,data,timeout=15,token=None,opener=None):
     except (ValueError,UnicodeError,RecursionError):fail("INVALID_UPSTREAM_RESPONSE")
 
 def app_state(target,ws,*,readback=False):
-    v=ws("supervisor/api",{"endpoint":"/addons/"+target+"/info","method":"get"})
+    v=supervisor_data(ws("supervisor/api",{"endpoint":"/addons/"+target+"/info","method":"get"}))
     if not isinstance(v,dict) or v.get("slug")!=target or v.get("state") not in (("started","stopped","startup","stopping","error","unknown") if readback else ("started","stopped")) or v.get("system_managed") is not False or not isinstance(v.get("version"),str) or not 1<=len(v["version"])<=80 or safe_text(v["version"])==REDACTED:
         fail("STATE_UNAVAILABLE")
     return {"slug":target,"state":v["state"],"version":v["version"]}
@@ -69,20 +84,31 @@ def verify_app_state(target,expected,ws):
     # already been published. Only reads are repeated. An actual error is
     # never accepted as success; only the requested stable state qualifies.
     for attempt in range(4):
-        observed=app_state(target,ws,readback=True)
-        if observed["state"]==expected:return observed
+        try:observed=app_state(target,ws,readback=True)
+        except BridgeError as e:
+            if str(e) not in {"ADMIN_READ_FAILED","ADMIN_READ_UNAVAILABLE"} or attempt==3:raise
+        else:
+            if observed["state"]==expected:return observed
         if attempt<3:time.sleep(1)
     fail("WRITE_UNVERIFIED")
 
 def integration_state(target,ws):
-    data=ws("config_entries/get_single",{"entry_id":target})
-    v=data.get("config_entry") if isinstance(data,dict) else None
+    try:
+        data=ws("config_entries/get_single",{"entry_id":target})
+        v=data.get("config_entry") if isinstance(data,dict) else None
+    except BridgeError as e:
+        if str(e)!="ADMIN_READ_FAILED":raise
+        rows=ws("config_entries/get",{})
+        if not isinstance(rows,list) or len(rows)>50000:fail("INVALID_UPSTREAM_RESPONSE")
+        matches=[r for r in rows if isinstance(r,dict) and r.get("entry_id")==target]
+        if len(matches)!=1:fail("STATE_UNAVAILABLE")
+        v=matches[0]
     if not isinstance(v,dict) or v.get("entry_id")!=target or not identifier(v.get("domain"),re.compile(r"[a-z0-9_]{1,80}\Z")) or not identifier(v.get("state"),re.compile(r"[a-z_]{1,40}\Z")):
         fail("STATE_UNAVAILABLE")
     return {"entry_id":target,"domain":v["domain"],"state":v["state"]}
 
 def backup_info(target,ws,now):
-    v=ws("supervisor/api",{"endpoint":"/backups/"+target+"/info","method":"get"})
+    v=supervisor_data(ws("supervisor/api",{"endpoint":"/backups/"+target+"/info","method":"get"}))
     if not isinstance(v,dict) or v.get("slug")!=target or v.get("type")!="full" or type(v.get("protected")) is not bool:
         fail("BACKUP_UNVERIFIED")
     try:
@@ -109,7 +135,60 @@ def inspect(args,ws=_exchange,send=post,now=None):
     if not isinstance(v,dict) or v.get("result")!="valid":fail("INVALID_CONFIGURATION")
     return "valid"
 
-def dispatch(args,id,ws=_exchange,send=post,now=None):
+def named_backup(id,ws,earliest,latest,expected=None):
+    """Use Core's actual backup inventory, not Supervisor detail API.
+    Exact random request name, unique ID, positive stored size and zero failures.
+    Never infer protection, full/partial metadata or restorability from inventory."""
+    data=ws("backup/info",{})
+    rows=data.get("backups") if isinstance(data,dict) else None
+    if not isinstance(rows,list) or len(rows)>50000:fail("INVALID_UPSTREAM_RESPONSE")
+    name="HA Control "+id
+    matches=[r for r in rows if isinstance(r,dict) and r.get("name")==name]
+    if len(matches)!=1:fail("BACKUP_UNVERIFIED")
+    r=matches[0]; slug=r.get("backup_id") or r.get("slug")
+    if not identifier(slug,SLUG) or (expected is not None and slug!=expected):fail("BACKUP_UNVERIFIED")
+    if sum(1 for x in rows if isinstance(x,dict) and (x.get("backup_id") or x.get("slug"))==slug)!=1:fail("BACKUP_UNVERIFIED")
+    failed=r.get("failed_agent_ids"); agents=r.get("agents")
+    if failed!=[] or not isinstance(agents,dict) or not agents:fail("BACKUP_UNVERIFIED")
+    sizes=[v.get("size") if isinstance(v,dict) else None for v in agents.values()]
+    if not all(type(v) is int and v>0 and v==sizes[0] for v in sizes):fail("BACKUP_UNVERIFIED")
+    try:
+        date=datetime.fromisoformat(r["date"].replace("Z","+00:00"))
+        if date.tzinfo is None or not earliest<=date<=latest:fail("BACKUP_UNVERIFIED")
+    except (KeyError,AttributeError,TypeError,ValueError,OverflowError):fail("BACKUP_UNVERIFIED")
+    if r.get("type",r.get("backup_type","full")) not in ("full",None):fail("BACKUP_UNVERIFIED")
+    return {"backup":slug,"verification":"exact_request_inventory","name":name,"date":date.astimezone(timezone.utc).isoformat(),"size_bytes":sizes[0],"failed_destinations":0}
+
+def verify_reload(target,ws):
+    def check():
+        observed=integration_state(target,ws)
+        if observed["state"]!="loaded":fail("WRITE_UNVERIFIED")
+        return observed
+    return retry_read(check)
+
+def reconcile(record,receipt,ws=None,now=None):
+    """Reconcile only an already durable uncertain intent. No write transport."""
+    ws=ws or _exchange; now=now or datetime.now(timezone.utc)
+    op=record["operation"]; action=op["action"]; id=record["id"]
+    if action=="backup_full":
+        # Old versions did not retain the service response. Exact random name,
+        # bounded plan window and inventory evidence allow recovery nevertheless.
+        expiry=datetime.fromtimestamp(record["expires"],timezone.utc)
+        expected=receipt.get("backup") if isinstance(receipt,dict) else None
+        return named_backup(id,ws,expiry-timedelta(seconds=360),min(now+timedelta(seconds=60),expiry+timedelta(minutes=10)),expected)
+    if not isinstance(receipt,dict) or receipt.get("accepted") is not True:return None
+    if action in ("app_start","app_stop"):
+        a=app_state(op["target"],ws,readback=True)
+        if a["state"]!=("started" if action=="app_start" else "stopped") or a["version"]!=op["prior"]["version"]:return None
+        return {**a,"restart_verified":False}
+    if action=="reload_integration" and receipt.get("require_restart") is False:
+        a=integration_state(op["target"],ws)
+        if a["state"]!="loaded" or a["domain"]!=op["prior"]["domain"]:return None
+        return a
+    # Stable state alone cannot establish that a restart/restore actually happened.
+    return None
+
+def dispatch(args,id,ws=_exchange,send=post,now=None,receipt=lambda value:None,prior=None):
     """Call only after durable intent and approval. Never retry transport failures."""
     op=parse(args); action=op["action"]; started=now or datetime.now(timezone.utc)
     if not identifier(id,PLAN):fail("INVALID_ARGUMENTS")
@@ -118,20 +197,25 @@ def dispatch(args,id,ws=_exchange,send=post,now=None):
         response=v.get("service_response") if isinstance(v,dict) else None
         slug=response.get("backup") if isinstance(response,dict) else None
         if not identifier(slug,SLUG):fail("BACKUP_UNVERIFIED")
-        observed=backup_info(slug,ws,now or datetime.now(timezone.utc))
-        if datetime.fromisoformat(observed["date"])<started-timedelta(seconds=60):fail("BACKUP_UNVERIFIED")
-        return "done",{"backup":slug,"verification":"service_response_and_inventory",**observed}
+        receipt({"accepted":True,"backup":slug})
+        return "done",retry_read(lambda:named_backup(id,ws,started-timedelta(seconds=60),(now or datetime.now(timezone.utc))+timedelta(seconds=60),slug))
     if action.startswith("app_"):
         send("services/hassio/addon_"+action[4:],{"addon":op["target"]})
+        receipt({"accepted":True})
         observed=verify_app_state(op["target"],"stopped" if action=="app_stop" else "started",ws)
+        if prior is not None and observed["version"]!=prior["version"]:fail("WRITE_UNVERIFIED")
         return ("uncertain" if action=="app_restart" else "done"),{**observed,"restart_verified":False}
     if action=="reload_integration":
         result=send("config/config_entries/entry/"+op["target"]+"/reload",{})
-        observed=integration_state(op["target"],ws)
-        if not isinstance(result,dict) or result.get("require_restart") is not False or observed["state"]!="loaded":fail("WRITE_UNVERIFIED")
+        if not isinstance(result,dict) or result.get("require_restart") is not False:fail("WRITE_UNVERIFIED")
+        receipt({"accepted":True,"require_restart":False})
+        observed=verify_reload(op["target"],ws)
+        if prior is not None and observed["domain"]!=prior["domain"]:fail("WRITE_UNVERIFIED")
         return "done",observed
     if action=="restore_full":
         send("services/hassio/restore_full",{"slug":op["target"]},timeout=90)
+        receipt({"accepted":True})
         return "uncertain",{"request_accepted":True,"restore_verified":False,"recovery_backup":op["recovery_backup"]}
     send("services/homeassistant/restart",{})
+    receipt({"accepted":True})
     return "uncertain",{"request_accepted":True,"restart_verified":False}

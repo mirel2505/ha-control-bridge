@@ -180,8 +180,21 @@ class Plans:
             row={"id":secrets.token_hex(16),"nonce":secrets.token_urlsafe(32),"stage":"pending","expires":int(self.clock())+TTL,"operation":op}
             self.rows[row["id"]]=row
             return self._safe(row)
-    def status(self,id):
-        with self.lock:return self._safe(self._row(id))
+    def status(self,id,settings=None):
+        with self.lock:
+            row=self._row(id)
+            if settings is not None and self.system_enabled(settings) and row["stage"]=="uncertain" and row["operation"].get("kind")=="system":
+                import system_operations
+                record=self.system_journal.status(id)
+                # Only durable uncertain records can be recovered. No dispatch.
+                if record["stage"]=="uncertain":
+                    try:observed=system_operations.reconcile(record,self.system_journal.receipt(id))
+                    except BridgeError:observed=None
+                    if observed is not None:
+                        self.system_journal.reconcile(id,observed)
+                        row["stage"]="done";row["observed"]=observed
+                        row["nonce"]=secrets.token_urlsafe(32)
+            return self._safe(row)
     def local_pending(self):
         with self.lock:
             return [copy.deepcopy(r) for id in self.rows if (r:=self._row(id))["stage"] in {"pending","approved","uncertain"}]
@@ -230,7 +243,7 @@ class Plans:
                 stage="uncertain"
                 try:
                     if row["expires"]<=self.clock():raise BridgeError("PLAN_EXPIRED")
-                    final_stage,observed=system_operations.dispatch(args,id)
+                    final_stage,observed=system_operations.dispatch(args,id,receipt=lambda value:self.system_journal.record_receipt(id,value),prior=op["prior"])
                 except BridgeError:
                     self.system_journal.finish(id,"uncertain",None)
                     raise

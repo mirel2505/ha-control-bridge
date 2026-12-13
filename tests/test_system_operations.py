@@ -29,14 +29,15 @@ class SystemTests(unittest.TestCase):
         send.assert_called_once_with("services/homeassistant/restart",{})
     def test_backup_inventory_required(self):
         send=Mock(return_value={"service_response":{"backup":"demo"}})
-        ws=Mock(return_value={"slug":"demo","type":"full","protected":False,"date":"2026-01-01T12:00:00Z","password":"synthetic"})
+        ws=Mock(return_value={"backups":[{"backup_id":"demo","name":"HA Control "+ID,"date":"2026-01-01T12:00:00Z","agents":{"private":{"size":100}},"failed_agent_ids":[],"password":"synthetic"}]})
         stage,obs=s.dispatch({"action":"backup_full"},ID,ws,send,NOW)
         self.assertEqual(stage,"done")
         self.assertEqual(obs["backup"],"demo")
         self.assertNotIn("password",obs)
-        ws.assert_called_once_with("supervisor/api",{"endpoint":"/backups/demo/info","method":"get"})
-        ws.return_value={"slug":"different"}
-        with self.assertRaisesRegex(BridgeError,"BACKUP_UNVERIFIED"):s.dispatch({"action":"backup_full"},ID,ws,send,NOW)
+        ws.assert_called_once_with("backup/info",{})
+        ws.return_value={"backups":[]}
+        from unittest.mock import patch
+        with patch("system_operations.time.sleep"),self.assertRaisesRegex(BridgeError,"BACKUP_UNVERIFIED"):s.dispatch({"action":"backup_full"},ID,ws,send,NOW)
     def test_restore_guard_and_projection(self):
         args={"action":"restore_full","target":"old","recovery_backup":"new"}
         def ws(cmd,p):
@@ -129,7 +130,8 @@ class SystemPlanTests(unittest.TestCase):
                 nonce=plans.local_pending()[0]["nonce"]
                 plans.local_decision(id,nonce,"approve")
                 self.assertEqual(plans.execute(settings,id)["stage"],"uncertain")
-                send.assert_called_once_with({"action":"restart_core"},id)
+                self.assertEqual(send.call_args.args,({"action":"restart_core"},id))
+                self.assertEqual(send.call_args.kwargs["prior"],"valid")
                 restarted=Plans();restarted.attach_system_journal(Journal(d))
                 self.assertEqual(restarted.status(id)["stage"],"uncertain")
                 self.assertEqual(restarted.status(id)["operation"],row["operation"])
@@ -191,3 +193,59 @@ class JournalRetentionTests(unittest.TestCase):
             j.finish(ID,"done",{"backup":"demo"})
             with self.assertRaisesRegex(BridgeError,"SYSTEM_JOURNAL_LIMIT"):j.begin(OTHER,{"action":"backup_full"},"valid",200300)
             self.assertEqual(j.status(ID)["stage"],"done")
+
+class ReconciliationTests(unittest.TestCase):
+    def row(self,**changes):
+        return {"backup_id":"demo","name":"HA Control "+ID,"date":NOW.isoformat(),"agents":{"local":{"size":100}},"failed_agent_ids":[],**changes}
+    def test_exact_legacy_backup_no_replay_after_restart(self):
+        from bridge_actions import Plans
+        from unittest.mock import patch
+        settings={"extended_read":True,"read_scope":"all","writes_enabled":True,"write_scope":"approved","system_writes":True}
+        with tempfile.TemporaryDirectory() as d:
+            j=Journal(d);j.begin(ID,{"action":"backup_full"},"valid",int(NOW.timestamp())+120);j.finish(ID,"uncertain",None)
+            p=Plans();p.attach_system_journal(Journal(d))
+            ws=Mock(return_value={"backups":[self.row()]})
+            with patch.object(s,"_exchange",ws),patch.object(s,"dispatch") as dispatch:
+                status=p.status(ID,settings);self.assertEqual(status["stage"],"done")
+                self.assertEqual(status["observed"]["backup"],"demo")
+                self.assertEqual(p.status(ID,settings)["stage"],"done")
+                dispatch.assert_not_called();ws.assert_called_once_with("backup/info",{})
+            self.assertEqual(Journal(d).status(ID)["stage"],"done")
+            self.assertEqual(p.local_pending(),[])
+    def test_wrong_name_id_date_failed_duplicate_missing_size_rejected(self):
+        variants=[[self.row(name="unrelated")],[self.row(backup_id="other")],[self.row(date="2025-01-01T00:00:00Z")],[self.row(failed_agent_ids=["bad"])],[self.row(),self.row()],[self.row(agents={})],[self.row(type="partial")]]
+        for rows in variants:
+            with self.subTest(rows=rows),self.assertRaises(BridgeError):
+                s.named_backup(ID,Mock(return_value={"backups":rows}),NOW.replace(hour=11),NOW.replace(hour=13),"demo")
+    def test_readback_failure_preserves_receipt_and_read_only_reconciliation(self):
+        from unittest.mock import patch
+        receipt=Mock();send=Mock(return_value={})
+        with patch("system_operations.time.sleep"),self.assertRaises(BridgeError):
+            s.dispatch({"action":"app_stop","target":"demo"},ID,Mock(side_effect=BridgeError("ADMIN_READ_FAILED")),send,NOW,receipt=receipt)
+        receipt.assert_called_once_with({"accepted":True});send.assert_called_once()
+        record={"id":ID,"operation":{"kind":"system","action":"app_stop","target":"demo","prior":{"state":"started","version":"1"}}}
+        ws=Mock(return_value={"result":"ok","data":{"slug":"demo","state":"stopped","version":"1","system_managed":False}})
+        self.assertIsNone(s.reconcile(record,None,ws))
+        self.assertEqual(s.reconcile(record,{"accepted":True},ws)["state"],"stopped")
+        self.assertIsNone(s.reconcile({**record,"operation":{"action":"app_restart"}},{"accepted":True},ws))
+        self.assertIsNone(s.reconcile({**record,"operation":{"action":"restore_full"}},{"accepted":True},ws))
+    def test_backup_receipt_durable_and_failed_read_never_replays(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            j=Journal(d);j.begin(ID,{"action":"backup_full"},"valid",int(NOW.timestamp())+120)
+            send=Mock(return_value={"service_response":{"backup":"demo"}})
+            with patch("system_operations.time.sleep"),self.assertRaises(BridgeError):
+                s.dispatch({"action":"backup_full"},ID,Mock(side_effect=BridgeError("ADMIN_READ_FAILED")),send,NOW,receipt=lambda v:j.record_receipt(ID,v))
+            j.finish(ID,"uncertain",None)
+            reopened=Journal(d);self.assertEqual(reopened.receipt(ID),{"accepted":True,"backup":"demo"})
+            send.assert_called_once()
+            obs=s.reconcile(reopened.status(ID),reopened.receipt(ID),Mock(return_value={"backups":[self.row()]}),NOW)
+            reopened.reconcile(ID,obs);self.assertEqual(reopened.status(ID)["stage"],"done")
+            with self.assertRaisesRegex(BridgeError,"PLAN_CONSUMED"):reopened.begin(ID,{"action":"backup_full"},"valid",int(NOW.timestamp())+120)
+    def test_reload_fallback_and_stable_state(self):
+        from unittest.mock import patch
+        ws=Mock(side_effect=[BridgeError("ADMIN_READ_FAILED"),[{"entry_id":"demo","domain":"example","state":"setup_in_progress"}],{"config_entry":{"entry_id":"demo","domain":"example","state":"loaded"}}])
+        send=Mock(return_value={"require_restart":False})
+        with patch("system_operations.time.sleep"):
+            stage,obs=s.dispatch({"action":"reload_integration","target":"demo"},ID,ws,send,NOW)
+        self.assertEqual(stage,"done");self.assertEqual(obs["state"],"loaded");send.assert_called_once()
