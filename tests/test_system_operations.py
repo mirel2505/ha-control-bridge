@@ -249,3 +249,50 @@ class ReconciliationTests(unittest.TestCase):
         with patch("system_operations.time.sleep"):
             stage,obs=s.dispatch({"action":"reload_integration","target":"demo"},ID,ws,send,NOW)
         self.assertEqual(stage,"done");self.assertEqual(obs["state"],"loaded");send.assert_called_once()
+
+class ExactUpdateTests(unittest.TestCase):
+    def fixtures(self,provider="marketplace",features=23):
+        registry={"entity_id":"update.fixture","platform":provider,"unique_id":"fixture_package","disabled_by":None}
+        row={"entity_id":"update.fixture","state":"on","attributes":{"installed_version":"1.0","latest_version":"2.0","supported_features":features,"in_progress":False}}
+        ws=Mock(return_value=registry)
+        read=Mock(return_value=row)
+        return ws,read,row
+    def test_exact_target_version_and_readback(self):
+        ws,read,row=self.fixtures()
+        args={"action":"install_update","target":"update.fixture","version":"2.0","backup":False}
+        prior=s.inspect(args,ws=ws,read=read)
+        def mutate(*a,**kw):
+            row["attributes"]["installed_version"]="2.0"
+            row["state"]="off"
+        send=Mock(side_effect=mutate);receipt=Mock()
+        stage,observed=s.dispatch(args,ID,ws,send,NOW,receipt,prior,read)
+        self.assertEqual(stage,"done")
+        self.assertEqual(observed["installed_version"],"2.0")
+        self.assertNotIn("unique_id",observed)
+        send.assert_called_once_with("services/update/install",{"entity_id":"update.fixture","version":"2.0"},timeout=90)
+        receipt.assert_called_once_with({"accepted":True})
+        record={"id":ID,"operation":{**args,"prior":prior}}
+        self.assertEqual(s.reconcile(record,{"accepted":True},ws,NOW,read),observed)
+        self.assertIsNone(s.reconcile(record,None,ws,NOW,read))
+    def test_refuse_latest_only_untrusted_provider_and_stale_version(self):
+        args={"action":"install_update","target":"update.fixture","version":"2.0","backup":False}
+        for provider,features,code in (("hassio",29,"UPDATE_FEATURE_UNSUPPORTED"),("template",23,"UPDATE_PROVIDER_UNSUPPORTED")):
+            ws,read,_=self.fixtures(provider,features)
+            with self.assertRaisesRegex(BridgeError,code):s.inspect(args,ws=ws,read=read)
+        ws,read,row=self.fixtures()
+        prior=s.inspect(args,ws=ws,read=read)
+        row["attributes"]["latest_version"]="3.0"
+        send=Mock()
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):s.dispatch(args,ID,ws,send,NOW,prior=prior,read=read)
+        send.assert_not_called()
+        for bad in ({**args,"target":"update.ha_control_bridge_update"},{**args,"target":"update.fixture,update.other"},{**args,"backup":"true"},{**args,"version":"https://example.invalid"}):
+            with self.assertRaises(BridgeError):s.parse(bad)
+    def test_failed_readback_does_not_repeat_update(self):
+        from unittest.mock import patch
+        ws,read,_=self.fixtures()
+        args={"action":"install_update","target":"update.fixture","version":"2.0","backup":False}
+        prior=s.inspect(args,ws=ws,read=read)
+        send=Mock();receipt=Mock()
+        with patch("system_operations.time.sleep"),self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):
+            s.dispatch(args,ID,ws,send,NOW,receipt,prior,read)
+        send.assert_called_once();receipt.assert_called_once()

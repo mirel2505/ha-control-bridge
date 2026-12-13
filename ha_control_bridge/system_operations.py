@@ -3,13 +3,14 @@ Caller must enforce local approval, expiry and scope; journal prevents replay.
 No HA operations are invoked by importing this module.
 """
 from datetime import datetime, timezone, timedelta
+import hashlib
 import json
 import os
 import re
 import time
 from urllib.request import Request, build_opener, ProxyHandler
 from urllib.error import HTTPError, URLError
-from bridge import BridgeError, BASE, NoRedirect
+from bridge import BridgeError, BASE, NoRedirect, read_core
 from core_reads import _exchange
 from extended_read import safe_text, REDACTED, SECRET
 
@@ -28,11 +29,18 @@ def supervisor_data(value):
     if not isinstance(data,dict):fail("INVALID_UPSTREAM_RESPONSE")
     return data
 
-ACTIONS=("backup_full","restart_core","app_start","app_stop","app_restart","reload_integration","restore_full")
+ACTIONS=("backup_full","restart_core","app_start","app_stop","app_restart","reload_integration","restore_full","install_update")
 APP=re.compile(r"[a-z0-9][a-z0-9_-]{0,79}\Z")
 SLUG=re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
 ENTRY=re.compile(r"[A-Za-z0-9_-]{1,120}\Z")
 PLAN=re.compile(r"[a-f0-9]{32}\Z")
+UPDATE_ENTITY=re.compile(r"update\.[a-z0-9_]{1,120}\Z")
+VERSION=re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,79}\Z")
+UPDATE_PLATFORMS={"hassio","marketplace"}
+# Core 2026.12 UpdateEntityFeature: INSTALL=1, SPECIFIC_VERSION=2, BACKUP=8.
+UPDATE_INSTALL=1
+UPDATE_SPECIFIC_VERSION=2
+UPDATE_BACKUP=8
 
 def fail(code):raise BridgeError(code)
 
@@ -46,6 +54,11 @@ def parse(args):
     if not isinstance(args,dict) or not isinstance(args.get("action"),str) or args["action"] not in ACTIONS:
         fail("INVALID_ARGUMENTS")
     action=args["action"]
+    if action=="install_update":
+        if set(args)!={"action","target","version","backup"} or not identifier(args["target"],UPDATE_ENTITY) or not identifier(args["version"],VERSION) or type(args["backup"]) is not bool:
+            fail("INVALID_ARGUMENTS")
+        if "ha_control_bridge" in args["target"]:fail("OPERATION_NOT_ALLOWED")
+        return dict(args)
     app=action.startswith("app_")
     restore=action=="restore_full"
     reload=action=="reload_integration"
@@ -117,8 +130,37 @@ def backup_info(target,ws,now):
     except (KeyError,AttributeError,TypeError,ValueError,OverflowError):fail("BACKUP_UNVERIFIED")
     return {"slug":target,"type":"full","protected":v["protected"],"date":date.astimezone(timezone.utc).isoformat()}
 
-def inspect(args,ws=_exchange,send=post,now=None):
+def update_state(target,ws,read):
+    registry=ws("config/entity_registry/get",{"entity_id":target})
+    if not isinstance(registry,dict) or registry.get("entity_id")!=target or registry.get("platform") not in UPDATE_PLATFORMS or registry.get("disabled_by") is not None:
+        fail("UPDATE_PROVIDER_UNSUPPORTED")
+    uid=registry.get("unique_id")
+    if not isinstance(uid,str) or not 1<=len(uid)<=512 or "ha_control_bridge" in uid.lower():
+        fail("OPERATION_NOT_ALLOWED")
+    row=read("states/"+target)
+    if not isinstance(row,dict) or row.get("entity_id")!=target or row.get("state") not in ("on","off") or not isinstance(row.get("attributes"),dict):
+        fail("STATE_UNAVAILABLE")
+    a=row["attributes"]
+    installed,latest,features=a.get("installed_version"),a.get("latest_version"),a.get("supported_features")
+    if not identifier(installed,VERSION) or not identifier(latest,VERSION) or type(features) is not int or not 0<=features<=65535 or a.get("in_progress") is not False:
+        fail("STATE_UNAVAILABLE")
+    fingerprint=hashlib.sha256((registry["platform"]+"\0"+uid).encode()).hexdigest()
+    return {"entity_id":target,"provider":registry["platform"],"identity":fingerprint,"installed_version":installed,"latest_version":latest,"supported_features":features,"state":row["state"]}
+
+def verify_update(op,prior,ws,read):
+    observed=update_state(op["target"],ws,read)
+    if observed["identity"]!=prior["identity"] or observed["provider"]!=prior["provider"] or observed["installed_version"]!=op["version"]:
+        fail("WRITE_UNVERIFIED")
+    return observed
+
+def inspect(args,ws=_exchange,send=post,now=None,read=None):
     op=parse(args); action=op["action"]; now=now or datetime.now(timezone.utc)
+    if action=="install_update":
+        prior=update_state(op["target"],ws,read or read_core)
+        if prior["state"]!="on" or prior["installed_version"]==op["version"] or prior["latest_version"]!=op["version"]:fail("STATE_CHANGED")
+        if prior["supported_features"]&(UPDATE_INSTALL|UPDATE_SPECIFIC_VERSION)!=(UPDATE_INSTALL|UPDATE_SPECIFIC_VERSION) or op["backup"] and not prior["supported_features"]&UPDATE_BACKUP:
+            fail("UPDATE_FEATURE_UNSUPPORTED")
+        return prior
     if action.startswith("app_"):
         prior=app_state(op["target"],ws)
         if action=="app_start" and prior["state"]=="started" or action=="app_stop" and prior["state"]=="stopped":fail("CONFIG_NO_CHANGE")
@@ -166,7 +208,7 @@ def verify_reload(target,ws):
         return observed
     return retry_read(check)
 
-def reconcile(record,receipt,ws=None,now=None):
+def reconcile(record,receipt,ws=None,now=None,read=None):
     """Reconcile only an already durable uncertain intent. No write transport."""
     ws=ws or _exchange; now=now or datetime.now(timezone.utc)
     op=record["operation"]; action=op["action"]; id=record["id"]
@@ -177,6 +219,8 @@ def reconcile(record,receipt,ws=None,now=None):
         expected=receipt.get("backup") if isinstance(receipt,dict) else None
         return named_backup(id,ws,expiry-timedelta(seconds=360),min(now+timedelta(seconds=60),expiry+timedelta(minutes=10)),expected)
     if not isinstance(receipt,dict) or receipt.get("accepted") is not True:return None
+    if action=="install_update":
+        return verify_update(op,op["prior"],ws,read or read_core)
     if action in ("app_start","app_stop"):
         a=app_state(op["target"],ws,readback=True)
         if a["state"]!=("started" if action=="app_start" else "stopped") or a["version"]!=op["prior"]["version"]:return None
@@ -188,10 +232,18 @@ def reconcile(record,receipt,ws=None,now=None):
     # Stable state alone cannot establish that a restart/restore actually happened.
     return None
 
-def dispatch(args,id,ws=_exchange,send=post,now=None,receipt=lambda value:None,prior=None):
+def dispatch(args,id,ws=_exchange,send=post,now=None,receipt=lambda value:None,prior=None,read=None):
     """Call only after durable intent and approval. Never retry transport failures."""
     op=parse(args); action=op["action"]; started=now or datetime.now(timezone.utc)
     if not identifier(id,PLAN):fail("INVALID_ARGUMENTS")
+    if action=="install_update":
+        # Exact preflight again after approval; do not dispatch latest-only actions.
+        if prior is None or inspect(op,ws,send,now,read)!=prior:fail("STATE_CHANGED")
+        payload={"entity_id":op["target"],"version":op["version"]}
+        if op["backup"]:payload["backup"]=True
+        send("services/update/install",payload,timeout=90)
+        receipt({"accepted":True})
+        return "done",retry_read(lambda:verify_update(op,prior,ws,read or read_core))
     if action=="backup_full":
         v=send("services/hassio/backup_full?return_response",{"name":"HA Control "+id},timeout=90)
         response=v.get("service_response") if isinstance(v,dict) else None
