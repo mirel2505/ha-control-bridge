@@ -74,8 +74,10 @@ def file_scope(value):
     return frozenset(value)
 
 def read_exact(settings,path,root=ROOT):
-    if not settings.get("writes_enabled") or path not in settings.get("yaml_write_files",()) or not valid_path(path):
-        raise BridgeError("YAML_WRITE_NOT_ALLOWED")
+    explicit_read = settings.get("extended_read") and path in settings.get("yaml_raw_read_files",())
+    legacy_write_read = settings.get("writes_enabled") and path in settings.get("yaml_write_files",())
+    if not valid_path(path) or not (explicit_read or legacy_write_read):
+        raise BridgeError("YAML_READ_NOT_ALLOWED")
     try:data=open_yaml(root,path)
     except OSError:raise BridgeError("YAML_READ_FAILED") from None
     raw=validate_document(data)
@@ -84,6 +86,8 @@ def read_exact(settings,path,root=ROOT):
 def operation(settings,args,root=ROOT):
     if not isinstance(args,dict) or set(args)!={"path","sha256","content"} or not isinstance(args["path"],str) or not isinstance(args["sha256"],str) or not HASH.fullmatch(args["sha256"]) or not isinstance(args["content"],str):
         raise BridgeError("INVALID_ARGUMENTS")
+    if not settings.get("writes_enabled") or args["path"] not in settings.get("yaml_write_files",()):
+        raise BridgeError("YAML_WRITE_NOT_ALLOWED")
     current=read_exact(settings,args["path"],root)
     if current["sha256"]!=args["sha256"]:raise BridgeError("STATE_CHANGED")
     desired=args["content"].encode("utf-8")

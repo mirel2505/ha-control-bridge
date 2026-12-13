@@ -25,6 +25,22 @@ class YamlEditorTests(unittest.TestCase):
     def op(self):
         before=y.read_exact(self.settings,"configuration.yaml",self.root)
         return y.operation(self.settings,{"path":"configuration.yaml","sha256":before["sha256"],"content":"demo:\n  value: 2\n"},self.root)
+    def test_explicit_raw_read_does_not_grant_write(self):
+        raw={"remote_enabled":True,"remote_provider":"tailscale","remote_host":"demo.example.ts.net","remote_token":"z"*64,"remote_entities":["sensor.demo"],"remote_extended_read":True,"remote_read_scope":"selected","remote_yaml_files":["configuration.yaml"],"remote_yaml_raw_read_files":["configuration.yaml"]}
+        settings=validate_settings(raw)
+        self.assertTrue(settings["enabled"])
+        names=[t["name"] for t in definitions(settings)]
+        self.assertEqual(names.count("bridge_yaml_read_exact"),1)
+        self.assertNotIn("bridge_prepare_yaml_change",names)
+        exact=y.read_exact(settings,"configuration.yaml",self.root)
+        with self.assertRaisesRegex(BridgeError,"YAML_WRITE_NOT_ALLOWED"):
+            y.operation(settings,{"path":"configuration.yaml","sha256":exact["sha256"],"content":"demo: 3\n"},self.root)
+        with self.assertRaisesRegex(BridgeError,"YAML_READ_NOT_ALLOWED"):
+            y.read_exact(settings,"other.yaml",self.root)
+        self.assertFalse(validate_settings({**raw,"remote_yaml_raw_read_files":["other.yaml"]})["enabled"])
+        self.assertFalse(validate_settings({**raw,"remote_yaml_raw_read_files":["*"]})["enabled"])
+        self.assertEqual(self.file.read_text(),exact["content"])
+
     def test_preflight_refuses_wrong_owner_before_backup(self):
         op=self.op()
         with patch("yaml_editor.os.geteuid",return_value=self.file.stat().st_uid+1):

@@ -38,6 +38,7 @@ options:
   remote_system_writes_enabled: false
   remote_app_option_slugs: []
   remote_write_entities: []
+  remote_yaml_raw_read_files: []
   remote_yaml_write_files: []
   tailscale_managed: false
   tailscale_hostname: ha-control-bridge
@@ -62,6 +63,8 @@ schema:
   remote_app_option_slugs:
     - str
   remote_write_entities:
+    - str
+  remote_yaml_raw_read_files:
     - str
   remote_yaml_write_files:
     - str

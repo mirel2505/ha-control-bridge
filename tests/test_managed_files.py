@@ -88,6 +88,8 @@ class ManagedFilesTests(unittest.TestCase):
             with self.assertRaises(BridgeError):m.operation(self.settings,{"action":"create_file","path":path,"content":self.data},self.root)
         with self.assertRaisesRegex(BridgeError,"MANAGED_TARGET_EXISTS"):
             m.operation(self.settings,{"action":"create_file","path":self.path,"content":"value: 2"},self.root)
+        with self.assertRaisesRegex(BridgeError,"INVALID_ARGUMENTS"):
+            m.operation(self.settings,{"action":"delete_file","path":self.path,"sha256":"invalid"},self.root)
         with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):
             m.operation(self.settings,{"action":"delete_file","path":self.path,"sha256":"0"*64},self.root)
         with self.assertRaisesRegex(BridgeError,"MANAGED_FILES_DISABLED"):

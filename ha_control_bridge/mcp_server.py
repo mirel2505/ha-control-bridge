@@ -53,6 +53,9 @@ def validate_settings(raw):
         files = yaml_scope(raw.get("remote_yaml_files",[])) if extended else ()
         write_entities = write_scope(raw.get("remote_write_entities",[]))
         yaml_write_files = file_scope(raw.get("remote_yaml_write_files",[]))
+        yaml_raw_read_files = file_scope(raw.get("remote_yaml_raw_read_files",[]))
+        if yaml_raw_read_files and (not extended or (files!=("*",) and not yaml_raw_read_files.issubset(files))):
+            raise BridgeError("INVALID_YAML_SCOPE")
     except BridgeError:
         return {"enabled": False, "reason": "INVALID_YAML_SCOPE"}
     try:app_options=app_option_scope(raw.get("remote_app_option_slugs",[]))
@@ -75,7 +78,7 @@ def validate_settings(raw):
     return {"enabled": True, "provider": provider, "token": token,
             "host": host, "entities": frozenset(e for e in entities if ENTITY.fullmatch(e)),
             "extended_entities": frozenset(entities), "extended_read": extended, "core_reads":extended,
-            "read_scope": scope, "yaml_files": files,"writes_enabled":writes,"write_scope":write_mode,"managed_files":raw.get("remote_managed_files_enabled") is True,"config_writes":raw.get("remote_config_writes_enabled") is True,"system_writes":raw.get("remote_system_writes_enabled") is True,"app_option_slugs":app_options,"write_entities":write_entities,"yaml_write_files":yaml_write_files}
+            "read_scope": scope, "yaml_files": files,"writes_enabled":writes,"write_scope":write_mode,"managed_files":raw.get("remote_managed_files_enabled") is True,"config_writes":raw.get("remote_config_writes_enabled") is True,"system_writes":raw.get("remote_system_writes_enabled") is True,"app_option_slugs":app_options,"write_entities":write_entities,"yaml_write_files":yaml_write_files,"yaml_raw_read_files":yaml_raw_read_files}
 
 
 def authorized(settings, authorization, host, origin):
@@ -101,7 +104,9 @@ def definitions(settings=None):
          "annotations": {"readOnlyHint": True}}
     ]
     if not (settings or {}).get("extended_read"):
-        return base
+        if settings and settings.get("extended_read") and settings.get("yaml_raw_read_files"):
+        base += [tool("bridge_yaml_read_exact","Read exact explicitly authorized safe YAML file",{"path":{"type":"string"}},("path",))]
+    return base
     def tool(name,description,props,required=()):
         return {"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":list(required),"additionalProperties":False},"annotations":{"readOnlyHint":True,"destructiveHint":False}}
     paging={"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}
@@ -127,7 +132,7 @@ def definitions(settings=None):
         base += [write_tool("bridge_prepare_change","Prepare an explicitly allowed operation for local owner approval",{"entity_id":{"type":"string"},"service":{"type":"string","enum":list(RULES)},"value":{"anyOf":[{"type":"number"},{"type":"string"}]}},("entity_id","service")),
                  tool("bridge_change_status","Read exact Bridge plan status",plan_id,("id",)),
                  write_tool("bridge_execute_change","Execute a locally approved exact plan once",plan_id,("id",),True)]
-        if settings.get("yaml_write_files") or managed_files.enabled(settings):
+        if (settings.get("yaml_write_files") or managed_files.enabled(settings)) and not settings.get("yaml_raw_read_files"):
             base += [tool("bridge_yaml_read_exact","Read exact explicitly authorized or managed safe YAML file",{"path":{"type":"string"}},("path",))]
         if settings.get("yaml_write_files"):
             base += [
@@ -204,7 +209,7 @@ def dispatch(message, settings, state_reader=entity_state, status_reader=connect
             elif settings.get("extended_read") and name in {"bridge_inventory_page","bridge_read_entity","bridge_yaml_list","bridge_yaml_read"}:
                 fn={"bridge_inventory_page":inventory_page,"bridge_read_entity":entity_details,"bridge_yaml_list":yaml_list,"bridge_yaml_read":yaml_read}[name]
                 result=tool_result(fn(settings,args))
-            elif settings.get("writes_enabled") and name=="bridge_yaml_read_exact" and set(args)=={"path"} and isinstance(args["path"],str):
+            elif (settings.get("yaml_raw_read_files") or settings.get("writes_enabled")) and name=="bridge_yaml_read_exact" and set(args)=={"path"} and isinstance(args["path"],str):
                 result=tool_result(managed_files.read_exact(settings,args) if managed_files.enabled(settings) and args["path"].startswith(managed_files.PREFIX) else read_exact(settings,args["path"]))
             elif settings.get("writes_enabled") and settings.get("yaml_write_files") and name in {"bridge_prepare_yaml_change","bridge_prepare_yaml_restore"}:
                 result=tool_result(PLANS.prepare_yaml(settings,args,name=="bridge_prepare_yaml_restore"))

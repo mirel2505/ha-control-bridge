@@ -114,8 +114,11 @@ def operation(settings,args,root=ROOT):
     if action.startswith("create"):
         if prior is not None:raise BridgeError("MANAGED_TARGET_EXISTS")
     elif prior is None:raise BridgeError("MANAGED_TARGET_MISSING")
-    if action in {"edit_file","delete_file","rename_file","copy_file"} and (not isinstance(args["sha256"],str) or not HASH.fullmatch(args["sha256"]) or prior["sha256"]!=args["sha256"]):
-        raise BridgeError("STATE_CHANGED")
+    if action in {"edit_file","delete_file","rename_file","copy_file"}:
+        if not isinstance(args["sha256"],str) or not HASH.fullmatch(args["sha256"]):
+            raise BridgeError("INVALID_ARGUMENTS")
+        if prior["sha256"]!=args["sha256"]:
+            raise BridgeError("STATE_CHANGED")
     if action in {"create_file","edit_file"}:
         if not isinstance(args["content"],str):raise BridgeError("INVALID_ARGUMENTS")
         validate_document(args["content"].encode("utf-8"))
