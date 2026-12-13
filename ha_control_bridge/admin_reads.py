@@ -53,15 +53,14 @@ def scalar(v):
 
 # Preserve only identities in the explicit registry schema, not arbitrary opaque strings.
 NATIVE_REGISTRY_ID=re.compile(r"(?:[a-f0-9]{32}|[0-9A-HJKMNP-TV-Z]{26})\Z",re.I)
-SLUG_ID=re.compile(r"[a-z0-9][a-z0-9_-]{0,119}\Z")
 def registry_identity(value,key):
     if not isinstance(value,str) or SECRET.search(value):return None
     if key in ("entity_id","temperature_entity_id","humidity_entity_id"):
         return value if ALL_ENTITY.fullmatch(value) else None
     if key in ("device_id","via_device_id","config_entry_id","entry_id","config_entries"):
-        return value if NATIVE_REGISTRY_ID.fullmatch(value) or SLUG_ID.fullmatch(value) and safe_text(value)!=REDACTED else None
+        return value if NATIVE_REGISTRY_ID.fullmatch(value) or IDENTIFIER.fullmatch(value) and safe_text(value)!=REDACTED else None
     if key in ("id","area_id","floor_id","label_id","labels","slug"):
-        return value if NATIVE_REGISTRY_ID.fullmatch(value) or SLUG_ID.fullmatch(value) and safe_text(value)!=REDACTED else None
+        return value if NATIVE_REGISTRY_ID.fullmatch(value) or IDENTIFIER.fullmatch(value) and safe_text(value)!=REDACTED else None
     return None
 
 def registry_projection(row,fields):
