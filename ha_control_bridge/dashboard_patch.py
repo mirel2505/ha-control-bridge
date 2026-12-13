@@ -25,7 +25,7 @@ def template(v):
     if fn=="is_state":return arg is not None and not SECRET.search(arg)
     return arg is None
 def path_valid(path):
-    if not isinstance(path,list) or not 3<=len(path)<=11 or len(path)%2!=1 or path[0]!="views" or path[-1] not in FIELDS:fail()
+    if not isinstance(path,list) or not 3<=len(path)<=11 or len(path)%2!=1 or path[0]!="views" or not isinstance(path[-1],str) or path[-1] not in FIELDS:fail()
     for i in range(0,len(path)-1,2):
         if (i and path[i] not in ("cards","sections","badges")) or type(path[i+1]) is not int or not 0<=path[i+1]<=999:fail()
     return path
@@ -74,6 +74,7 @@ def node(raw,path):
         current=current[path[i]][path[i+1]]
     if not isinstance(current,dict):fail("DASHBOARD_PATH_UNVERIFIED")
     field=path[-1];card=current.get("type")
+    if not isinstance(card,str):card=None
     if field in ("primary","secondary") and card not in TEMPLATE_CARDS:fail()
     if field in ("icon_color","layout","fill_container","multiline_secondary") and card not in MUSHROOM:fail()
     if field=="entity" and card not in MUSHROOM|{"entity","sensor","tile"}:fail()
