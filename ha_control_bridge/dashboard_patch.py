@@ -1,0 +1,114 @@
+"""Exact point edits in named storage dashboards, preserving unrelated raw configuration."""
+import copy
+import hashlib
+import json
+import re
+from bridge import BridgeError
+from extended_read import safe_text, REDACTED, SECRET, ATTR_KEYS
+from helper_operations import pairs
+
+FIELDS={"title","name","heading","icon","entity","primary","secondary","icon_color","layout","fill_container","multiline_secondary","columns","square"}
+MUSHROOM={"custom:mushroom-template-card","custom:mushroom-legacy-template-card","custom:mushroom-entity-card","custom:mushroom-light-card","custom:mushroom-climate-card","custom:mushroom-number-card","custom:mushroom-fan-card","custom:mushroom-cover-card","custom:mushroom-select-card"}
+TEMPLATE_CARDS={"custom:mushroom-template-card","custom:mushroom-legacy-template-card"}
+ENTITY=re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}\Z")
+TEMPLATE=re.compile(r"\{\{\s*(states|state_attr|has_value|is_state)\(\s*'([a-z][a-z0-9_]*\.[a-z0-9_]{1,120})'\s*(?:,\s*'([A-Za-z0-9_.-]{1,50})'\s*)?\)\s*((?:\|\s*(?:float|int|round|default)\(\s*-?\d{1,5}(?:\.\d{1,4})?\s*\)\s*){0,3})\}\}\Z")
+MASKED={"text","input_text","conversation","event","notify","camera","image"}
+def fail(code="INVALID_CONFIGURATION"):raise BridgeError(code)
+def entity(v):return isinstance(v,str) and ENTITY.fullmatch(v) is not None and not SECRET.search(v) and v.split(".")[0] not in MASKED
+def text(v):return isinstance(v,str) and 0<len(v)<=120 and safe_text(v)!=REDACTED
+def template(v):
+    if not isinstance(v,str) or len(v)>180:return False
+    m=TEMPLATE.fullmatch(v)
+    if not m or not entity(m[2]):return False
+    fn,arg=m[1],m[3]
+    if fn=="state_attr":return arg in ATTR_KEYS and not SECRET.search(arg)
+    if fn=="is_state":return arg is not None and not SECRET.search(arg)
+    return arg is None
+def path_valid(path):
+    if not isinstance(path,list) or not 3<=len(path)<=11 or len(path)%2!=1 or path[0]!="views" or path[-1] not in FIELDS:fail()
+    for i in range(0,len(path)-1,2):
+        if (i and path[i] not in ("cards","sections","badges")) or type(path[i+1]) is not int or not 0<=path[i+1]<=999:fail()
+    return path
+def value_valid(field,v):
+    if field in ("title","name","heading"):return text(v)
+    if field in ("primary","secondary"):return text(v) or template(v)
+    if field=="icon":return isinstance(v,str) and re.fullmatch(r"mdi:[a-z0-9-]{1,80}",v) is not None
+    if field=="entity":return entity(v)
+    if field=="icon_color":return isinstance(v,str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,39}",v) is not None and not SECRET.search(v)
+    if field=="layout":return v in ("horizontal","vertical") if isinstance(v,str) else False
+    if field=="columns":return type(v) is int and 1<=v<=12
+    return type(v) is bool
+def edits(op):
+    try:v=json.loads(op["configuration"],object_pairs_hook=pairs)
+    except (ValueError,TypeError,RecursionError):fail()
+    if not isinstance(v,dict) or set(v)!={"edits"} or not isinstance(v["edits"],list) or not 1<=len(v["edits"])<=6:fail()
+    seen=set()
+    for edit in v["edits"]:
+        if not isinstance(edit,dict) or set(edit)!={"path","value"}:fail()
+        path=path_valid(edit["path"])
+        k=tuple(path)
+        if k in seen or not value_valid(path[-1],edit["value"]):fail()
+        seen.add(k)
+    return v["edits"]
+def parse(op):
+    if set(op)!={"action","target","configuration"} or not isinstance(op["target"],str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}",op["target"]) or "-" not in op["target"] or SECRET.search(op["target"]) or not isinstance(op["configuration"],str) or len(op["configuration"])>1500:fail("INVALID_ARGUMENTS")
+    edits(op)
+    return dict(op)
+def load(target,ws):
+    rows=ws("lovelace/dashboards/list",{})
+    if not isinstance(rows,list):fail("INVALID_UPSTREAM_RESPONSE")
+    matches=[r for r in rows if isinstance(r,dict) and r.get("url_path")==target]
+    if len(matches)!=1 or matches[0].get("mode")!="storage":fail("DASHBOARD_STORAGE_REQUIRED")
+    value=ws("lovelace/config",{"url_path":target})
+    if not isinstance(value,dict) or not isinstance(value.get("views"),list):fail("INVALID_UPSTREAM_RESPONSE")
+    return value
+def digest(value):
+    try:raw=json.dumps(value,ensure_ascii=True,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
+    except (TypeError,ValueError,RecursionError):fail("INVALID_UPSTREAM_RESPONSE")
+    if len(raw)>1000000:fail("RESPONSE_TOO_LARGE")
+    return hashlib.sha256(raw).hexdigest()
+def node(raw,path):
+    current=raw
+    for i in range(0,len(path)-1,2):
+        if not isinstance(current,dict) or not isinstance(current.get(path[i]),list) or path[i+1]>=len(current[path[i]]):fail("DASHBOARD_PATH_UNVERIFIED")
+        current=current[path[i]][path[i+1]]
+    if not isinstance(current,dict):fail("DASHBOARD_PATH_UNVERIFIED")
+    field=path[-1];card=current.get("type")
+    if field in ("primary","secondary") and card not in TEMPLATE_CARDS:fail()
+    if field in ("icon_color","layout","fill_container","multiline_secondary") and card not in MUSHROOM:fail()
+    if field=="entity" and card not in MUSHROOM|{"entity","sensor","tile"}:fail()
+    if field in ("columns","square") and card!="grid":fail()
+    if field=="heading" and card!="heading":fail()
+    return current
+def prior_and_desired(op,raw):
+    prior={"sha256":digest(raw),"values":[]}
+    wanted=copy.deepcopy(raw)
+    for edit in edits(op):
+        path=edit["path"];field=path[-1];original=node(raw,path)
+        present=field in original
+        if present and not value_valid(field,original[field]):fail("DASHBOARD_FIELD_UNSUPPORTED")
+        prior["values"].append({"path":path,"present":present,**({"value":original[field]} if present else {})})
+        node(wanted,path)[field]=edit["value"]
+    if len(json.dumps(prior,ensure_ascii=True,separators=(",",":")))>2000:fail()
+    if digest(wanted)==prior["sha256"]:fail("CONFIG_NO_CHANGE")
+    return prior,wanted
+def inspect(op,ws):
+    prior,_=prior_and_desired(op,load(op["target"],ws));return prior
+def verify(op,evidence,ws):
+    expected=evidence.get("sha256")
+    raw=load(op["target"],ws)
+    if not isinstance(expected,str) or digest(raw)!=expected:fail("WRITE_UNVERIFIED")
+    values=[]
+    for edit in edits(op):
+        path=edit["path"];n=node(raw,path)
+        if path[-1] not in n or n[path[-1]]!=edit["value"]:fail("WRITE_UNVERIFIED")
+        values.append({"path":path,"value":n[path[-1]]})
+    return {"sha256":expected,"values":values}
+def dispatch(op,prior,ws,receipt,retry):
+    fresh,wanted=prior_and_desired(op,load(op["target"],ws))
+    if prior!=fresh:fail("STATE_CHANGED")
+    expected=digest(wanted)
+    ws("lovelace/config/save",{"url_path":op["target"],"config":wanted})
+    evidence={"accepted":True,"sha256":expected}
+    receipt(evidence)
+    return "done",retry(lambda:verify(op,evidence,ws))

@@ -5,6 +5,7 @@ No HA operations are invoked by importing this module.
 from datetime import datetime, timezone, timedelta
 import hashlib
 import helper_operations
+import dashboard_patch
 import json
 import os
 import re
@@ -30,7 +31,7 @@ def supervisor_data(value):
     if not isinstance(data,dict):fail("INVALID_UPSTREAM_RESPONSE")
     return data
 
-ACTIONS=("backup_full","restart_core","app_start","app_stop","app_restart","reload_integration","restore_full","install_update","marketplace_install","marketplace_uninstall","install_latest_update","app_install","app_uninstall",*helper_operations.ACTIONS)
+ACTIONS=("backup_full","restart_core","app_start","app_stop","app_restart","reload_integration","restore_full","install_update","marketplace_install","marketplace_uninstall","install_latest_update","app_install","app_uninstall","dashboard_patch",*helper_operations.ACTIONS)
 APP=re.compile(r"[a-z0-9][a-z0-9_-]{0,79}\Z")
 SLUG=re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
 ENTRY=re.compile(r"[A-Za-z0-9_-]{1,120}\Z")
@@ -56,6 +57,7 @@ def parse(args):
         fail("INVALID_ARGUMENTS")
     action=args["action"]
     if action in helper_operations.ACTIONS:return helper_operations.parse(args)
+    if action=="dashboard_patch":return dashboard_patch.parse(args)
     if action in ("app_install","app_uninstall"):
         if set(args)!={"action","target","version"} or not identifier(args["target"],APP) or not identifier(args["version"],VERSION):fail("INVALID_ARGUMENTS")
         if args["target"]=="self" or "ha_control_bridge" in args["target"]:fail("OPERATION_NOT_ALLOWED")
@@ -244,6 +246,7 @@ def verify_update(op,prior,ws,read):
 def inspect(args,ws=_exchange,send=post,now=None,read=None):
     op=parse(args); action=op["action"]; now=now or datetime.now(timezone.utc)
     if action in helper_operations.ACTIONS:return helper_operations.inspect(op,ws)
+    if action=="dashboard_patch":return dashboard_patch.inspect(op,ws)
     if action in ("app_install","app_uninstall"):return inspect_app_lifecycle(op,ws)
     if action in ("marketplace_install","marketplace_uninstall"):
         prior=marketplace_state(op["target"],ws)
@@ -323,6 +326,7 @@ def reconcile(record,receipt,ws=None,now=None,read=None):
         return named_backup(id,ws,expiry-timedelta(seconds=360),min(now+timedelta(seconds=60),expiry+timedelta(minutes=10)),expected)
     if not isinstance(receipt,dict) or receipt.get("accepted") is not True:return None
     if action in helper_operations.ACTIONS:return helper_operations.verify(op,op["prior"],receipt,ws)
+    if action=="dashboard_patch":return dashboard_patch.verify(op,receipt,ws)
     if action in ("app_install","app_uninstall"):return verify_app_lifecycle(op,op["prior"],ws)
     if action in ("marketplace_install","marketplace_uninstall"):
         return verify_marketplace(op,op["prior"],ws)
@@ -344,6 +348,7 @@ def dispatch(args,id,ws=_exchange,send=post,now=None,receipt=lambda value:None,p
     op=parse(args); action=op["action"]; started=now or datetime.now(timezone.utc)
     if not identifier(id,PLAN):fail("INVALID_ARGUMENTS")
     if action in helper_operations.ACTIONS:return helper_operations.dispatch(op,prior,ws,receipt,retry_read)
+    if action=="dashboard_patch":return dashboard_patch.dispatch(op,prior,ws,receipt,retry_read)
     if action in ("app_install","app_uninstall"):
         if prior is None or inspect_app_lifecycle(op,ws)!=prior:fail("STATE_CHANGED")
         if action=="app_install":
