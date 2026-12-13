@@ -33,6 +33,25 @@ class ExtendedReadTests(unittest.TestCase):
         rpc={"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bridge_write","arguments":{}}}
         self.assertEqual(dispatch(rpc,new)["error"]["code"],-32602)
 
+    def test_access_capability_reports_local_policy_and_actual_system_readiness(self):
+        import json
+        from unittest.mock import patch
+        from bridge_actions import PLANS
+        rpc={"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bridge_read_capabilities","arguments":{}}}
+        def capability(settings):
+            return json.loads(dispatch(rpc,settings)["result"]["content"][0]["text"])
+        self.assertEqual(capability(self.settings())["local_access_level"],"read")
+        raw=dict(remote_writes_enabled=True,remote_write_scope="approved",remote_managed_files_enabled=True,remote_config_writes_enabled=True,remote_system_writes_enabled=True)
+        full=self.settings(**raw)
+        with patch.object(PLANS,"system_enabled",return_value=False):
+            caps=capability(full)
+            self.assertEqual(caps["local_access_level"],"full_access")
+            self.assertFalse(caps["system_ready"])
+        with patch.object(PLANS,"system_enabled",return_value=True):
+            self.assertTrue(capability(full)["exact_update_ready"])
+        raw["remote_system_writes_enabled"]=False
+        self.assertEqual(capability(self.settings(**raw))["local_access_level"],"read_write")
+
     def test_paginated_all_and_selected(self):
         rows=[{"entity_id":"number.demo"},{"entity_id":"sensor.demo"},{"entity_id":"switch.demo"}]
         read=lambda _:rows
