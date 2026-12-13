@@ -51,6 +51,29 @@ def scalar(v):
     if isinstance(v,str):return safe_text(v)
     return REDACTED
 
+# Preserve only identities in the explicit registry schema, not arbitrary opaque strings.
+NATIVE_REGISTRY_ID=re.compile(r"(?:[a-f0-9]{32}|[0-9A-HJKMNP-TV-Z]{26})\Z",re.I)
+SLUG_ID=re.compile(r"[a-z0-9][a-z0-9_-]{0,119}\Z")
+def registry_identity(value,key):
+    if not isinstance(value,str) or SECRET.search(value):return None
+    if key in ("entity_id","temperature_entity_id","humidity_entity_id"):
+        return value if ALL_ENTITY.fullmatch(value) else None
+    if key in ("device_id","via_device_id","config_entry_id","entry_id","config_entries"):
+        return value if NATIVE_REGISTRY_ID.fullmatch(value) or SLUG_ID.fullmatch(value) and safe_text(value)!=REDACTED else None
+    if key in ("id","area_id","floor_id","label_id","labels","slug"):
+        return value if NATIVE_REGISTRY_ID.fullmatch(value) or SLUG_ID.fullmatch(value) and safe_text(value)!=REDACTED else None
+    return None
+
+def registry_projection(row,fields):
+    result=projection(row,fields)
+    for k in ("entity_id","temperature_entity_id","humidity_entity_id","device_id","via_device_id","config_entry_id","entry_id","id","area_id","floor_id","label_id","slug"):
+        if k not in result:continue
+        v=registry_identity(row[k],k)
+        if v is not None:result[k]=v
+    for k in ("labels","config_entries"):
+        if k in result:result[k]=[registry_identity(x,k) or scalar(x) for x in row[k]]
+    return result
+
 def projection(row,fields):
     if not isinstance(row,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
     result={}
@@ -663,7 +686,7 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if dataset=="helpers":
         data=ws(ADMIN_COMMANDS["entities"],{})
         if not isinstance(data,list) or len(data)>50000:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-        rows=[projection(row,REGISTRIES["entities"]) for row in data if isinstance(row,dict) and (row.get("platform") in HELPER_PLATFORMS or str(row.get("entity_id","")).split(".")[0] in HELPER_PLATFORMS)]
+        rows=[registry_projection(row,REGISTRIES["entities"]) for row in data if isinstance(row,dict) and (row.get("platform") in HELPER_PLATFORMS or str(row.get("entity_id","")).split(".")[0] in HELPER_PLATFORMS)]
         rows=[row for row in rows if isinstance(row.get("entity_id"),str) and ALL_ENTITY.fullmatch(row["entity_id"]) and not SECRET.search(row["entity_id"])]
         return {"dataset":dataset,**paginate(rows,offset,limit),"filtered":True}
     if dataset=="dashboard_config":
@@ -689,14 +712,14 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if not isinstance(rows,list) or len(rows)>50000:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
     safe=[]
     for row in rows:
-        projected=projection(row,REGISTRIES[dataset])
+        projected=registry_projection(row,REGISTRIES[dataset]) if dataset in PRIMARY else projection(row,REGISTRIES[dataset])
         if dataset=="integrations":
             if domains and row.get("domain") not in domains:continue
             if status and row.get("state") not in (ERROR_STATES if status=="error" else {"not_loaded","setup_in_progress","unload_in_progress"} if status=="not_loaded" else {status}):continue
         key=PRIMARY.get(dataset)
         if key:
-            identifier=projected.get(key)
-            if not isinstance(identifier,str) or not IDENTIFIER.fullmatch(identifier) or SECRET.search(identifier):
+            identifier=registry_identity(row.get(key),key)
+            if identifier is None or projected.get(key)!=identifier:
                 # Registry rows for sensitive-named identifiers are excluded.
                 continue
         else:

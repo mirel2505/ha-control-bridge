@@ -234,3 +234,17 @@ class RegistrySnapshotTests(unittest.TestCase):
         self.assertEqual(data["items"][0]["step"],0.1)
         with self.assertRaisesRegex(BridgeError,"HELPER_TYPE_REQUIRED"):
             admin_read(SETTINGS,{"dataset":"helper_configs"},lambda *_:self.fail("network"))
+
+class NativeRegistryIdentityTests(unittest.TestCase):
+    def test_native_reference_ids_survive_projection_and_secrets_do_not(self):
+        did="0123456789abcdef"*2
+        eid="01JABCDE1234567890ABCDEFGH"
+        rows=[{"entity_id":"sensor.fixture","device_id":did,"config_entry_id":eid,"name":"Fixture","labels":["room"]},{"entity_id":"sensor.api_key","device_id":did}]
+        out=admin_read(SETTINGS,{"dataset":"entities"},lambda *_:rows)
+        self.assertEqual(out["total"],1)
+        self.assertEqual(out["items"][0]["device_id"],did)
+        self.assertEqual(out["items"][0]["config_entry_id"],eid)
+        devices=admin_read(SETTINGS,{"dataset":"devices"},lambda *_:[{"id":did,"config_entries":[eid],"name":"Fixture","identifiers":[["serial","synthetic-private"]]}])
+        self.assertEqual(devices["items"][0]["id"],did)
+        self.assertEqual(devices["items"][0]["config_entries"],[eid])
+        self.assertNotIn("synthetic-private",json.dumps(devices))
