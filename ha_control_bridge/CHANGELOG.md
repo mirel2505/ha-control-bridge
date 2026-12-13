@@ -1,3 +1,10 @@
+# 0.7.2 — isolated QA candidate, not published
+
+- Three local access presets, exact approval summaries and expanded diagnostics.
+- Native eligible helper, dashboard field, Marketplace and application lifecycle adapters.
+- Supervisor fixed-route read diagnostics with an authorized read-only fallback; no additional manifest permissions.
+- Preserve existing options, credentials, local history and approval policy. Upgrade, native authorization and coordinated live publication gates remain open.
+
 # 0.7.1
 
 - Exact Core backup inventory verification and durable receipt recovery; no replay.
