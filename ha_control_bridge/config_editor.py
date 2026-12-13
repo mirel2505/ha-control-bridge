@@ -42,7 +42,36 @@ def entity(v):
 def number(v):
     return type(v) in (float,int) and math.isfinite(v) and abs(v)<=1e12
 
-def action(v):
+def duration(v):
+    if isinstance(v,str) and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d",v) and v!="00:00:00":return
+    if number(v) and v==int(v) and 0<v<=86400:return
+    invalid()
+
+def action(v,depth=0):
+    if not isinstance(v,dict) or depth>5:invalid()
+    if "delay" in v:
+        keys(v,("delay","alias"),("delay",))
+        duration(v["delay"])
+        if "alias" in v and not text(v["alias"]):invalid()
+        return
+    if "choose" in v:
+        keys(v,("choose","default","alias"),("choose",))
+        if "alias" in v and not text(v["alias"]):invalid()
+        def branch(c):
+            keys(c,("conditions","sequence","alias"),("conditions","sequence"))
+            if "alias" in c and not text(c["alias"]):invalid()
+            array(c["conditions"],lambda x:clause(x,"condition",depth+1),1)
+            array(c["sequence"],lambda x:action(x,depth+1),1)
+        array(v["choose"],branch,1)
+        if "default" in v:array(v["default"],lambda x:action(x,depth+1))
+        return
+    if "if" in v:
+        keys(v,("if","then","else","alias"),("if","then"))
+        if "alias" in v and not text(v["alias"]):invalid()
+        array(v["if"],lambda x:clause(x,"condition",depth+1),1)
+        array(v["then"],lambda x:action(x,depth+1),1)
+        if "else" in v:array(v["else"],lambda x:action(x,depth+1))
+        return
     keys(v,("action","service","target","alias","data"),("target",))
     if ("action" in v)==("service" in v):invalid()
     service=v.get("action",v.get("service"))
@@ -56,9 +85,18 @@ def action(v):
     elif "data" in v:invalid()
     if "alias" in v and not text(v["alias"]):invalid()
 
-def clause(v,kind):
+def clause(v,kind,depth=0):
+    if not isinstance(v,dict) or depth>5:invalid()
+    if kind=="condition" and v.get("condition") in ("and","or","not"):
+        keys(v,("condition","conditions","alias"),("condition","conditions"))
+        if "alias" in v and not text(v["alias"]):invalid()
+        array(v["conditions"],lambda x:clause(x,"condition",depth+1),1)
+        return
     legacy="platform" if kind=="trigger" else kind
-    keys(v,(legacy,kind,"entity_id","from","to","state","above","below","at","alias","id"))
+    keys(v,(legacy,kind,"entity_id","from","to","state","above","below","at","alias","id","for"))
+    if "for" in v:
+        if kind!="trigger" or v.get(kind,v.get(legacy)) not in ("state","numeric_state"):invalid()
+        duration(v["for"])
     if any(k in v and not text(v[k]) for k in ("alias","id")):invalid()
     if kind=="condition" and set(v)&{"from","to","at"} or kind=="trigger" and "state" in v:invalid()
     if kind!=legacy and kind in v and legacy in v:invalid()
