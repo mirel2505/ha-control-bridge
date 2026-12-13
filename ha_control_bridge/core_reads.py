@@ -71,13 +71,49 @@ ADMIN_COMMANDS={
     "repairs":"repairs/list_issues","statistics_metadata":"recorder/list_statistic_ids","blueprints":"blueprint/list","trace_list":"trace/list","trace_detail":"trace/get","system_log":"system_log/list","system_health":"system_health/info","config_flows":"config_entries/flow/progress","integration_catalog":"integration/descriptions","todo_items":"todo/item/list",
     **{kind+"_configs":kind+"/list" for kind in ("input_number","input_boolean","input_datetime","input_select","input_button","input_text","timer","counter","schedule")},
 }
+SUPERVISOR_READ_PATHS=frozenset(("/supervisor/info","/os/info","/host/info","/core/stats","/supervisor/stats","/addons","/store/addons"))
+
+def supervisor_direct_read(endpoint,token=None,opener=None):
+    """Fixed read-only native API, using only existing app identity.
+    No extra permission, alternate credential, arbitrary path or write fallback.
+    """
+    if endpoint not in SUPERVISOR_READ_PATHS:raise BridgeError("OPERATION_NOT_ALLOWED")
+    token=os.environ.get("SUPERVISOR_TOKEN") if token is None else token
+    if not token:raise BridgeError("SUPERVISOR_TOKEN_MISSING")
+    req=Request("http://supervisor"+endpoint,method="GET",headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
+    try:
+        with (opener or build_opener(ProxyHandler({}),NoRedirect())).open(req,timeout=8) as response:
+            raw=response.read(MAX_BYTES+1)
+            if len(raw)>MAX_BYTES:raise BridgeError("RESPONSE_TOO_LARGE")
+            value=json.loads(raw)
+    except HTTPError as e:
+        raise BridgeError({401:"SUPERVISOR_DIRECT_AUTH_REQUIRED",403:"SUPERVISOR_DIRECT_PERMISSION_REQUIRED",404:"SUPERVISOR_ENDPOINT_UNAVAILABLE",405:"SUPERVISOR_ENDPOINT_UNAVAILABLE"}.get(e.code,"SUPERVISOR_UPSTREAM_FAILED")) from None
+    except (OSError,URLError,TimeoutError):raise BridgeError("SUPERVISOR_UNREACHABLE") from None
+    except (ValueError,TypeError,UnicodeError,RecursionError):raise BridgeError("INVALID_UPSTREAM_RESPONSE") from None
+    if not isinstance(value,dict) or value.get("result")!="ok" or not isinstance(value.get("data"),dict):raise BridgeError("SUPERVISOR_UPSTREAM_FAILED")
+    return value["data"]
+
+def supervisor_read(endpoint,token=None,connect=None,direct=supervisor_direct_read,exchange=None):
+    if endpoint not in SUPERVISOR_READ_PATHS:raise BridgeError("OPERATION_NOT_ALLOWED")
+    try:
+        result=(exchange or _exchange)("supervisor/api",{"endpoint":endpoint,"method":"get"},token,connect)
+        if not isinstance(result,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        if result.get("result")=="error":raise BridgeError("SUPERVISOR_UPSTREAM_FAILED")
+        return result
+    except BridgeError as e:
+        # Never try another route to get around an explicit authorization denial.
+        if str(e) not in ("SUPERVISOR_UPSTREAM_FAILED","ADMIN_READ_FAILED","ADMIN_READ_UNAVAILABLE"):raise
+        return direct(endpoint,token)
+
 def local_ws(command,parameters,token=None,connect=None):
     if command not in {*ADMIN_COMMANDS.values(),"recorder/statistics_during_period","supervisor/api"}:
         raise BridgeError("OPERATION_NOT_ALLOWED")
     if not isinstance(parameters,dict) or set(parameters)&{"type","id","access_token"}:
         raise BridgeError("INVALID_ARGUMENTS")
-    if command=="supervisor/api" and (set(parameters)!={"endpoint","method"} or parameters.get("method")!="get" or parameters.get("endpoint") not in ("/supervisor/info","/os/info","/host/info","/core/stats","/supervisor/stats","/addons","/store/addons")):
-        raise BridgeError("OPERATION_NOT_ALLOWED")
+    if command=="supervisor/api":
+        if set(parameters)!={"endpoint","method"} or parameters.get("method")!="get" or not isinstance(parameters.get("endpoint"),str) or parameters["endpoint"] not in SUPERVISOR_READ_PATHS:
+            raise BridgeError("OPERATION_NOT_ALLOWED")
+        return supervisor_read(parameters["endpoint"],token,connect)
     if command in ADMIN_COMMANDS.values():
         if command=="marketplace/repositories/list":
             if parameters!={"categories":["integration"]}:raise BridgeError("INVALID_ARGUMENTS")
@@ -190,7 +226,7 @@ def _exchange(command,parameters,token=None,connect=None):
                 code=error.get("code") if isinstance(error,dict) else None
                 # Only known protocol codes, never free-text upstream messages.
                 codes={"unauthorized":"PERMISSION_DENIED","not_allowed":"PERMISSION_DENIED","not_found":"NOT_FOUND","unknown_command":"ADMIN_READ_UNAVAILABLE","invalid_format":"INVALID_UPSTREAM_RESPONSE","repository_in_use":"MARKETPLACE_REPOSITORY_IN_USE","repository_not_found":"MARKETPLACE_REPOSITORY_UNVERIFIED","warning_not_accepted":"MARKETPLACE_LOCAL_WARNING_REQUIRED","replaces_built_in":"MARKETPLACE_BUILTIN_REPLACEMENT_DENIED","repository_busy":"MARKETPLACE_BUSY"}
-                fallback="RECORDER_READ_FAILED" if command=="recorder/statistics_during_period" else "ADMIN_READ_FAILED"
+                fallback="RECORDER_READ_FAILED" if command=="recorder/statistics_during_period" else "SUPERVISOR_UPSTREAM_FAILED" if command=="supervisor/api" else "ADMIN_READ_FAILED"
                 raise BridgeError(codes.get(code,fallback) if isinstance(code,str) else fallback)
             if command=="system_health/info":return health_events(lambda:message(ws))
             return result.get("result")
