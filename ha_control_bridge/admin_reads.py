@@ -614,9 +614,12 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if dataset in {"automation_config","script_config","scene_config"}:
         return entity_configuration(dataset,args.get("entity_id"),ws,read)
     if dataset=="energy":
-        data=ws(ADMIN_COMMANDS["energy"],{})
+        try:data=ws(ADMIN_COMMANDS["energy"],{})
+        except BridgeError as e:
+            if str(e)!="NOT_FOUND":raise
+            return {"dataset":dataset,"result":None,"configured":False,"filtered":True}
         if not isinstance(data,dict) or not isinstance(data.get("energy_sources"),list):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-        return {"dataset":dataset,"result":filtered_tree(data,ENERGY_FIELDS),"filtered":True}
+        return {"dataset":dataset,"result":filtered_tree(data,ENERGY_FIELDS),"configured":True,"filtered":True}
     if dataset=="helper_configs":
         kind=args.get("helper_type")
         if kind is None:raise BridgeError("HELPER_TYPE_REQUIRED")

@@ -285,6 +285,8 @@ def render_read_policy():
             '<label for="read-mode">Read scope</label><select id="read-mode" name="scope">'+choices+'</select>'
             '<label for="read-entities">Selected entity IDs, one per line</label><textarea id="read-entities" name="entities" rows="5" maxlength="22000">'+escape("\n".join(info["entities"]))+'</textarea>'
             '<label for="read-yaml">Eligible YAML paths, one per line (empty disables YAML; * enables filtered eligible files)</label><textarea id="read-yaml" name="yaml" rows="4" maxlength="52000">'+escape("\n".join(info["yaml"]))+'</textarea>'
+            '<label for="read-yaml-raw">Fișiere YAML exacte, fără permisiune de scriere (unul pe linie, fără wildcard)</label><textarea id="read-yaml-raw" name="raw_yaml" rows="3" maxlength="16000">'+escape("\n".join(info.get("raw_yaml",[])))+'</textarea>'
+            '<p><small>Fișierele trebuie să fie incluse și în lista de citire. Conținutul sensibil și neeligibil rămâne blocat.</small></p>'
             '<p><label><input type="checkbox" name="consent" value="yes" required> I authorize the displayed read policy and a Bridge-only restart.</label></p>'
             '<button type="submit">Save read policy</button></form></section>')
 
@@ -435,7 +437,7 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<size<=262144:raise ValueError()
             body=self.rfile.read(size)
             if len(body)!=size:raise ValueError()
-            fields=parse_qs(body.decode("utf-8"),strict_parsing=True,keep_blank_values=True,max_num_fields=5)
+            fields=parse_qs(body.decode("utf-8"),strict_parsing=True,keep_blank_values=True,max_num_fields=6)
             if any(len(v)!=1 for v in fields.values()):raise ValueError()
             from read_scope_setup import save
             from setup_wizard import request_self

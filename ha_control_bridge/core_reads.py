@@ -9,7 +9,7 @@ from urllib.parse import quote, urlencode
 from urllib.request import Request, build_opener, ProxyHandler
 from urllib.error import HTTPError, URLError
 from bridge import BridgeError, BASE, NoRedirect, MAX_BYTES
-from extended_read import allowed_entity, safe_text, SECRET, REDACTED, ATTR_KEYS, attribute, page, paginate, DOMAIN
+from extended_read import allowed_entity, safe_text, SECRET, REDACTED, ATTR_KEYS, attribute, diagnostic_attributes, page, paginate, DOMAIN
 
 DATASETS=("core","services","history","statistics")
 PERIOD_DAYS={"5minute":1,"hour":14,"day":300,"week":1500,"month":7200,"year":30000}
@@ -40,7 +40,7 @@ def request(path,token=None,opener=None):
     except (URLError,OSError,TimeoutError):raise BridgeError("UPSTREAM_UNREACHABLE") from None
     except (ValueError,UnicodeError,RecursionError):raise BridgeError("INVALID_UPSTREAM_RESPONSE") from None
 
-def history_row(row,entity):
+def history_row(row,entity,broad=False):
     if not isinstance(row,dict) or row.get("entity_id")!=entity or not isinstance(row.get("state"),str):
         raise BridgeError("INVALID_HISTORY_RESPONSE")
     attrs=row.get("attributes",{})
@@ -50,9 +50,14 @@ def history_row(row,entity):
         return stamp(instant(row[key])) if isinstance(row.get(key),str) else None
     changed,updated=date("last_changed"),date("last_updated")
     if changed is None and updated is None:raise BridgeError("INVALID_HISTORY_RESPONSE")
+    broad=broad and not masked
+    if broad:projected,omitted=diagnostic_attributes(attrs)
+    else:
+        projected={} if masked else {k:attribute(v) for k,v in attrs.items() if k in ATTR_KEYS and not SECRET.search(k)}
+        omitted=len(attrs)-len(projected)
     return {"entity_id":entity,"state":REDACTED if masked else safe_text(row["state"]),
-        "last_changed":changed,"last_updated":updated,
-        "attributes":{} if masked else {k:attribute(v) for k,v in attrs.items() if k in ATTR_KEYS and not SECRET.search(k)}}
+        "last_changed":changed,"last_updated":updated,"attributes":projected,
+        "attribute_scope":"diagnostic_filtered" if broad else "standard_filtered","attributes_redacted":omitted}
 
 # This internal allowlist is not a remote MCP argument.
 ADMIN_COMMANDS={
@@ -242,9 +247,13 @@ def core_read(settings,args,read=request,now=None,ws=recorder_request):
         path="history/period/"+quote(stamp(start),safe="")+"?"+urlencode({"filter_entity_id":entity,"end_time":stamp(end)})
         data=read(path)
         if not isinstance(data,list) or any(not isinstance(group,list) for group in data):raise BridgeError("INVALID_HISTORY_RESPONSE")
-        rows=[history_row(row,entity) for group in data for row in group]
+        rows=[row for group in data for row in group]
         if len(rows)>50000:raise BridgeError("RESPONSE_TOO_LARGE")
-        return {"dataset":dataset,"entity_id":entity,"start_time":stamp(start),"end_time":stamp(end),**paginate(rows,offset,limit)}
+        # Validate the identity of every raw row, but project only the requested page.
+        if any(not isinstance(row,dict) or row.get("entity_id")!=entity for row in rows):raise BridgeError("INVALID_HISTORY_RESPONSE")
+        p=paginate(rows,offset,limit)
+        p["items"]=[history_row(row,entity,settings.get("read_scope")=="all") for row in p["items"]]
+        return {"dataset":dataset,"entity_id":entity,"start_time":stamp(start),"end_time":stamp(end),**p}
     # System-wide metadata must never be exposed to a selected-entity-only client.
     if settings.get("read_scope")!="all":raise BridgeError("OPERATION_NOT_ALLOWED")
     if dataset=="core":

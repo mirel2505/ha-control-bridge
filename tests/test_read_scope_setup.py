@@ -59,3 +59,10 @@ class ReadScopeTests(unittest.TestCase):
         with self.assertRaises(BridgeError):r.save(fields,fail,self.plans)
         self.assertTrue(r.PAUSED.is_set())
         self.assertTrue(self.plans.scope_change_pending)
+
+    def test_explicit_raw_yaml_read_scope_preserves_write_policy(self):
+        fields=self.fields(raw_yaml="ha_control_test.yaml")
+        self.assertTrue(r.save(fields,self.request,self.plans))
+        self.assertEqual(self.options["remote_yaml_raw_read_files"],["ha_control_test.yaml"])
+        self.assertEqual(self.options["remote_yaml_write_files"],[])
+        self.assertFalse(self.options["remote_writes_enabled"])

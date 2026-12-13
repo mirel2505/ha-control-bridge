@@ -10,6 +10,7 @@ from setup_wizard import LOCK, request_self, stored_options
 from scope_setup import fingerprint, save_with_pause
 from mcp_server import validate_settings, MAX_ENTITIES
 from extended_read import yaml_scope
+from yaml_editor import file_scope
 from bridge_actions import PLANS
 
 NONCES={}
@@ -30,16 +31,17 @@ def form(request=request_self,clock=time.monotonic):
         nonce=secrets.token_urlsafe(32)
         NONCES[nonce]=(now+TTL,fingerprint(options))
         return {"nonce":nonce,"scope":scope,"entities":list(options.get("remote_entities",[])),
-                "yaml":list(yaml_scope(options.get("remote_yaml_files",[]))),"paused":PAUSED.is_set()}
+                "yaml":list(yaml_scope(options.get("remote_yaml_files",[]))),"raw_yaml":sorted(file_scope(options.get("remote_yaml_raw_read_files",[]))),"paused":PAUSED.is_set()}
 
 def lines(value):
     return [line.strip() for line in value.splitlines() if line.strip()]
 
 def save(fields,request=request_self,plans=PLANS,clock=time.monotonic):
-    if (not isinstance(fields,dict) or set(fields)!={"nonce","consent","scope","entities","yaml"}
+    required={"nonce","consent","scope","entities","yaml"}
+    if (not isinstance(fields,dict) or not required<=set(fields)<=required|{"raw_yaml"}
         or any(not isinstance(v,str) for v in fields.values()) or fields["consent"]!="yes"
         or len(fields["nonce"])!=43 or fields["scope"] not in ("selected","all")
-        or len(fields["entities"])>22000 or len(fields["yaml"])>52000):
+        or len(fields["entities"])>22000 or len(fields["yaml"])>52000 or len(fields.get("raw_yaml",""))>16000):
         raise BridgeError("READ_SCOPE_INVALID_FORM")
     with LOCK:
         grant=NONCES.pop(fields["nonce"],None)
@@ -54,6 +56,7 @@ def save(fields,request=request_self,plans=PLANS,clock=time.monotonic):
         # Retain exact write policy, even when narrowing reads. If incompatible,
         # reject and require the owner to resolve write permissions first.
         new={**options,"remote_read_scope":fields["scope"],"remote_entities":entities,"remote_yaml_files":files}
+        if "raw_yaml" in fields:new["remote_yaml_raw_read_files"]=sorted(file_scope(lines(fields["raw_yaml"])))
         if new==options:raise BridgeError("CONFIG_NO_CHANGE")
         host=new.get("remote_host")
         if not host and new.get("tailscale_managed") is True and new.get("remote_provider")=="tailscale":host="bridge.example.ts.net"
