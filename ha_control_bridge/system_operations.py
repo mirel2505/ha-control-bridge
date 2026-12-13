@@ -29,7 +29,7 @@ def supervisor_data(value):
     if not isinstance(data,dict):fail("INVALID_UPSTREAM_RESPONSE")
     return data
 
-ACTIONS=("backup_full","restart_core","app_start","app_stop","app_restart","reload_integration","restore_full","install_update")
+ACTIONS=("backup_full","restart_core","app_start","app_stop","app_restart","reload_integration","restore_full","install_update","marketplace_install","marketplace_uninstall")
 APP=re.compile(r"[a-z0-9][a-z0-9_-]{0,79}\Z")
 SLUG=re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
 ENTRY=re.compile(r"[A-Za-z0-9_-]{1,120}\Z")
@@ -54,6 +54,10 @@ def parse(args):
     if not isinstance(args,dict) or not isinstance(args.get("action"),str) or args["action"] not in ACTIONS:
         fail("INVALID_ARGUMENTS")
     action=args["action"]
+    if action in ("marketplace_install","marketplace_uninstall"):
+        if set(args)!={"action","target","version"} or not isinstance(args["target"],str) or not re.fullmatch(r"[0-9]{1,20}",args["target"]) or not identifier(args["version"],VERSION):
+            fail("INVALID_ARGUMENTS")
+        return dict(args)
     if action=="install_update":
         if set(args)!={"action","target","version","backup"} or not identifier(args["target"],UPDATE_ENTITY) or not identifier(args["version"],VERSION) or type(args["backup"]) is not bool:
             fail("INVALID_ARGUMENTS")
@@ -130,6 +134,41 @@ def backup_info(target,ws,now):
     except (KeyError,AttributeError,TypeError,ValueError,OverflowError):fail("BACKUP_UNVERIFIED")
     return {"slug":target,"type":"full","protected":v["protected"],"date":date.astimezone(timezone.utc).isoformat()}
 
+def marketplace_catalog(ws):
+    """Fixed native Marketplace catalog; no arbitrary URL, raw metadata or custom registration."""
+    data=ws("marketplace/repositories/list",{"categories":["integration"]})
+    if not isinstance(data,list) or len(data)>20000:fail("INVALID_UPSTREAM_RESPONSE")
+    rows=[]; seen=set()
+    for r in data:
+        if not isinstance(r,dict):fail("INVALID_UPSTREAM_RESPONSE")
+        target=r.get("id")
+        if not isinstance(target,str) or not re.fullmatch(r"[0-9]{1,20}",target) or target in seen:fail("INVALID_UPSTREAM_RESPONSE")
+        seen.add(target)
+        name=r.get("full_name"); domain=r.get("domain")
+        if r.get("category")!="integration" or not isinstance(name,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}",name) or SECRET.search(name):continue
+        if not isinstance(domain,str) or not re.fullmatch(r"[a-z0-9_]{1,80}",domain) or SECRET.search(domain):continue
+        if any(type(r.get(k)) is not bool for k in ("installed","can_install","custom")):fail("INVALID_UPSTREAM_RESPONSE")
+        if domain in ("ha_control","ha_control_bridge","marketplace","homeassistant","hassio","websocket_api","auth") or "ha-control" in name.lower():continue
+        installed,latest=r.get("installed_version"),r.get("available_version")
+        # Commit hashes/branches that cannot be presented as safe exact versions are not eligible.
+        if installed!="" and not identifier(installed,VERSION):continue
+        if latest!="" and not identifier(latest,VERSION):continue
+        rows.append({"id":target,"full_name":name,"domain":domain,"installed":r["installed"],"can_install":r["can_install"],"custom":r["custom"],"installed_version":installed,"available_version":latest})
+    return sorted(rows,key=lambda x:x["id"])
+
+def marketplace_state(target,ws):
+    rows=[r for r in marketplace_catalog(ws) if r["id"]==target]
+    if len(rows)!=1:fail("MARKETPLACE_REPOSITORY_UNVERIFIED")
+    return rows[0]
+
+def verify_marketplace(op,prior,ws):
+    observed=marketplace_state(op["target"],ws)
+    if any(observed[k]!=prior[k] for k in ("id","full_name","domain","custom")):fail("WRITE_UNVERIFIED")
+    if op["action"]=="marketplace_install":
+        if not observed["installed"] or observed["installed_version"]!=op["version"]:fail("WRITE_UNVERIFIED")
+    elif observed["installed"]:fail("WRITE_UNVERIFIED")
+    return observed
+
 def update_state(target,ws,read):
     registry=ws("config/entity_registry/get",{"entity_id":target})
     if not isinstance(registry,dict) or registry.get("entity_id")!=target or registry.get("platform") not in UPDATE_PLATFORMS or registry.get("disabled_by") is not None:
@@ -155,6 +194,16 @@ def verify_update(op,prior,ws,read):
 
 def inspect(args,ws=_exchange,send=post,now=None,read=None):
     op=parse(args); action=op["action"]; now=now or datetime.now(timezone.utc)
+    if action in ("marketplace_install","marketplace_uninstall"):
+        prior=marketplace_state(op["target"],ws)
+        if action=="marketplace_install":
+            if prior["installed"] or not prior["can_install"] or prior["available_version"]!=op["version"]:fail("STATE_CHANGED")
+        else:
+            if not prior["installed"] or prior["installed_version"]!=op["version"]:fail("STATE_CHANGED")
+            entries=ws("config_entries/get",{})
+            if not isinstance(entries,list) or any(not isinstance(e,dict) or not isinstance(e.get("domain"),str) for e in entries):fail("INVALID_UPSTREAM_RESPONSE")
+            if any(e["domain"]==prior["domain"] for e in entries):fail("MARKETPLACE_REPOSITORY_IN_USE")
+        return prior
     if action=="install_update":
         prior=update_state(op["target"],ws,read or read_core)
         if prior["state"]!="on" or prior["installed_version"]==op["version"] or prior["latest_version"]!=op["version"]:fail("STATE_CHANGED")
@@ -219,6 +268,8 @@ def reconcile(record,receipt,ws=None,now=None,read=None):
         expected=receipt.get("backup") if isinstance(receipt,dict) else None
         return named_backup(id,ws,expiry-timedelta(seconds=360),min(now+timedelta(seconds=60),expiry+timedelta(minutes=10)),expected)
     if not isinstance(receipt,dict) or receipt.get("accepted") is not True:return None
+    if action in ("marketplace_install","marketplace_uninstall"):
+        return verify_marketplace(op,op["prior"],ws)
     if action=="install_update":
         return verify_update(op,op["prior"],ws,read or read_core)
     if action in ("app_start","app_stop"):
@@ -236,6 +287,14 @@ def dispatch(args,id,ws=_exchange,send=post,now=None,receipt=lambda value:None,p
     """Call only after durable intent and approval. Never retry transport failures."""
     op=parse(args); action=op["action"]; started=now or datetime.now(timezone.utc)
     if not identifier(id,PLAN):fail("INVALID_ARGUMENTS")
+    if action in ("marketplace_install","marketplace_uninstall"):
+        if prior is None or inspect(op,ws,send,now,read)!=prior:fail("STATE_CHANGED")
+        if action=="marketplace_install":
+            ws("marketplace/repository/install",{"repository":op["target"],"version":op["version"],"confirm_replace_built_in":False})
+        else:
+            ws("marketplace/repository/uninstall",{"repository":op["target"]})
+        receipt({"accepted":True})
+        return "done",retry_read(lambda:verify_marketplace(op,prior,ws))
     if action=="install_update":
         # Exact preflight again after approval; do not dispatch latest-only actions.
         if prior is None or inspect(op,ws,send,now,read)!=prior:fail("STATE_CHANGED")

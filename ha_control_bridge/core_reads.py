@@ -56,6 +56,7 @@ def history_row(row,entity):
 
 # This internal allowlist is not a remote MCP argument.
 ADMIN_COMMANDS={
+    "marketplace_repositories":"marketplace/repositories/list",
     "entities":"config/entity_registry/list","entity_detail":"config/entity_registry/get","devices":"config/device_registry/list",
     "areas":"config/area_registry/list","floors":"config/floor_registry/list",
     "labels":"config/label_registry/list","integrations":"config_entries/get",
@@ -73,7 +74,9 @@ def local_ws(command,parameters,token=None,connect=None):
     if command=="supervisor/api" and (set(parameters)!={"endpoint","method"} or parameters.get("method")!="get" or parameters.get("endpoint") not in ("/supervisor/info","/os/info","/host/info","/core/stats","/supervisor/stats","/addons")):
         raise BridgeError("OPERATION_NOT_ALLOWED")
     if command in ADMIN_COMMANDS.values():
-        if command=="config/entity_registry/get":
+        if command=="marketplace/repositories/list":
+            if parameters!={"categories":["integration"]}:raise BridgeError("INVALID_ARGUMENTS")
+        elif command=="config/entity_registry/get":
             if set(parameters)!={"entity_id"} or not isinstance(parameters["entity_id"],str) or not re.fullmatch(r"(automation|script|scene)\.[a-z0-9_]{1,150}",parameters["entity_id"]) or SECRET.search(parameters["entity_id"]):
                 raise BridgeError("INVALID_ARGUMENTS")
         elif command=="lovelace/config":
@@ -179,7 +182,7 @@ def _exchange(command,parameters,token=None,connect=None):
                 error=result.get("error")
                 code=error.get("code") if isinstance(error,dict) else None
                 # Only known protocol codes, never free-text upstream messages.
-                codes={"unauthorized":"PERMISSION_DENIED","not_allowed":"PERMISSION_DENIED","not_found":"NOT_FOUND","unknown_command":"ADMIN_READ_UNAVAILABLE","invalid_format":"INVALID_UPSTREAM_RESPONSE"}
+                codes={"unauthorized":"PERMISSION_DENIED","not_allowed":"PERMISSION_DENIED","not_found":"NOT_FOUND","unknown_command":"ADMIN_READ_UNAVAILABLE","invalid_format":"INVALID_UPSTREAM_RESPONSE","repository_in_use":"MARKETPLACE_REPOSITORY_IN_USE","repository_not_found":"MARKETPLACE_REPOSITORY_UNVERIFIED","warning_not_accepted":"MARKETPLACE_LOCAL_WARNING_REQUIRED","replaces_built_in":"MARKETPLACE_BUILTIN_REPLACEMENT_DENIED","repository_busy":"MARKETPLACE_BUSY"}
                 fallback="RECORDER_READ_FAILED" if command=="recorder/statistics_during_period" else "ADMIN_READ_FAILED"
                 raise BridgeError(codes.get(code,fallback) if isinstance(code,str) else fallback)
             if command=="system_health/info":return health_events(lambda:message(ws))

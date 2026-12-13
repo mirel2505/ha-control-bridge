@@ -296,3 +296,51 @@ class ExactUpdateTests(unittest.TestCase):
         with patch("system_operations.time.sleep"),self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):
             s.dispatch(args,ID,ws,send,NOW,receipt,prior,read)
         send.assert_called_once();receipt.assert_called_once()
+
+class MarketplaceLifecycleTests(unittest.TestCase):
+    def fixture(self):
+        repo={"id":"1234","full_name":"example/fixture","category":"integration","domain":"fixture","installed":False,"can_install":True,"custom":False,"installed_version":"","available_version":"2.0"}
+        calls=[]
+        def ws(cmd,args):
+            calls.append((cmd,args))
+            if cmd=="marketplace/repositories/list":return [repo.copy()]
+            if cmd=="config_entries/get":return []
+            if cmd=="marketplace/repository/install":
+                self.assertEqual(args,{"repository":"1234","version":"2.0","confirm_replace_built_in":False})
+                repo.update(installed=True,installed_version="2.0")
+                return None
+            if cmd=="marketplace/repository/uninstall":
+                self.assertEqual(args,{"repository":"1234"})
+                repo.update(installed=False,installed_version="")
+                return None
+            raise AssertionError(cmd)
+        return repo,ws,calls
+    def test_install_uninstall_exact_and_reconciliation(self):
+        repo,ws,calls=self.fixture()
+        for action in ("marketplace_install","marketplace_uninstall"):
+            op={"action":action,"target":"1234","version":"2.0"}
+            prior=s.inspect(op,ws=ws)
+            receipt=Mock()
+            stage,obs=s.dispatch(op,ID,ws,Mock(),NOW,receipt,prior)
+            self.assertEqual(stage,"done")
+            self.assertEqual(obs["installed"],action=="marketplace_install")
+            receipt.assert_called_once_with({"accepted":True})
+            self.assertEqual(s.reconcile({"id":ID,"operation":{**op,"prior":prior}},{"accepted":True},ws),obs)
+        self.assertEqual(sum(cmd=="marketplace/repository/install" for cmd,_ in calls),1)
+        self.assertEqual(sum(cmd=="marketplace/repository/uninstall" for cmd,_ in calls),1)
+    def test_reject_in_use_stale_and_protected(self):
+        repo,ws,calls=self.fixture()
+        op={"action":"marketplace_install","target":"1234","version":"2.0"}
+        prior=s.inspect(op,ws=ws)
+        repo["available_version"]="3.0"
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):s.dispatch(op,ID,ws,Mock(),NOW,prior=prior)
+        self.assertFalse(any(cmd=="marketplace/repository/install" for cmd,_ in calls))
+        repo.update(installed=True,installed_version="2.0")
+        def used(cmd,args):
+            if cmd=="config_entries/get":return [{"domain":"fixture"}]
+            return ws(cmd,args)
+        with self.assertRaisesRegex(BridgeError,"MARKETPLACE_REPOSITORY_IN_USE"):s.inspect({**op,"action":"marketplace_uninstall"},ws=used)
+        repo["domain"]="ha_control_bridge"
+        self.assertEqual(s.marketplace_catalog(ws),[])
+        for bad in ({**op,"target":"https://example.invalid"},{**op,"confirm_replace_built_in":True},{**op,"version":"../main"}):
+            with self.assertRaises(BridgeError):s.parse(bad)
