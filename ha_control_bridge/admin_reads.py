@@ -576,22 +576,20 @@ def admin_read(settings,args,ws=local_ws,read=request):
         raise BridgeError("INVALID_ARGUMENTS")
     dataset=args["dataset"]
     if dataset=="supervisor_access":
-        if set(args)!={"dataset"}:raise BridgeError("INVALID_ARGUMENTS")
-        # No raw response or token leaves the local process. These are live
-        # read probes, not a claim that a system mutation is authorized.
+        # Probe one fixed route per request, avoiding a long serial timeout.
         routes={**SUPERVISOR,"app_store":"/store/addons"}
+        if set(args)!={"dataset","category"} or not isinstance(args["category"],str) or args["category"] not in routes:raise BridgeError("INVALID_ARGUMENTS")
+        name=args["category"]
         allowed_errors={"PERMISSION_DENIED","AUTHENTICATION_FAILED","SUPERVISOR_TOKEN_MISSING","SUPERVISOR_DIRECT_AUTH_REQUIRED","SUPERVISOR_DIRECT_PERMISSION_REQUIRED","SUPERVISOR_ENDPOINT_UNAVAILABLE","SUPERVISOR_UPSTREAM_FAILED","SUPERVISOR_UNREACHABLE","ADMIN_READ_FAILED","ADMIN_READ_UNAVAILABLE","INVALID_UPSTREAM_RESPONSE","RESPONSE_TOO_LARGE"}
-        rows=[]
-        for name,endpoint in routes.items():
-            try:
-                raw=response_data(ws("supervisor/api",{"endpoint":endpoint,"method":"get"}))
-                if name in ("apps","app_store") and not isinstance(raw.get("addons"),list):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-                if name in ("supervisor","os") and not isinstance(raw.get("version"),str):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-                if name in ("hardware","resources","supervisor_resources") and not any(k in raw for k in SUPERVISOR_FIELDS):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-                rows.append({"dataset":name,"status":"available","code":None})
-            except BridgeError as e:
-                rows.append({"dataset":name,"status":"unavailable","code":str(e) if str(e) in allowed_errors else "ADMIN_READ_FAILED"})
-        return {"dataset":dataset,"result":rows,"filtered":True,"scope":"supervisor_read_probe"}
+        try:
+            raw=response_data(ws("supervisor/api",{"endpoint":routes[name],"method":"get"}))
+            if name in ("apps","app_store") and not isinstance(raw.get("addons"),list):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            if name in ("supervisor","os") and not isinstance(raw.get("version"),str):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            if name in ("hardware","resources","supervisor_resources") and not any(k in raw for k in SUPERVISOR_FIELDS):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            row={"dataset":name,"status":"available","code":None}
+        except BridgeError as e:
+            row={"dataset":name,"status":"unavailable","code":str(e) if str(e) in allowed_errors else "ADMIN_READ_FAILED"}
+        return {"dataset":dataset,"result":row,"filtered":True,"scope":"supervisor_read_probe"}
     if dataset=="supervisor_log_sample":return read_log_sample(args,ws)
     if dataset=="app_store":
         from system_operations import app_store_catalog

@@ -41,11 +41,11 @@ class SupervisorAccessTests(unittest.TestCase):
             if endpoint=="/supervisor/info":return {"version":"2026.12.0","token":"synthetic"}
             if endpoint=="/addons":return {"addons":[]}
             return {}
-        result=admin_read({"extended_read":True,"read_scope":"all"},{"dataset":"supervisor_access"},ws=ws)
-        rows={r["dataset"]:r for r in result["result"]}
+        results=[admin_read({"extended_read":True,"read_scope":"all"},{"dataset":"supervisor_access","category":name},ws=ws) for name in ("supervisor","os","hardware","apps")]
+        rows={r["result"]["dataset"]:r["result"] for r in results}
         self.assertEqual(rows["supervisor"]["status"],"available")
         self.assertEqual(rows["os"]["code"],"PERMISSION_DENIED")
         self.assertEqual(rows["hardware"]["status"],"unavailable")
         self.assertEqual(rows["apps"]["status"],"available")
-        self.assertNotIn("synthetic",json.dumps(result))
+        self.assertNotIn("synthetic",json.dumps(results))
         with self.assertRaises(BridgeError):admin_read({"extended_read":True,"read_scope":"selected"},{"dataset":"supervisor_access"},ws=ws)
