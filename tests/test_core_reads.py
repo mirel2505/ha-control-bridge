@@ -18,12 +18,17 @@ STATS={"dataset":"statistics","statistic_ids":[ENTITY],"period":"hour","start_ti
 
 class CoreReads(unittest.TestCase):
     def test_history_projection_scope_and_pagination(self):
-        row={"entity_id":ENTITY,"state":"21.5","last_changed":START,"attributes":{"unit_of_measurement":"°C","password":"synthetic-secret","arbitrary":"not exposed"}}
+        row={"entity_id":ENTITY,"state":"21.5","last_changed":START,"attributes":{"unit_of_measurement":"°C","password":"synthetic-secret","arbitrary":"diagnostic detail"}}
         reader=Mock(return_value=[[row,{**row,"state":"22"}]])
         result=core_read(SETTINGS,{**HISTORY,"limit":1},reader,NOW)
         self.assertEqual(result["total"],2)
         self.assertEqual(result["next_offset"],1)
-        self.assertEqual(result["items"][0]["attributes"],{"unit_of_measurement":"°C"})
+        self.assertEqual(result["items"][0]["attributes"],{"unit_of_measurement":"°C","arbitrary":"diagnostic detail"})
+        self.assertEqual(result["items"][0]["attribute_scope"],"diagnostic_filtered")
+        self.assertEqual(result["items"][0]["attributes_redacted"],1)
+        selected=core_read({**SETTINGS,"read_scope":"selected"},{**HISTORY,"limit":1},reader,NOW)
+        self.assertEqual(selected["items"][0]["attributes"],{"unit_of_measurement":"°C"})
+        self.assertEqual(selected["items"][0]["attribute_scope"],"standard_filtered")
         self.assertNotIn("synthetic-secret",json.dumps(result))
         self.assertIn("filter_entity_id=sensor.demo",reader.call_args.args[0])
         self.assertEqual(core_read(SETTINGS,{**HISTORY,"offset":1,"limit":1},reader,NOW)["items"][0]["state"],"22")
