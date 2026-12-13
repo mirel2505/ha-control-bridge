@@ -8,7 +8,7 @@ import re
 import time
 from urllib.request import Request, build_opener, ProxyHandler
 from urllib.error import HTTPError, URLError
-from bridge import BridgeError, BASE, NoRedirect
+from bridge import BridgeError, NoRedirect
 from core_reads import instant, stamp
 from extended_read import SECRET
 
@@ -28,9 +28,9 @@ def fetch_log(source,start,end,token=None,opener=None):
     token=os.environ.get("SUPERVISOR_TOKEN") if token is None else token
     if not token:raise BridgeError("SUPERVISOR_TOKEN_MISSING")
     path="addons/"+source[4:] if source.startswith("app:") else source
-    # Core proxies Range only for the fixed logs routes. No caller path,
-    # headers, follow stream or arbitrary Supervisor URL is accepted.
-    req=Request(BASE+"hassio/"+path+"/logs?format=timestamp&no_colors=1",method="GET",headers={
+    # The app's native Supervisor API grant is used, not Core's blocked
+    # hassio proxy. No caller URL, headers or follow stream is accepted.
+    req=Request("http://supervisor/"+path+"/logs?format=timestamp&no_colors=1",method="GET",headers={
         "Authorization":"Bearer "+token,"Accept":"text/plain","Accept-Encoding":"identity",
         "Range":f"realtime={start.timestamp():.6f}:{math.floor(end.timestamp())+1}:{SAMPLE_LINES}"})
     try:
@@ -47,7 +47,7 @@ def fetch_log(source,start,end,token=None,opener=None):
                 if len(data)>MAX_BYTES:raise BridgeError("RESPONSE_TOO_LARGE")
             return bytes(data).decode("utf-8")
     except HTTPError as exc:
-        raise BridgeError({401:"AUTHENTICATION_FAILED",403:"PERMISSION_DENIED",404:"NOT_FOUND"}.get(exc.code,"ADMIN_READ_FAILED")) from None
+        raise BridgeError({401:"SUPERVISOR_DIRECT_AUTH_REQUIRED",403:"SUPERVISOR_DIRECT_PERMISSION_REQUIRED",404:"SUPERVISOR_ENDPOINT_UNAVAILABLE"}.get(exc.code,"SUPERVISOR_UPSTREAM_FAILED")) from None
     except (OSError,URLError,TimeoutError):raise BridgeError("UPSTREAM_UNREACHABLE") from None
     except UnicodeError:raise BridgeError("INVALID_UPSTREAM_RESPONSE") from None
 

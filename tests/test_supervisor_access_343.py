@@ -7,22 +7,44 @@ from unittest.mock import Mock
 from urllib.error import HTTPError
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"ha_control_bridge"))
 from bridge import BridgeError
-from core_reads import supervisor_direct_read, supervisor_read
+from core_reads import supervisor_direct_read, supervisor_read, supervisor_system_request
 from admin_reads import admin_read
 
 class SupervisorAccessTests(unittest.TestCase):
-    def test_native_fallback_only_for_fixed_reads_and_same_token(self):
-        exchange=Mock(side_effect=BridgeError("SUPERVISOR_UPSTREAM_FAILED"))
+    def test_native_primary_transport_never_retries_denial(self):
+        exchange=Mock()
         direct=Mock(return_value={"version":"2026.12.0"})
         self.assertEqual(supervisor_read("/supervisor/info","synthetic",direct=direct,exchange=exchange),{"version":"2026.12.0"})
         direct.assert_called_once_with("/supervisor/info","synthetic")
-        for code in ("PERMISSION_DENIED","AUTHENTICATION_FAILED","INVALID_UPSTREAM_RESPONSE"):
-            direct.reset_mock()
-            exchange.side_effect=BridgeError(code)
-            with self.assertRaisesRegex(BridgeError,code):supervisor_read("/supervisor/info","synthetic",direct=direct,exchange=exchange)
-            direct.assert_not_called()
+        exchange.assert_not_called()
+        direct.side_effect=BridgeError("SUPERVISOR_DIRECT_PERMISSION_REQUIRED")
+        with self.assertRaisesRegex(BridgeError,"SUPERVISOR_DIRECT_PERMISSION_REQUIRED"):
+            supervisor_read("/supervisor/info","synthetic",direct=direct,exchange=exchange)
+        exchange.assert_not_called()
         for path in ("/addons/self/restart","/core/api/hassio_auth","http://example.invalid","/addons?x=1"):
             with self.assertRaisesRegex(BridgeError,"OPERATION_NOT_ALLOWED"):supervisor_read(path,"synthetic",direct=direct,exchange=exchange)
+    def test_private_plan_route_payload_and_protected_targets(self):
+        opener=Mock()
+        opener.open.return_value=io.BytesIO(b'{"result":"ok","data":{"job_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}')
+        data={"endpoint":"/store/addons/demo_app/install","method":"post","data":{"background":True}}
+        self.assertEqual(supervisor_system_request(data,"synthetic",opener)["job_id"],"a"*32)
+        req=opener.open.call_args.args[0]
+        self.assertEqual(req.full_url,"http://supervisor/store/addons/demo_app/install")
+        self.assertEqual(req.get_method(),"POST")
+        self.assertEqual(json.loads(req.data),{"background":True})
+        opener.reset_mock()
+        for bad in (
+            {**data,"endpoint":"/store/addons/local_ha_control_bridge/install"},
+            {**data,"data":{"background":True,"version":"1"}},
+            {"endpoint":"/addons/self/options","method":"post","data":{"boot":"auto"}},
+            {"endpoint":"/addons/demo_app/options","method":"post","data":{"protected":False}},
+            {"endpoint":"/addons/demo_app/options","method":"post","data":{"options":{"password":"synthetic"}}},
+            {"endpoint":"/addons/demo_app/uninstall","method":"post","data":{"remove_config":True},"timeout":60},
+            {"endpoint":"/os/datadisk/wipe","method":"post","data":{}},
+            {"endpoint":"/addons/demo_app/options","method":"get"},
+        ):
+            with self.assertRaises(BridgeError):supervisor_system_request(bad,"synthetic",opener)
+        opener.open.assert_not_called()
     def test_direct_transport_no_redirect_no_new_credential(self):
         opener=Mock()
         response=io.BytesIO(b'{"result":"ok","data":{"version":"2026.12.0"}}')

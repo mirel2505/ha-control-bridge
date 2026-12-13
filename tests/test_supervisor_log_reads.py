@@ -30,7 +30,7 @@ class SupervisorLogTests(unittest.TestCase):
         opener=Mock();opener.open.return_value.__enter__=Mock(return_value=response);opener.open.return_value.__exit__=Mock(return_value=False)
         self.assertEqual(fetch_log("core",NOW,NOW,token="synthetic",opener=opener),"sample")
         req=opener.open.call_args.args[0]
-        self.assertTrue(req.full_url.endswith("/api/hassio/core/logs?format=timestamp&no_colors=1"))
+        self.assertTrue(req.full_url=="http://supervisor/core/logs?format=timestamp&no_colors=1")
         self.assertEqual(req.get_method(),"GET")
         self.assertTrue(req.get_header("Range").startswith("realtime="))
         self.assertEqual(req.get_header("Authorization"),"Bearer synthetic")

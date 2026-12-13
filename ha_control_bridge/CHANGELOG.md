@@ -2,7 +2,7 @@
 
 - Three local access presets, exact approval summaries and expanded diagnostics.
 - Native eligible helper, dashboard field, Marketplace and application lifecycle adapters.
-- Supervisor fixed-route read diagnostics with an authorized read-only fallback; no additional manifest permissions.
+- Native Supervisor manager API grant, with fixed read and approved-plan routes, no arbitrary proxy or Core Supervisor WebSocket fallback. The manager grant is an app privilege independent of the remote access preset; remote scope and local approval gates remain mandatory. No root, Docker socket or protection-mode changes. Validation pending.
 - Preserve existing options, credentials, local history and approval policy. Upgrade, native authorization and coordinated live publication gates remain open.
 
 # 0.7.1

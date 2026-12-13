@@ -73,16 +73,18 @@ ADMIN_COMMANDS={
 }
 SUPERVISOR_READ_PATHS=frozenset(("/supervisor/info","/os/info","/host/info","/core/stats","/supervisor/stats","/addons","/store/addons"))
 
-def supervisor_direct_read(endpoint,token=None,opener=None):
-    """Fixed read-only native API, using only existing app identity.
-    No extra permission, alternate credential, arbitrary path or write fallback.
-    """
-    if endpoint not in SUPERVISOR_READ_PATHS:raise BridgeError("OPERATION_NOT_ALLOWED")
+def _supervisor_native(endpoint,method,token=None,opener=None,data=None,timeout=8):
+    """Private native transport. Only validated fixed-route adapters call this."""
     token=os.environ.get("SUPERVISOR_TOKEN") if token is None else token
     if not token:raise BridgeError("SUPERVISOR_TOKEN_MISSING")
-    req=Request("http://supervisor"+endpoint,method="GET",headers={"Authorization":"Bearer "+token,"Accept":"application/json"})
+    headers={"Authorization":"Bearer "+token,"Accept":"application/json"}
+    body=None
+    if method=="POST":
+        headers["Content-Type"]="application/json"
+        body=json.dumps(data,allow_nan=False).encode("utf-8")
+    req=Request("http://supervisor"+endpoint,method=method,headers=headers,data=body)
     try:
-        with (opener or build_opener(ProxyHandler({}),NoRedirect())).open(req,timeout=8) as response:
+        with (opener or build_opener(ProxyHandler({}),NoRedirect())).open(req,timeout=timeout) as response:
             raw=response.read(MAX_BYTES+1)
             if len(raw)>MAX_BYTES:raise BridgeError("RESPONSE_TOO_LARGE")
             value=json.loads(raw)
@@ -90,20 +92,56 @@ def supervisor_direct_read(endpoint,token=None,opener=None):
         raise BridgeError({401:"SUPERVISOR_DIRECT_AUTH_REQUIRED",403:"SUPERVISOR_DIRECT_PERMISSION_REQUIRED",404:"SUPERVISOR_ENDPOINT_UNAVAILABLE",405:"SUPERVISOR_ENDPOINT_UNAVAILABLE"}.get(e.code,"SUPERVISOR_UPSTREAM_FAILED")) from None
     except (OSError,URLError,TimeoutError):raise BridgeError("SUPERVISOR_UNREACHABLE") from None
     except (ValueError,TypeError,UnicodeError,RecursionError):raise BridgeError("INVALID_UPSTREAM_RESPONSE") from None
-    if not isinstance(value,dict) or value.get("result")!="ok" or not isinstance(value.get("data"),dict):raise BridgeError("SUPERVISOR_UPSTREAM_FAILED")
-    return value["data"]
+    if not isinstance(value,dict) or value.get("result")!="ok":raise BridgeError("SUPERVISOR_UPSTREAM_FAILED")
+    result=value.get("data")
+    if result is None and method=="POST":return {}
+    if not isinstance(result,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    return result
+
+def supervisor_direct_read(endpoint,token=None,opener=None):
+    if not isinstance(endpoint,str) or endpoint not in SUPERVISOR_READ_PATHS:raise BridgeError("OPERATION_NOT_ALLOWED")
+    return _supervisor_native(endpoint,"GET",token,opener)
 
 def supervisor_read(endpoint,token=None,connect=None,direct=supervisor_direct_read,exchange=None):
-    if endpoint not in SUPERVISOR_READ_PATHS:raise BridgeError("OPERATION_NOT_ALLOWED")
-    try:
-        result=(exchange or _exchange)("supervisor/api",{"endpoint":endpoint,"method":"get"},token,connect)
-        if not isinstance(result,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-        if result.get("result")=="error":raise BridgeError("SUPERVISOR_UPSTREAM_FAILED")
-        return result
-    except BridgeError as e:
-        # Never try another route to get around an explicit authorization denial.
-        if str(e) not in ("SUPERVISOR_UPSTREAM_FAILED","ADMIN_READ_FAILED","ADMIN_READ_UNAVAILABLE"):raise
-        return direct(endpoint,token)
+    """Native API is the primary authorized path. Core's app WS proxy refuses
+    supervisor/* by design; do not retry an authorization denial elsewhere."""
+    if not isinstance(endpoint,str) or endpoint not in SUPERVISOR_READ_PATHS:raise BridgeError("OPERATION_NOT_ALLOWED")
+    return direct(endpoint,token)
+
+def supervisor_system_request(parameters,token=None,opener=None):
+    """Private adapter for validated plans, not a remote proxy.
+    Local plan gates remain mandatory; exact routes and payloads are rechecked
+    here. No arbitrary headers, URLs, security settings or self modification.
+    """
+    if not isinstance(parameters,dict):raise BridgeError("INVALID_ARGUMENTS")
+    endpoint=parameters.get("endpoint");method=parameters.get("method")
+    if not isinstance(endpoint,str) or SECRET.search(endpoint):raise BridgeError("OPERATION_NOT_ALLOWED")
+    slug=r"[a-z0-9][a-z0-9_-]{0,79}"
+    if method=="get" and set(parameters)=={"endpoint","method"}:
+        if endpoint in SUPERVISOR_READ_PATHS:return supervisor_direct_read(endpoint,token,opener)
+        match=re.fullmatch(r"/(?:addons/("+slug+r")/info|store/addons/("+slug+r")/availability|backups/([A-Za-z0-9_-]{1,80})/info)",endpoint)
+        if not match or "self" in match.groups():raise BridgeError("OPERATION_NOT_ALLOWED")
+        return _supervisor_native(endpoint,"GET",token,opener)
+    if method!="post" or set(parameters) not in ({"endpoint","method","data"},{"endpoint","method","data","timeout"}):raise BridgeError("OPERATION_NOT_ALLOWED")
+    match=re.fullmatch(r"/(?:store/addons/("+slug+r")/install|addons/("+slug+r")/(uninstall|options))",endpoint)
+    if not match:raise BridgeError("OPERATION_NOT_ALLOWED")
+    install,app,action=match.groups()
+    target=install or app
+    if target=="self" or "ha_control_bridge" in target:raise BridgeError("OPERATION_NOT_ALLOWED")
+    data=parameters.get("data");timeout=8
+    if not isinstance(data,dict):raise BridgeError("INVALID_ARGUMENTS")
+    if install:
+        if set(parameters)!={"endpoint","method","data"} or set(data)!={"background"} or data["background"] is not True:raise BridgeError("OPERATION_NOT_ALLOWED")
+    elif action=="uninstall":
+        if parameters.get("timeout")!=60 or set(data)!={"remove_config"} or data["remove_config"] is not False:raise BridgeError("OPERATION_NOT_ALLOWED")
+        timeout=60
+    elif action=="options":
+        if set(parameters)!={"endpoint","method","data"} or not data:raise BridgeError("OPERATION_NOT_ALLOWED")
+        if set(data)=={"options"}:
+            values=data["options"]
+            if not isinstance(values,dict) or set(values) not in ({"log_level"},{"log_level","log_format"}) or not isinstance(values["log_level"],str) or values["log_level"] not in ("info","notice","warning","warn","error","critical","fatal") or ("log_format" in values and (not isinstance(values["log_format"],str) or values["log_format"] not in ("plain","text","json"))):raise BridgeError("OPERATION_NOT_ALLOWED")
+        elif set(data)-{"auto_update","boot","ingress_panel","watchdog"} or any((not isinstance(v,str) or v not in ("auto","manual")) if k=="boot" else type(v) is not bool for k,v in data.items()):raise BridgeError("OPERATION_NOT_ALLOWED")
+    return _supervisor_native(endpoint,"POST",token,opener,data,timeout)
 
 def local_ws(command,parameters,token=None,connect=None):
     if command not in {*ADMIN_COMMANDS.values(),"recorder/statistics_during_period","supervisor/api"}:
@@ -194,13 +232,12 @@ def health_events(message):
 
 def _exchange(command,parameters,token=None,connect=None):
     """Private transport. Call only from independently validated local adapters."""
+    if command=="supervisor/api":return supervisor_system_request(parameters,token)
     from websockets.sync.client import connect as ws_connect
     from websockets.exceptions import WebSocketException
     token=os.environ.get("SUPERVISOR_TOKEN") if token is None else token
     if not token:raise BridgeError("SUPERVISOR_TOKEN_MISSING")
     deadline=time.monotonic()+12 if command=="system_health/info" else None
-    # Longer result timeout only for the already validated uninstall route.
-    long_result=command=="supervisor/api" and parameters.get("method")=="post" and parameters.get("timeout")==60 and isinstance(parameters.get("endpoint"),str) and re.fullmatch(r"/addons/[a-z0-9][a-z0-9_-]{0,79}/uninstall",parameters["endpoint"]) is not None
     def message(ws,wait=8):
         timeout=wait if deadline is None else min(wait,deadline-time.monotonic())
         if timeout<=0:raise BridgeError("HEALTH_UNVERIFIED")
@@ -219,7 +256,7 @@ def _exchange(command,parameters,token=None,connect=None):
             auth=message(ws)
             if auth.get("type")!="auth_ok":raise BridgeError("AUTHENTICATION_FAILED")
             ws.send(json.dumps({"id":1,"type":command,**parameters},allow_nan=False))
-            result=message(ws,65 if long_result else 8)
+            result=message(ws)
             if result.get("type")!="result" or result.get("id")!=1:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
             if result.get("success") is not True:
                 error=result.get("error")
