@@ -51,6 +51,24 @@ class ExtendedReadTests(unittest.TestCase):
         with self.assertRaises(BridgeError):
             entity_details(self.settings(remote_read_scope="selected"),{"entity_id":"number.demo"},read)
 
+    def test_full_read_preserves_nested_diagnostic_attributes_without_secrets(self):
+        diagnostic={"evaluation":{"blocked":True,"reason":"multiple_or_unknown_circuits","valid_hours":48,"circuits":[{"id":"loop_1","flow":1.5,"api_key":"synthetic"}]},"coverage_pct":98,"access_token":"synthetic","endpoint_url":"https://example.invalid","arbitrary_text":"https://example.invalid/private","constructor":{"leak":"synthetic"}}
+        def read(path):
+            return {"entity_id":path.split("/")[-1],"state":"ready","attributes":diagnostic}
+        result=entity_details(self.settings(),{"entity_id":"sensor.demo"},read)
+        self.assertEqual(result["attribute_scope"],"diagnostic_filtered")
+        self.assertEqual(result["attributes"]["evaluation"]["reason"],"multiple_or_unknown_circuits")
+        self.assertEqual(result["attributes"]["evaluation"]["circuits"],[{"id":"loop_1","flow":1.5}])
+        self.assertEqual(result["attributes"]["coverage_pct"],98)
+        self.assertEqual(result["attributes"]["arbitrary_text"],"[filtered]")
+        self.assertEqual(result["attributes_redacted"],5)
+        self.assertNotIn("access_token",result["attributes"])
+        self.assertNotIn("endpoint_url",result["attributes"])
+        self.assertEqual(entity_details(self.settings(remote_read_scope="selected"),{"entity_id":"sensor.demo"},read)["attributes"],{})
+        self.assertEqual(entity_details(self.settings(),{"entity_id":"input_text.demo"},read)["attributes"],{})
+        with self.assertRaisesRegex(BridgeError,"DIAGNOSTIC_ATTRIBUTES_TOO_LARGE"):
+            entity_details(self.settings(),{"entity_id":"sensor.demo"},lambda _:{"entity_id":"sensor.demo","state":"ok","attributes":{"list":[0]*501}})
+
     def test_yaml_projection_and_filesystem_boundary(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d)

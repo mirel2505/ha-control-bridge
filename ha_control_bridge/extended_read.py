@@ -83,6 +83,34 @@ def attribute(v,depth=0):
     if isinstance(v,list): return [attribute(x,depth+1) for x in v[:100]]
     return REDACTED
 
+# Full read preserves integration-specific diagnostic structure. Credential
+# material, raw commands, messages, URLs and arbitrary payloads stay local.
+PRIVATE_ATTRIBUTE = re.compile(r"(?:^|[_.-])(?:pin|code|key|auth|ssid|username|user_id|email|url|uri|host|ip|mac|latitude|longitude|address|headers?|payload|response|message|exception|traceback|variables|command|yaml|template|data|password|credentials?|serial)(?:$|[_.-])",re.I)
+ATTRIBUTE_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\Z")
+def diagnostic_attributes(attrs):
+    budget=[2500]
+    omitted=[0]
+    def walk(v,depth=0):
+        budget[0]-=1
+        if budget[0]<0 or depth>12:raise BridgeError("DIAGNOSTIC_ATTRIBUTES_TOO_LARGE")
+        if isinstance(v,dict):
+            out={}
+            for k,x in v.items():
+                if not isinstance(k,str) or not ATTRIBUTE_KEY.fullmatch(k) or SECRET.search(k) or PRIVATE_ATTRIBUTE.search(k) or k in {"constructor","prototype","__proto__"}:
+                    omitted[0]+=1
+                    continue
+                out[k]=walk(x,depth+1)
+            return out
+        if isinstance(v,list):
+            if len(v)>500:raise BridgeError("DIAGNOSTIC_ATTRIBUTES_TOO_LARGE")
+            return [walk(x,depth+1) for x in v]
+        if isinstance(v,str):
+            filtered=safe_text(v)
+            if filtered==REDACTED:omitted[0]+=1
+            return filtered
+        return attribute(v)
+    return walk(attrs),omitted[0]
+
 def entity_details(settings,args,read=read_core):
     if set(args)!={"entity_id"} or not allowed_entity(settings,args["entity_id"]):
         raise BridgeError("ENTITY_NOT_ALLOWED")
@@ -94,7 +122,14 @@ def entity_details(settings,args,read=read_core):
     attrs=row.get("attributes",{})
     if not isinstance(attrs,dict): attrs={}
     state=REDACTED if masked else safe_text(row.get("state"))
-    return {"entity_id":entity,"state":state,"attributes":{} if masked else {k:attribute(v) for k,v in attrs.items() if k in ATTR_KEYS and not SECRET.search(k)},
+    broad=settings.get("read_scope")=="all" and not masked
+    if broad:
+        projected,omitted=diagnostic_attributes(attrs)
+    else:
+        projected={} if masked else {k:attribute(v) for k,v in attrs.items() if k in ATTR_KEYS and not SECRET.search(k)}
+        omitted=len(attrs)-len(projected)
+    return {"entity_id":entity,"state":state,"attributes":projected,
+        "attribute_scope":"diagnostic_filtered" if broad else "standard_filtered","attributes_redacted":omitted,
         "last_changed":safe_text(row.get("last_changed")),"last_updated":safe_text(row.get("last_updated")),"filtered":True}
 
 def open_yaml(root, name):

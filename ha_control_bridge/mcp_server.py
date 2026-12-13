@@ -111,7 +111,7 @@ def definitions(settings=None):
     base += [
         tool("bridge_read_capabilities","Read the locally enabled scope and supported filtered reads",{}),
         tool("bridge_inventory_page","Page authorized entity identifiers",{**paging,"domain":{"type":"string"}}),
-        tool("bridge_read_entity","Read an authorized entity in any domain, filtered",{"entity_id":{"type":"string"}},("entity_id",)),
+        tool("bridge_read_entity","Read an authorized entity, including integration-specific diagnostic attributes in Full Read; sensitive values filtered",{"entity_id":{"type":"string"}},("entity_id",)),
         tool("bridge_yaml_list","List authorized non-secret YAML files",paging),
         tool("bridge_yaml_read","Read filtered YAML structure, not raw content",{"path":{"type":"string"}},("path",)),
     ]
@@ -201,7 +201,7 @@ def dispatch(message, settings, state_reader=entity_state, status_reader=connect
                     raise BridgeError("ENTITY_NOT_ALLOWED")
                 result = tool_result(state_reader(entity))
             elif settings.get("extended_read") and name=="bridge_read_capabilities" and not args:
-                result=tool_result({"read_scope":settings["read_scope"],"yaml_read":bool(settings["yaml_files"]),"yaml_raw":False,"writes_enabled":bool(settings.get("writes_enabled")),"page_size_max":100})
+                result=tool_result({"read_scope":settings["read_scope"],"yaml_read":bool(settings["yaml_files"]),"yaml_raw":False,"diagnostic_attributes":settings["read_scope"]=="all","writes_enabled":bool(settings.get("writes_enabled")),"page_size_max":100})
             elif settings.get("core_reads") and settings.get("read_scope")=="all" and name=="bridge_read_admin":
                 result=tool_result(admin_read(settings,args))
             elif settings.get("core_reads") and name=="bridge_read_core":
