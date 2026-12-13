@@ -10,3 +10,6 @@ Branch development/0.7.0; runtime version stays 0.6.0 until release packaging. T
 
 ## Lot 2
 Local read-policy editor uses exact consent, revision fingerprint and existing write-pause transaction; does not modify credentials or write permissions. Incompatible read/write scopes and active plans block the change. New remote HTTP requests pause until Bridge restarts; requests already admitted may finish. Local history exposes only retained plan ID, category, stage and expiry from the existing journal. No new MCP tool. Revoking diagnostic sharing explicitly signals local-only rather than silently reverting to older selection.
+
+## Lot 3
+Exact selected write-entity list is editable in local Ingress using existing consent, fingerprint and pause transaction. Read-only and approved modes cannot silently alter selected list; selected mode cannot exceed read scope. A configured local diagnostic selection remains local-only when read scope is narrowed, preventing fallback to stale Site settings. No remote permission-write endpoint.

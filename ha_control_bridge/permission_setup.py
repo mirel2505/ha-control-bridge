@@ -2,7 +2,7 @@
 import secrets
 import time
 from bridge import BridgeError
-from bridge_actions import PLANS
+from bridge_actions import PLANS, write_scope
 from setup_wizard import LOCK, request_self, stored_options
 from scope_setup import fingerprint, save_with_pause
 from mcp_server import validate_settings
@@ -30,14 +30,15 @@ def form(request=request_self,clock=time.monotonic):
         while len(NONCES)>=MAX_NONCES:del NONCES[next(iter(NONCES))]
         nonce=secrets.token_urlsafe(32)
         NONCES[nonce]=(now+TTL,fingerprint(options))
-        return {"nonce":nonce,"mode":mode,"read_scope":options["remote_read_scope"],"app_slugs":sorted(slugs),
+        return {"nonce":nonce,"mode":mode,"read_scope":options["remote_read_scope"],"app_slugs":sorted(slugs),"write_entities":sorted(write_scope(options.get("remote_write_entities",[]))),
                 **{k:options.get(v) is True for k,v in FLAGS.items()}}
 
 def save(fields,request=request_self,plans=PLANS,clock=time.monotonic):
     required={"nonce","consent","mode","app_slugs"}
-    if (not isinstance(fields,dict) or not required<=set(fields)<=required|set(FLAGS)
+    if (not isinstance(fields,dict) or not required<=set(fields)<=required|set(FLAGS)|{"write_entities"}
             or not all(isinstance(v,str) for v in fields.values()) or fields["consent"]!="yes"
             or fields["mode"] not in MODES or len(fields["nonce"])!=43 or len(fields["app_slugs"])>1700
+            or len(fields.get("write_entities",""))>22000
             or any(fields[k]!="on" for k in FLAGS if k in fields)):
         raise BridgeError("PERMISSION_INVALID_FORM")
     with LOCK:
@@ -48,6 +49,11 @@ def save(fields,request=request_self,plans=PLANS,clock=time.monotonic):
         mode=fields["mode"]
         new={**options,"remote_writes_enabled":mode!="read_only"}
         if mode!="read_only":new["remote_write_scope"]=mode
+        if "write_entities" in fields:
+            selected=write_scope([line.strip() for line in fields["write_entities"].splitlines() if line.strip()])
+            previous=write_scope(options.get("remote_write_entities",[]))
+            if mode!="selected" and selected!=previous:raise BridgeError("SELECTED_MODE_REQUIRED")
+            if mode=="selected":new["remote_write_entities"]=sorted(selected)
         # Read-only and selected mode preserve advanced settings, but they
         # cannot enable the approved-only capabilities. In approved mode the
         # owner explicitly selects the advanced flags and exact app scope.

@@ -186,13 +186,14 @@ def render_permissions():
             '<form method="post" action="./permissions" autocomplete="off">'
             '<input type="hidden" name="nonce" value="'+escape(info["nonce"])+'">'
             '<label for="write-mode">Write mode</label><select id="write-mode" name="mode">'+modes+'</select>'
+            '<label for="write-entities">Exact writable entity IDs (selected mode, one per line)</label><textarea id="write-entities" name="write_entities" rows="5" maxlength="22000">'+escape("\n".join(info["write_entities"]))+'</textarea>'
             '<p>Advanced permissions are active only with approved write and full eligible read. Change these options only in approved mode.</p>'
             '<p><label><input type="checkbox" name="managed"'+checked("managed")+'> Managed files</label></p>'
             '<p><label><input type="checkbox" name="config"'+checked("config")+'> Structured configuration</label></p>'
             '<p><label><input type="checkbox" name="system"'+checked("system")+'> System operations (backup, restart, restore)</label></p>'
             '<label for="app-slugs">Eligible app option slugs (one per line)</label>'
             '<textarea id="app-slugs" name="app_slugs" rows="3" maxlength="1700">'+escape("\n".join(info["app_slugs"]))+'</textarea>'
-            '<p><small>Never enter passwords or tokens here. Selected mode retains the existing exact entity/file lists; read-only retains but disables the saved write policy. A running or uncertain operation must be resolved first.</small></p>'
+            '<p><small>Never enter passwords or tokens here. Selected mode edits the exact entity list; file permissions are managed separately below. Read-only retains but disables the saved write policy. A running or uncertain operation must be resolved first.</small></p>'
             '<p><label><input type="checkbox" name="consent" value="yes" required> I authorize the displayed policy and a Bridge-only restart.</label></p>'
             '<button type="submit">Save access policy</button></form></section>')
 
@@ -423,10 +424,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if len(self.headers.get_all("Content-Length",[]))!=1:raise ValueError()
             size=int(self.headers["Content-Length"])
-            if not 0<size<=8192:raise ValueError()
+            if not 0<size<=131072:raise ValueError()
             body=self.rfile.read(size)
             if len(body)!=size:raise ValueError()
-            fields=parse_qs(body.decode("utf-8"),strict_parsing=True,keep_blank_values=True,max_num_fields=7)
+            fields=parse_qs(body.decode("utf-8"),strict_parsing=True,keep_blank_values=True,max_num_fields=8)
             if any(len(v)!=1 for v in fields.values()):raise ValueError()
             from permission_setup import save
             from setup_wizard import request_self

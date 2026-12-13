@@ -47,8 +47,8 @@ class LocalDiagnosticsTests(unittest.TestCase):
         full={"extended_read":True,"read_scope":"all"}
         self.assertIsNone(p.shared(full,self.root))
         p.save(self.fields(sensor="sensor.demo",share="on"),self.root)
-        self.assertIsNone(p.shared({"extended_read":True,"read_scope":"selected"},self.root))
-        self.assertIsNone(p.shared({"extended_read":False,"read_scope":"all"},self.root))
+        self.assertEqual(p.shared({"extended_read":True,"read_scope":"selected"},self.root),{"status":"local_only"})
+        self.assertEqual(p.shared({"extended_read":False,"read_scope":"all"},self.root),{"status":"local_only"})
         self.assertEqual(p.shared(full,self.root),{"status":"configured","revision":1,"entities":{"sensor":"sensor.demo"}})
         p.save(self.fields(),self.root)
         self.assertEqual(p.shared(full,self.root),{"status":"local_only"})

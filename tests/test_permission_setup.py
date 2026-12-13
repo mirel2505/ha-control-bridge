@@ -66,3 +66,25 @@ class PermissionSetupTests(unittest.TestCase):
         self.assertTrue(self.save(self.fields("selected")))
         self.assertEqual(self.options["remote_write_entities"],["number.demo"])
         self.assertEqual(self.options["remote_write_scope"],"selected")
+
+    def test_selected_entity_editor_preserves_all_other_options(self):
+        before=self.options.copy()
+        self.assertTrue(self.save(self.fields("selected",write_entities="switch.demo\nnumber.demo")))
+        self.assertEqual(self.options["remote_write_entities"],["number.demo","switch.demo"])
+        self.assertTrue(self.options["remote_writes_enabled"])
+        for k,v in before.items():
+            if k not in ("remote_write_entities","remote_writes_enabled"):self.assertEqual(self.options[k],v)
+        self.assertTrue(self.plans.scope_change_pending)
+    def test_selected_entities_cannot_exceed_read_scope_or_include_unsafe_domains(self):
+        self.options.update(remote_read_scope="selected",remote_entities=["switch.demo"],remote_yaml_files=[])
+        for values in ("switch.other","sensor.demo","switch.demo\nswitch.demo","switch.api_token"):
+            with self.assertRaises(BridgeError):self.save(self.fields("selected",write_entities=values))
+        self.assertEqual(self.posts,0)
+    def test_read_only_and_approved_cannot_silently_change_exact_list(self):
+        for mode in ("read_only","approved"):
+            with self.assertRaisesRegex(BridgeError,"SELECTED_MODE_REQUIRED"):self.save(self.fields(mode,write_entities="switch.demo"))
+        self.assertEqual(self.posts,0)
+    def test_selected_list_removal_requires_another_authorized_target(self):
+        self.options.update(remote_write_scope="selected",remote_writes_enabled=True,remote_write_entities=["switch.demo"])
+        with self.assertRaisesRegex(BridgeError,"INVALID_WRITE_SCOPE"):self.save(self.fields("selected",write_entities=""))
+        self.assertEqual(self.options["remote_write_entities"],["switch.demo"])

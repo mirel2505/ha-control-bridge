@@ -118,10 +118,10 @@ def save(fields,root=ROOT,clock=time.monotonic):
 def shared(settings,root=ROOT):
     # No extra public MCP tool, no write API. Only share with an authenticated
     # full-read Bridge peer after local opt-in. Failure does not break status.
-    if not settings.get("extended_read") or settings.get("read_scope")!="all":return None
     try:state=load(root)
-    except BridgeError:return {"status":"unavailable"}
-    if not state["share"]:return {"status":"local_only"} if state["revision"] else None
+    except BridgeError:return {"status":"unavailable"} if settings.get("extended_read") and settings.get("read_scope")=="all" else None
+    if not state["revision"]:return None
+    if not state["share"] or not settings.get("extended_read") or settings.get("read_scope")!="all":return {"status":"local_only"}
     return {"status":"configured","revision":state["revision"],"entities":state["entities"]}
 
 def probe(entities,reader):
