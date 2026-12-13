@@ -98,6 +98,12 @@ def post(path,data,timeout=15,token=None,opener=None):
     except (HTTPError,URLError,OSError,TimeoutError):fail("SYSTEM_REQUEST_FAILED")
     except (ValueError,UnicodeError,RecursionError):fail("INVALID_UPSTREAM_RESPONSE")
 
+# Match the stricter Worker technicalText restrictions on these typed fields.
+STORE_HIDDEN=re.compile(r"pin_code|alarm_code|client_secret|wifi_key|network_key|mnemonic|signing|master_key|access_code|token|passw|api.?key|private.?key|secret|cookie|authorization|credential|cipher|webhook|refresh.?key|access.?key|session.?id|auth.?key|client.?key|encryption.?key",re.I)
+STORE_OPAQUE=re.compile(r"[A-Za-z0-9+/=_-]{36,}|(?:\d{1,3}\.){3}\d{1,3}")
+def store_identifier(value,pattern):
+    return identifier(value,pattern) and not STORE_HIDDEN.search(value) and not STORE_OPAQUE.search(value)
+
 def app_store_catalog(ws,*,with_summary=False):
     """Project eligible entries; one unsupported row must not hide the store.
     Duplicate identity is never eligible for a write. No raw fields or
@@ -114,16 +120,16 @@ def app_store_catalog(ws,*,with_summary=False):
     result=[]
     omitted={"unsupported_identity":0,"duplicate_identity":0,"protected":0,"unsupported_metadata":0}
     for r in rows:
-        if not isinstance(r,dict) or not identifier(r.get("slug"),APP):
+        if not isinstance(r,dict) or not store_identifier(r.get("slug"),APP):
             omitted["unsupported_identity"]+=1;continue
         target=r["slug"]
         if counts[target]!=1:
             omitted["duplicate_identity"]+=1;continue
         if target=="self" or "ha_control_bridge" in target:
             omitted["protected"]+=1;continue
-        if (not identifier(r.get("repository"),APP) or not identifier(r.get("version_latest"),VERSION)
+        if (not store_identifier(r.get("repository"),APP) or not store_identifier(r.get("version_latest"),VERSION)
             or type(r.get("installed")) is not bool or type(r.get("available")) is not bool
-            or (r["installed"] and not identifier(r.get("version"),VERSION))):
+            or (r["installed"] and not store_identifier(r.get("version"),VERSION))):
             omitted["unsupported_metadata"]+=1;continue
         result.append({"slug":target,"repository":r["repository"],"version":r["version"] if r["installed"] else None,"version_latest":r["version_latest"],"installed":r["installed"],"available":r["available"]})
     result.sort(key=lambda r:r["slug"])

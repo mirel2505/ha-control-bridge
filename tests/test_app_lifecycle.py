@@ -61,3 +61,12 @@ class AppLifecycleTests(unittest.TestCase):
         for slug in ("duplicated","bad_flags","local_ha_control_bridge"):
             with self.assertRaisesRegex(BridgeError,"APP_STORE_UNVERIFIED"):s.app_store_state(slug,ws)
         with self.assertRaisesRegex(BridgeError,"INVALID_UPSTREAM_RESPONSE"):s.app_store_catalog(Mock(return_value={"addons":{}}))
+
+    def test_worker_catalog_filter_parity(self):
+        row={"slug":"demo_app","repository":"demo","version":None,"version_latest":"2.0+build","installed":False,"available":True}
+        rows=[row,{**row,"slug":"a"*36},{**row,"slug":"wifi_key_test"},{**row,"slug":"demo2","version_latest":"1.2.3.4"},{**row,"slug":"demo3","repository":"master_key"}]
+        result,summary=s.app_store_catalog(Mock(return_value={"addons":rows}),with_summary=True)
+        self.assertEqual(result,[row])
+        self.assertEqual(summary["source_total"],5)
+        self.assertEqual(summary["omitted"]["unsupported_identity"],2)
+        self.assertEqual(summary["omitted"]["unsupported_metadata"],2)
