@@ -98,6 +98,11 @@ def prepare_and_drop(raw):
             raw["remote_system_writes_enabled"]=False
             raw["remote_writes_enabled"]=False
             print("Bridge system journal unsafe; remote writes disabled",flush=True)
+    try:
+        from panel_state import initialize
+        initialize(user.pw_uid,user.pw_gid)
+    except (OSError,bridge.BridgeError):
+        print("Bridge local diagnostics store unavailable",flush=True)
     os.setgroups([])
     os.setgid(user.pw_gid)
     os.setuid(user.pw_uid)

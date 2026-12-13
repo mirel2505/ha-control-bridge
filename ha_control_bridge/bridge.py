@@ -219,6 +219,26 @@ def render_pairing_export(bundle,nonce):
             'document.getElementById("clear").onclick=()=>{f.value="";f.removeAttribute("value");f.type="password";m.textContent="Cleared from this page, not from the clipboard or saved settings.";};'
             'window.addEventListener("pagehide",()=>{f.value="";f.removeAttribute("value");});</script></html>')
 
+def render_local_diagnostics():
+    from panel_state import form, FIELDS, probe
+    try:
+        data=form()
+    except BridgeError:
+        return '<section class="panel" id="local-diagnostics"><h2>Optional diagnostics</h2><p>Local diagnostic settings unavailable. Existing connections are unchanged.</p></section>'
+    labels={"sensor":"Reference sensor","supply":"Flow temperature","returnSensor":"Return temperature","thermostat":"Reference thermostat","secondThermostat":"Second thermostat"}
+    rows=probe(data["entities"],entity_state)
+    status={r["field"]:r["status"] for r in rows}
+    inputs="".join('<label for="diag-'+key+'">'+labels[key]+'</label><input id="diag-'+key+'" name="'+key+'" value="'+escape(data["entities"].get(key,""))+'" maxlength="165" placeholder="'+domain+'.example" autocomplete="off"><small>'+escape(status[key].replace("_"," "))+'</small><p></p>' for key,domain in FIELDS.items())
+    checked=" checked" if data["share"] else ""
+    return ('<section class="panel" id="local-diagnostics"><h2>Optional diagnostic entities / Entități de diagnostic</h2>'
+            '<p>All five fields are optional. Missing selections never block the connection. Clear a field to remove it. Only current-state probes are performed here.</p>'
+            '<form method="post" action="./diagnostic-settings" autocomplete="off"><input type="hidden" name="nonce" value="'+escape(data["nonce"])+'">'+inputs+
+            '<p><label><input type="checkbox" name="share"'+checked+'> Share these selections with the authenticated full-read Bridge client</label></p>'
+            '<small>HA Control 3.4.0 can use shared selections when Bridge is its explicitly configured primary connection. Existing direct HA connections and their diagnostic settings are unchanged. No token is exported. Older clients ignore this additional status field.</small>'
+            '<p><label><input type="checkbox" name="consent" value="yes" required> Save this local diagnostic configuration</label></p>'
+            '<button type="submit">Save diagnostics</button></form></section>')
+
+
 def render(query, nonce=""):
     status = connection()
     label = "Connected" if status["connected"] else status["error"]
@@ -247,7 +267,7 @@ def render(query, nonce=""):
         "ENTITY_RESULT":"<pre>"+escape(value)+"</pre>" if value else "",
         "REMOTE_STATUS":escape(REMOTE_STATUS["status"]),
         "REMOTE_ENDPOINT":escape(REMOTE_STATUS["endpoint"]),
-        "WRITE_PLANS":render_write_plans()
+        "WRITE_PLANS":render_write_plans(), "LOCAL_DIAGNOSTICS":render_local_diagnostics()
     }
     # Substitute only original template placeholders, never rescan inserted
     # dynamic text for placeholders or inject markup into escaped values.
@@ -301,6 +321,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.do_yaml_scope()
         if self.path == "/pairing":
             return self.do_pairing()
+        if self.path == "/diagnostic-settings":
+            return self.do_diagnostic_settings()
         if self.path == "/permissions":
             return self.do_permissions()
         if self.path != "/approve" or self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/x-www-form-urlencoded":
@@ -318,6 +340,27 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_payload(200, '<!doctype html><meta charset="utf-8"><p>Decision recorded. <a href="./#approvals">Return to local approvals</a></p>', "text/html; charset=utf-8")
         except (ValueError,UnicodeError,BridgeError):
             return self.send_payload(400, "Invalid or expired local approval")
+
+    def do_diagnostic_settings(self):
+        if self.client_address[0]!=INGRESS_IP or self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/x-www-form-urlencoded":
+            return self.send_payload(403,"Invalid local diagnostics request")
+        try:
+            if len(self.headers.get_all("Content-Length",[]))!=1:raise ValueError()
+            size=int(self.headers["Content-Length"])
+            if not 0<size<=4096:raise ValueError()
+            body=self.rfile.read(size)
+            if len(body)!=size:raise ValueError()
+            fields=parse_qs(body.decode("utf-8"),strict_parsing=True,keep_blank_values=True,max_num_fields=8)
+            if any(len(v)!=1 for v in fields.values()):raise ValueError()
+            from panel_state import save
+            save({k:v[0] for k,v in fields.items()})
+        except (ValueError,TypeError,UnicodeError):
+            return self.send_payload(400,"Invalid diagnostic settings")
+        except BridgeError as exc:
+            code=str(exc)
+            if not re.fullmatch(r"[A-Z_]{1,80}",code):code="PANEL_SAVE_UNVERIFIED"
+            return self.send_payload(409,code)
+        return self.send_payload(200,'<!doctype html><meta charset="utf-8"><p>Diagnostics saved locally. No restart or credential change.</p><a href="./#local-diagnostics">Return to Control Panel</a>',"text/html; charset=utf-8")
 
     def do_permissions(self):
         if self.client_address[0]!=INGRESS_IP or self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/x-www-form-urlencoded":

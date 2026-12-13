@@ -182,8 +182,12 @@ def dispatch(message, settings, state_reader=entity_state, status_reader=connect
         try:
             if name == "bridge_status" and not args:
                 status = status_reader()
-                result = tool_result({"bridge_version": VERSION, "connected": status["connected"],
-                                      "mode": settings["provider"], "writes_enabled": bool(settings.get("writes_enabled"))})
+                value = {"bridge_version": VERSION, "connected": status["connected"],
+                         "mode": settings["provider"], "writes_enabled": bool(settings.get("writes_enabled"))}
+                from panel_state import shared
+                diagnostics=shared(settings)
+                if diagnostics is not None:value["local_diagnostics"]=diagnostics
+                result=tool_result(value)
             elif name == "bridge_list_entities" and not args:
                 result = tool_result({"entities": sorted(settings["entities"])})
             elif name == "bridge_get_state" and set(args) == {"entity_id"}:
