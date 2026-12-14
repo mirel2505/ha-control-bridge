@@ -252,3 +252,42 @@ class TapCardNativeSupportTests(unittest.TestCase):
         self.assertFalse(p.card_valid({"type":"sensor","entity":"sensor.x","tap_action":{"action":"none"}}))
         raw={"views":[{"cards":[{"type":"sensor","entity":"sensor.x"}]}]}
         with self.assertRaises(BridgeError):p.node(raw,["views",0,"cards",0,"tap_action"])
+
+class DashboardStructureTests(unittest.TestCase):
+    def make_op(self,raw,edit,result=None):
+        request={"expected_sha256":p.digest(raw),"edits":[edit]}
+        if result is not None:request["result_sha256"]=result
+        return {"action":"dashboard_patch","target":"dashboard-acasa","configuration":json.dumps(request)}
+    def test_view_and_section_exact_inverse(self):
+        raw={"views":[{"title":"Home","path":"home","type":"masonry","cards":[{"type":"tile","entity":"sensor.x","card_mod":{"style":"opaque"}}]}]}
+        original=copy.deepcopy(raw)
+        view={"title":"Rooms","path":"rooms","type":"sections","max_columns":3,"sections":[]}
+        op=self.make_op(raw,{"path":["views"],"index":1,"view":view})
+        prior,wanted=p.prior_and_desired(op,raw)
+        self.assertEqual(raw,original)
+        self.assertEqual(wanted["views"][1],view)
+        section={"type":"grid","column_span":2,"cards":[{"type":"tile","entity":"sensor.x"}]}
+        path=["views",1,"sections"]
+        op=self.make_op(wanted,{"path":path,"index":0,"section":section})
+        prior2,expanded=p.prior_and_desired(op,wanted)
+        changed={**section,"column_span":1}
+        op=self.make_op(expanded,{"path":path,"index":0,"replace_section":changed})
+        old,modified=p.prior_and_desired(op,expanded)
+        self.assertEqual(old["values"][0]["section"],section)
+        inv=self.make_op(modified,{"path":path,"index":0,"replace_section":section},p.digest(expanded))
+        self.assertEqual(p.prior_and_desired(inv,modified)[1],expanded)
+        inv=self.make_op(expanded,{"path":path,"index":0,"delete_section":True},prior2["sha256"])
+        self.assertEqual(p.prior_and_desired(inv,expanded)[1],wanted)
+        inv=self.make_op(wanted,{"path":["views"],"index":1,"delete_view":True},prior["sha256"])
+        self.assertEqual(p.prior_and_desired(inv,wanted)[1],original)
+    def test_refuses_unsafe_views_and_sections(self):
+        view={"title":"Room","path":"room","type":"masonry","cards":[]}
+        raw={"views":[view]}
+        for edit in ({"path":["views"],"index":0,"delete_view":True},{"path":["views"],"index":1,"view":view},{"path":["views"],"index":0,"replace_view":{**view,"path":"other"}},{"path":["views",0,"cards"],"index":0,"section":{"type":"grid","cards":[]}}):
+            with self.assertRaises(BridgeError):p.prior_and_desired(self.make_op(raw,edit),raw)
+        for bad in ({**view,"path":"1"},{**view,"theme":"unknown"},{**view,"visible":[{"user":"private"}]},{**view,"type":"panel"}):
+            self.assertFalse(p.view_valid(bad))
+        legacy={"views":[{"title":"Home","cards":[]},view]}
+        with self.assertRaises(BridgeError):p.prior_and_desired(self.make_op(legacy,{"path":["views"],"index":0,"view":{**view,"path":"new"}}),legacy)
+        sections={"views":[{"title":"Rooms","path":"rooms","type":"sections","max_columns":2,"sections":[]}]}
+        with self.assertRaises(BridgeError):p.prior_and_desired(self.make_op(sections,{"path":["views",0,"sections"],"index":0,"section":{"type":"grid","column_span":3,"cards":[]}}),sections)
