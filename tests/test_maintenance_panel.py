@@ -38,3 +38,16 @@ class MaintenancePanelTests(unittest.TestCase):
             page=bridge.render({"maintenance":["invalid"]},"fixture")
             self.assertIn('id="maintenance" open>',page)
             reader.assert_not_called()
+
+    def test_apps_maintenance_counts_and_unverified_health(self):
+        raw={"dataset":"maintenance_audit","filtered":True,"scope":"native_maintenance_metadata","result":{"category":"apps","total":2,"counts":{"started":1,"stopped":0,"transitioning":0,"error":1,"unverified":0},"updates":{"available":1,"not_available":0,"unverified":1},"management":{"system_managed":0,"user_managed":1,"unverified":1},"health_verified":False,"operation_verified":False}}
+        reader=Mock(return_value=raw)
+        result=render_maintenance({"maintenance":["apps"]},reader)
+        reader.assert_called_once_with("apps")
+        self.assertIn("Aplicații · 2",result)
+        self.assertIn("nu confirmă sănătatea",result)
+        raw["result"]["operation_verified"]=True
+        self.assertIn('role="alert"',render_maintenance({"maintenance":["apps"]},reader))
+        raw["result"]["operation_verified"]=False
+        raw["result"]["updates"]["available"]=2
+        self.assertIn('role="alert"',render_maintenance({"maintenance":["apps"]},reader))
