@@ -8,7 +8,18 @@ from bridge import BridgeError
 from extended_read import safe_text, REDACTED, SECRET, ATTR_KEYS
 from helper_operations import pairs
 
-FIELDS={"title","name","heading","icon","entity","primary","secondary","icon_color","layout","fill_container","multiline_secondary","columns","square","tap_action","card_mod"}
+DISPLAY_FIELDS={
+    "show_name":{"glance"},"show_icon":{"glance"},"show_state":{"glance"},
+    "show_names":{"history-graph"},"label_position":{"history-graph"},
+    "logarithmic_scale":{"history-graph"},"fit_y_data":{"history-graph"},"expand_legend":{"history-graph"},
+    "min_y_axis":{"history-graph"},"max_y_axis":{"history-graph"},
+    "hours_to_show":{"history-graph","sensor"},"detail":{"sensor"},"graph":{"sensor"},
+    "min":{"gauge"},"max":{"gauge"},"needle":{"gauge"},"severity":{"gauge"},
+    "limits":{"sensor"},"color":{"sensor","tile","glance"},
+    "show_entity_picture":{"tile"},"hide_state":{"tile"},"vertical":{"tile"},
+    "state_color":{"entity","entities"},"show_header_toggle":{"entities"},
+}
+FIELDS={"title","name","heading","icon","entity","primary","secondary","icon_color","layout","fill_container","multiline_secondary","columns","square","tap_action","card_mod"}|set(DISPLAY_FIELDS)
 MUSHROOM={"custom:mushroom-template-card","custom:mushroom-legacy-template-card","custom:mushroom-entity-card","custom:mushroom-light-card","custom:mushroom-climate-card","custom:mushroom-number-card","custom:mushroom-fan-card","custom:mushroom-cover-card","custom:mushroom-select-card"}
 TEMPLATE_CARDS={"custom:mushroom-template-card","custom:mushroom-legacy-template-card"}
 ENTITY=re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}\Z")
@@ -93,7 +104,36 @@ def safe_card_mod(v):
             seen.add(k)
     return bool(selectors)
 
+def display_value(field,v):
+    if field in ("min","max","min_y_axis","max_y_axis"):return card_numeric(v)
+    if field=="hours_to_show":return type(v) is int and 1<=v<=720
+    if field=="detail":return type(v) is int and v in (1,2)
+    if field=="graph":return isinstance(v,str) and v in ("none","line")
+    if field=="label_position":return isinstance(v,str) and v in ("side","below")
+    if field=="color":return isinstance(v,str) and re.fullmatch(r"(?:#[0-9a-fA-F]{6}|[a-z][a-z0-9_-]{0,39})",v) is not None and not SECRET.search(v)
+    if field=="limits":
+        return isinstance(v,dict) and bool(v) and not set(v)-{"min","max"} and all(card_numeric(x) for x in v.values()) and ("min" not in v or "max" not in v or v["min"]<v["max"])
+    if field=="severity":
+        return isinstance(v,dict) and set(v)=={"green","yellow","red"} and all(type(x) is int and card_numeric(x) for x in v.values()) and len(set(v.values()))==3
+    return field in DISPLAY_FIELDS and type(v) is bool
+
+def display_consistent(card,fields):
+    kind=card.get("type")
+    if kind=="gauge" and fields&{"min","max","severity"}:
+        lo,hi=card.get("min",0),card.get("max",100)
+        if not card_numeric(lo) or not card_numeric(hi) or lo>=hi:return False
+        if "severity" in card:
+            if "segments" in card or not display_value("severity",card["severity"]) or any(not lo<=v<=hi for v in card["severity"].values()):return False
+    if kind=="history-graph" and fields&{"min_y_axis","max_y_axis","logarithmic_scale"}:
+        lo,hi=card.get("min_y_axis"),card.get("max_y_axis")
+        if "min_y_axis" in card and not card_numeric(lo) or "max_y_axis" in card and not card_numeric(hi):return False
+        if lo is not None and hi is not None and lo>=hi:return False
+        log=card.get("logarithmic_scale",False)
+        if type(log) is not bool or log and any(v is not None and v<=0 for v in (lo,hi)):return False
+    return True
+
 def value_valid(field,v):
+    if field in DISPLAY_FIELDS:return display_value(field,v)
     if field=="card_mod":return safe_card_mod(v)
     if field=="tap_action":return safe_tap(v)
     if field in ("title","name","heading"):return text(v)
@@ -127,6 +167,8 @@ TAP_CARDS={"tile","entity","custom:mushroom-entity-card","custom:mushroom-templa
 for kind in TAP_CARDS & CARD_FIELDS.keys():CARD_FIELDS[kind].add("tap_action")
 MOD_CARDS={"tile","entity","sensor","gauge","history-graph","glance","entities","custom:mushroom-entity-card","custom:mushroom-template-card"}
 for kind in MOD_CARDS: CARD_FIELDS[kind].add("card_mod")
+for field,kinds in DISPLAY_FIELDS.items():
+    for kind in kinds:CARD_FIELDS[kind].add(field)
 CARD_LISTS={"entities","glance","history-graph"}
 
 def card_plain(v):
@@ -171,7 +213,7 @@ def card_valid(card,depth=0):
         elif k=="detail":
             if type(v) is not int or v not in (1,2):return False
         elif k=="graph":
-            if v!="line":return False
+            if not display_value(k,v):return False
         elif k=="label_position":
             if v not in ("side","below"):return False
         elif k in CARD_BOOLEANS or k in ("show_name","show_icon","show_state","show_names","logarithmic_scale","fit_y_data","expand_legend","needle"):
@@ -179,8 +221,7 @@ def card_valid(card,depth=0):
         elif k in ("title","name","primary","secondary"):
             if not (card_plain(v) or k in ("primary","secondary") and template(v)):return False
         elif not value_valid(k,v):return False
-    if kind=="gauge" and card.get("min",0)>=card.get("max",100):return False
-    if "min_y_axis" in card and "max_y_axis" in card and card["min_y_axis"]>=card["max_y_axis"]:return False
+    if not display_consistent(card,set(card)|({"min","max"} if kind=="gauge" else set())):return False
     return len(json.dumps(card,ensure_ascii=True,separators=(",",":")))<=600
 
 def view_path(v):
@@ -261,6 +302,7 @@ def patch_request(op):
             continue
         if set(edit) not in ({"path","value"},{"path","remove"}):fail()
         path=path_valid(edit["path"])
+        if path[-1] in DISPLAY_FIELDS and "expected_sha256" not in v:fail()
         k=tuple(path)
         if k in seen:fail()
         if "remove" in edit:
@@ -316,10 +358,11 @@ def node(raw,path):
     current=parent_node(raw,path[:-1])
     field=path[-1];card=current.get("type")
     if not isinstance(card,str):card=None
+    if field in DISPLAY_FIELDS and card not in DISPLAY_FIELDS[field]:fail("DASHBOARD_FIELD_UNSUPPORTED")
     if field in ("primary","secondary") and card not in TEMPLATE_CARDS:fail()
     if field in ("icon_color","layout","fill_container","multiline_secondary") and card not in MUSHROOM:fail()
     if field=="entity" and card not in MUSHROOM|{"entity","sensor","tile"}:fail()
-    if field in ("columns","square") and card!="grid":fail()
+    if field=="columns" and card not in ("grid","glance") or field=="square" and card!="grid":fail()
     if field=="heading" and card!="heading":fail()
     if field=="tap_action" and (card not in TAP_CARDS or not entity(current.get("entity"))):fail("DASHBOARD_FIELD_UNSUPPORTED")
     # Existing custom cards may use Card Mod's documented top-level
@@ -338,6 +381,7 @@ def prior_and_desired(op,raw):
     request=patch_request(op)
     if "expected_sha256" in request and request["expected_sha256"]!=prior["sha256"]:fail("STATE_CHANGED")
     wanted=copy.deepcopy(raw)
+    touched={}
     for edit in request["edits"]:
         path=edit["path"]
         kind=structural_kind(edit)
@@ -379,6 +423,7 @@ def prior_and_desired(op,raw):
             array_at(wanted,path)[:]=[copy.deepcopy(original[i]) for i in order]
             continue
         field=path[-1];original=node(raw,path)
+        if field in DISPLAY_FIELDS:touched.setdefault(tuple(path[:-1]),set()).add(field)
         present=field in original
         if present and not value_valid(field,original[field]):fail("DASHBOARD_FIELD_UNSUPPORTED")
         prior["values"].append({"path":path,"present":present,**({"value":original[field]} if present else {})})
@@ -386,6 +431,8 @@ def prior_and_desired(op,raw):
             if not present:fail("STATE_CHANGED")
             del node(wanted,path)[field]
         else:node(wanted,path)[field]=edit["value"]
+    for path,fields in touched.items():
+        if not display_consistent(parent_node(raw,list(path)),fields) or not display_consistent(parent_node(wanted,list(path)),fields):fail("DASHBOARD_FIELD_UNSUPPORTED")
     if len(json.dumps(prior,ensure_ascii=True,separators=(",",":")))>2000:fail()
     wanted_hash=digest(wanted)
     if wanted_hash==prior["sha256"]:fail("CONFIG_NO_CHANGE")
@@ -423,7 +470,7 @@ def verify(op,evidence,ws):
             if path[-1] in n:fail("WRITE_UNVERIFIED")
             values.append({"path":path,"present":False})
         else:
-            if path[-1] not in n or n[path[-1]]!=edit["value"]:fail("WRITE_UNVERIFIED")
+            if path[-1] not in n or digest(n[path[-1]])!=digest(edit["value"]):fail("WRITE_UNVERIFIED")
             values.append({"path":path,"value":n[path[-1]]})
     return {"sha256":expected,"values":values}
 def dispatch(op,prior,ws,receipt,retry):
