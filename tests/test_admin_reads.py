@@ -66,6 +66,20 @@ class AdminTests(unittest.TestCase):
         self.assertNotEqual(other["configuration_sha256"],original)
         self.assertNotIn("changed",json.dumps(other))
         with self.assertRaises(BridgeError):admin_read(SETTINGS,{"dataset":"dashboard_config","dashboard":"../../test"},ws)
+    def test_typed_popup_discovery_filters_action_and_opaque_fields(self):
+        content={"type":"vertical-stack","cards":[{"type":"custom:mushroom-template-card","primary":"Private content","entity":"sensor.demo","card_mod":{"style":"synthetic-private"}}]}
+        card={"type":"tile","tap_action":{"action":"fire-dom-event","browser_mod":{"service":"browser_mod.popup","data":{"content":content,"secret":"synthetic-secret"}}}}
+        wrong={"type":"tile","tap_action":{"action":"fire-dom-event","browser_mod":{"service":"browser_mod.close_popup","data":{"content":content}}}}
+        raw={"views":[{"sections":[{"cards":[card,wrong]}]}]}
+        result=admin_read(SETTINGS,{"dataset":"dashboard_config","dashboard":"dashboard-demo"},Mock(return_value=raw))
+        self.assertEqual(result["popup_layouts"],{"scope":"typed_tap_action_popup","items":[{"path":["views",0,"sections",0,"cards",0,"popup"],"content":{"type":"vertical-stack","cards":[{"type":"custom:mushroom-template-card","entity":"sensor.demo"}]}}],"truncated":False})
+        self.assertNotIn("synthetic-private",json.dumps(result))
+        self.assertNotIn("synthetic-secret",json.dumps(result))
+        raw={"views":[{"cards":[card for _ in range(17)]}]}
+        result=admin_read(SETTINGS,{"dataset":"dashboard_config","dashboard":"dashboard-demo"},Mock(return_value=raw))
+        self.assertEqual(len(result["popup_layouts"]["items"]),16)
+        self.assertTrue(result["popup_layouts"]["truncated"])
+
     def test_supervisor_and_backup_metadata(self):
         for dataset,path in SUPERVISOR.items():
             data={"addons":[{"slug":"demo_app","name":"Demo","watchdog":True,"options":{"token":"synthetic"}}]} if dataset=="apps" else {"version":"2026.12.1","cpu_percent":5.5,"token":"synthetic"}

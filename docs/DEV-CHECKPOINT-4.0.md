@@ -28,3 +28,6 @@ Hash-bound replace_card at same index, same count, requires complete old and new
 
 ## B7b — typed Browser Mod popup content path
 Dashboard scalar/structural patch paths accept virtual popup hop after an indexed card. Only existing tap_action.action=fire-dom-event and browser_mod.service=browser_mod.popup with object data.content/type qualify. Allows bounded existing scalar edits and eligible card-array operations inside popup content, retains entire opaque action/CSS/other fields and original hash/approval/rollback. No arbitrary object traversal, service rewrites, CSS/JS editing or alternative Browser Mod syntaxes. Discovery of popup content paths through read projection still pending. Python tests staged, not run.
+
+## B7c — typed popup discovery on dashboard reads
+Optional popup_layouts projection with explicit typed_tap_action_popup scope, path plus same filtered content projection, max 16 items, 1500 projection nodes, 3000 visited nodes, explicit truncated indicator. Only supported Browser Mod tap_action syntax, no raw action/CSS/secret data. Old dashboard result and full-config hash retained. Python tests staged, not run; no deployment.

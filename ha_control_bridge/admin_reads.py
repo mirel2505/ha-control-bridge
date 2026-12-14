@@ -96,6 +96,46 @@ def dashboard_projection(value,depth=0,budget=None):
         return {k:dashboard_projection(v,depth+1,budget) for k,v in value.items() if k in DASH_FIELDS}
     return scalar(value)
 
+def dashboard_popup_layouts(raw):
+    """Bounded discovery of only the typed popup syntax the patch adapter knows."""
+    from dashboard_patch import parent_path_valid, popup_content
+    items=[]
+    budget=[1500]
+    visited=0
+    truncated=False
+    def walk(node,path):
+        nonlocal visited,truncated
+        if not isinstance(node,dict):return
+        if visited>=3000 or len(path)>14:
+            truncated=True
+            return
+        visited+=1
+        if len(path)>=2 and path[-2]=="cards":
+            try:content=popup_content(node)
+            except BridgeError:content=None
+            if content is not None:
+                popup_path=path+["popup"]
+                if len(items)>=16 or not parent_path_valid(popup_path):
+                    truncated=True
+                else:
+                    try:
+                        projected=dashboard_projection(content,budget=budget)
+                    except BridgeError:truncated=True
+                    else:
+                        items.append({"path":popup_path,"content":projected})
+                        walk(content,popup_path)
+        for key in (("views",) if not path else ("cards","sections","badges")):
+            children=node.get(key)
+            if not isinstance(children,list):continue
+            if len(children)>1000:truncated=True
+            for i,child in enumerate(children[:1000]):
+                if visited>=3000:
+                    truncated=True
+                    break
+                walk(child,path+[key,i])
+    walk(raw,[])
+    return {"scope":"typed_tap_action_popup","items":items,"truncated":truncated}
+
 def filtered_tree(value,fields,depth=0,budget=None,scene_entities=False):
     if budget is None:budget=[6000]
     budget[0]-=1
@@ -707,6 +747,7 @@ def admin_read(settings,args,ws=local_ws,read=request):
         from dashboard_patch import digest
         try:result["configuration_sha256"]=digest(data)
         except BridgeError:pass
+        result["popup_layouts"]=dashboard_popup_layouts(data)
         return result
     if dataset in SUPERVISOR:
         data=response_data(ws("supervisor/api",{"endpoint":SUPERVISOR[dataset],"method":"get"}))
