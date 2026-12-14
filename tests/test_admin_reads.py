@@ -270,3 +270,10 @@ class NativeRegistryIdentityTests(unittest.TestCase):
         self.assertEqual(devices["items"][0]["id"],did)
         self.assertEqual(devices["items"][0]["config_entries"],[eid])
         self.assertNotIn("synthetic-private",json.dumps(devices))
+
+
+class NestedPresentationProjectionTests(unittest.TestCase):
+    def test_filtered_leaf_projection_does_not_emit_opaque_values(self):
+        from admin_reads import dashboard_projection
+        raw={"type":"custom:future-card","display_options":{"font_size":12,"layout_options":{"color":"red","opaque":"synthetic-private"},"token":"synthetic-private","values":[1,{"token":"synthetic-private"}]}}
+        self.assertEqual(dashboard_projection(raw),{"type":"custom:future-card","display_options":{"font_size":12,"layout_options":{"color":"red"}}})

@@ -371,3 +371,26 @@ class GenericPresentationTests(unittest.TestCase):
             self.assertFalse(visual_field(field))
         for value in ({"action":"toggle"},{"color":"https://example.org"},{"font_size":True,"token":1},{"color":"{{ x }}"},{"values":[1]*9}):
             self.assertFalse(visual_value(value))
+
+
+class NestedPresentationTests(unittest.TestCase):
+    def test_exact_leaf_keeps_opaque_siblings_and_inverse(self):
+        raw={"views":[{"cards":[{"type":"custom:future-card","display_options":{"font_size":12,"layout_options":{"color":"red","opaque":"synthetic-private"},"unknown":{"token":"synthetic-private"}}}]}]}
+        path=["views",0,"cards",0,"display_options","layout_options","color"]
+        op={"action":"dashboard_patch","target":"dashboard-acasa","configuration":json.dumps({"expected_sha256":p.digest(raw),"edits":[{"path":path,"value":"blue"}]})}
+        prior,wanted=p.prior_and_desired(op,raw)
+        expected=copy.deepcopy(raw);expected["views"][0]["cards"][0]["display_options"]["layout_options"]["color"]="blue"
+        self.assertEqual(wanted,expected)
+        self.assertNotIn("synthetic-private",json.dumps(prior))
+        undo={**op,"configuration":json.dumps({"expected_sha256":p.digest(wanted),"result_sha256":prior["sha256"],"edits":[{"path":path,"value":prior["values"][0]["value"]}]})}
+        self.assertEqual(p.prior_and_desired(undo,wanted)[1],raw)
+        for edit in ({"path":path,"value":1},{"path":path[:-1]+["width"],"value":1},{"path":path,"remove":True},{"path":path[:-1]+["opaque"],"value":"none"}):
+            with self.assertRaises(BridgeError):p.prior_and_desired({**op,"configuration":json.dumps({"expected_sha256":p.digest(raw),"edits":[edit]})},raw)
+        with self.assertRaises(BridgeError):p.prior_and_desired(op,wanted)
+        native=copy.deepcopy(raw);native["views"][0]["cards"][0]["type"]="tile"
+        with self.assertRaises(BridgeError):p.prior_and_desired({**op,"configuration":json.dumps({"expected_sha256":p.digest(native),"edits":[{"path":path,"value":"blue"}]})},native)
+    def test_nested_hash_overlap_and_paths(self):
+        prefix=["views",0,"cards",0,"appearance"]
+        for edits in ([{"path":prefix+["width"],"value":12},{"path":prefix,"value":{"width":11}}],[{"path":prefix+["token"],"value":"none"}],[{"path":prefix+["width"],"value":{"width":10}}],[{"path":prefix+["values",0],"value":1}]):
+            with self.assertRaises(BridgeError):p.patch_request({"configuration":json.dumps({"expected_sha256":"a"*64,"edits":edits})})
+        with self.assertRaises(BridgeError):p.patch_request({"configuration":json.dumps({"edits":[{"path":prefix+["width"],"value":12}]})})

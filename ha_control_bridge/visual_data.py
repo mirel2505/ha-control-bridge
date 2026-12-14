@@ -64,3 +64,33 @@ def compatible_visual_blocks(before,after):
     if before is None or after is None:return False
     a,ai=before;b,bi=after
     return ai==bi and list(a)==list(b) and all(type(a[k]) is type(b[k]) for k in a)
+
+
+# Exact leaf editing is confined to these existing presentation maps.
+LEAF_ROOTS=frozenset(("appearance","visual_options","display_options","layout_options","chart_options","font_options","label_options"))
+def visual_inner(k):
+    return isinstance(k,str) and (k in INNER or visual_field(k)) and not BLOCKED.search(k)
+
+def visual_leaf_path(path):
+    return isinstance(path,list) and 2<=len(path)<=4 and isinstance(path[0],str) and path[0] in LEAF_ROOTS and all(visual_inner(k) for k in path[1:])
+
+def visual_leaf_value(value):
+    return type(value) in (bool,int,str) and visual_value(value)
+
+def visual_partial(value):
+    """Filtered map of eligible leaves; never project opaque siblings or arrays."""
+    budget=[48]
+    def walk(v,depth):
+        budget[0]-=1
+        if budget[0]<0 or depth>3:return None
+        if visual_leaf_value(v):return v
+        if not isinstance(v,dict) or not 1<=len(v)<=12:return None
+        result={}
+        for k,x in v.items():
+            if not visual_inner(k):continue
+            child=walk(x,depth+1)
+            if child is not None:result[k]=child
+        return result or None
+    if not isinstance(value,dict):return None
+    result=walk(value,0)
+    return result if budget[0]>=0 and result is not None and visual_value(result) else None

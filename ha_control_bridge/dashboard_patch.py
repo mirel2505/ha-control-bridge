@@ -7,7 +7,7 @@ import unicodedata
 from bridge import BridgeError
 from extended_read import safe_text, REDACTED, SECRET, ATTR_KEYS
 from helper_operations import pairs
-from visual_data import visual_field, visual_value, custom_kind
+from visual_data import visual_field, visual_value, custom_kind, visual_leaf_path, visual_leaf_value
 
 DISPLAY_FIELDS={
     "show_name":{"glance"},"show_icon":{"glance"},"show_state":{"glance"},
@@ -54,7 +54,15 @@ def parent_path_valid(path):
         i+=2
     return True
 
+def nested_path(path):
+    if not isinstance(path,list) or not 6<=len(path)<=15:return None
+    for count in range(2,5):
+        prefix,suffix=path[:-count],path[-count:]
+        if len(prefix)>=4 and (prefix[-1]=="popup" or prefix[-2] in ("cards","badges")) and parent_path_valid(prefix) and visual_leaf_path(suffix):return prefix,suffix
+    return None
+
 def path_valid(path):
+    if nested_path(path) is not None:return path
     if not isinstance(path,list) or not 3<=len(path)<=15 or not isinstance(path[-1],str) or (path[-1] not in FIELDS and not visual_field(path[-1])) or not parent_path_valid(path[:-1]):fail()
     return path
 
@@ -304,12 +312,13 @@ def patch_request(op):
             continue
         if set(edit) not in ({"path","value"},{"path","remove"}):fail()
         path=path_valid(edit["path"])
-        if (path[-1] in DISPLAY_FIELDS or visual_field(path[-1])) and "expected_sha256" not in v:fail()
+        nested=nested_path(path) is not None
+        if (nested or path[-1] in DISPLAY_FIELDS or visual_field(path[-1])) and "expected_sha256" not in v:fail()
         k=tuple(path)
-        if k in seen:fail()
+        if any(k[:len(old)]==old or old[:len(k)]==k for old in seen):fail()
         if "remove" in edit:
-            if edit["remove"] is not True or "expected_sha256" not in v or "result_sha256" not in v:fail()
-        elif not value_valid(path[-1],edit["value"]):fail()
+            if nested or edit["remove"] is not True or "expected_sha256" not in v or "result_sha256" not in v:fail()
+        elif not (visual_leaf_value(edit["value"]) if nested else value_valid(path[-1],edit["value"])):fail()
         seen.add(k)
     return v
 
@@ -357,6 +366,16 @@ def parent_node(raw,path):
     return current
 
 def node(raw,path):
+    nested=nested_path(path)
+    if nested is not None:
+        prefix,suffix=nested
+        current=parent_node(raw,prefix)
+        if not custom_kind(current.get("type")):fail("DASHBOARD_FIELD_UNSUPPORTED")
+        for key in suffix[:-1]:
+            if not isinstance(current,dict) or not isinstance(current.get(key),dict):fail("DASHBOARD_FIELD_UNSUPPORTED")
+            current=current[key]
+        if suffix[-1] not in current or not visual_leaf_value(current[suffix[-1]]):fail("DASHBOARD_FIELD_UNSUPPORTED")
+        return current
     current=parent_node(raw,path[:-1])
     field=path[-1];card=current.get("type")
     if not isinstance(card,str):card=None
@@ -429,11 +448,11 @@ def prior_and_desired(op,raw):
             prior["values"].append({"path":path,"present":True,"order":inverse_order(order)})
             array_at(wanted,path)[:]=[copy.deepcopy(original[i]) for i in order]
             continue
-        field=path[-1];original=node(raw,path)
-        if field in DISPLAY_FIELDS:touched.setdefault(tuple(path[:-1]),set()).add(field)
+        field=path[-1];original=node(raw,path);nested=nested_path(path) is not None
+        if not nested and field in DISPLAY_FIELDS:touched.setdefault(tuple(path[:-1]),set()).add(field)
         present=field in original
-        if present and not value_valid(field,original[field]):fail("DASHBOARD_FIELD_UNSUPPORTED")
-        if field not in FIELDS and present and "value" in edit and type(original[field]) is not type(edit["value"]):fail("DASHBOARD_FIELD_UNSUPPORTED")
+        if nested and not present or present and not (visual_leaf_value(original[field]) if nested else value_valid(field,original[field])):fail("DASHBOARD_FIELD_UNSUPPORTED")
+        if (nested or field not in FIELDS) and present and "value" in edit and type(original[field]) is not type(edit["value"]):fail("DASHBOARD_FIELD_UNSUPPORTED")
         prior["values"].append({"path":path,"present":present,**({"value":original[field]} if present else {})})
         if "remove" in edit:
             if not present:fail("STATE_CHANGED")

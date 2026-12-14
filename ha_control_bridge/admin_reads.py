@@ -99,7 +99,7 @@ def dashboard_projection(value,depth=0,budget=None):
         # Only the exact read-only card action is disclosed. Never expose
         # service data, navigation paths or custom event payloads.
         from dashboard_patch import safe_tap,safe_card_mod,DISPLAY_FIELDS,FIELDS,display_value
-        from visual_data import visual_field,visual_value,custom_kind
+        from visual_data import visual_field,visual_value,custom_kind,LEAF_ROOTS,visual_partial
         kind=value.get("type")
         if isinstance(kind,str):
             for field,kinds in DISPLAY_FIELDS.items():
@@ -113,8 +113,12 @@ def dashboard_projection(value,depth=0,budget=None):
                 if field in result or not visual_field(field):continue
                 if field in DISPLAY_FIELDS:
                     if not display_value(field,option):continue
-                elif field in FIELDS or not visual_value(option):continue
-                # The shared grammar bounds the complete subtree to 48 nodes.
+                elif field in FIELDS:continue
+                elif not visual_value(option):
+                    if field not in LEAF_ROOTS:continue
+                    option=visual_partial(option)
+                    if option is None:continue
+                # The shared grammar bounds the complete or filtered subtree to 48 nodes.
                 budget[0]-=48
                 if budget[0]<0 or depth+4>18:raise BridgeError("RESPONSE_TOO_LARGE")
                 result[field]=option
