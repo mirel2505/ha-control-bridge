@@ -62,25 +62,36 @@ def safe_tap(v):
     return isinstance(v,dict) and set(v)=={"action"} and isinstance(v["action"],str) and v["action"] in ("more-info","none")
 
 # Only literal cosmetic declarations from a bounded CSS grammar.
-# No selectors beyond ha-card, templates, URLs, functions or nested rules.
+# Only ha-card / :host selectors, no templates, URLs, functions or nesting.
 def safe_card_mod(v):
-    if not isinstance(v,dict) or set(v)!={"style"} or not isinstance(v["style"],str) or len(v["style"])>180:return False
-    m=re.fullmatch(r"ha-card *\{ *([^{}]+) *\}",v["style"])
-    if not m:return False
-    rules=m[1].strip(" ").split(";")
-    if len(rules)<2 or rules[-1].strip(" ") or len(rules)>4:return False
-    seen=set()
-    for rule in rules[:-1]:
-        k,sep,x=rule.strip(" ").partition(":")
-        k=k.strip(" ");x=x.strip(" ")
-        if not sep or k in seen:return False
-        if k=="border-radius":
-            if not re.fullmatch(r"(?:0|[1-9]|[1-3][0-9]|40)px",x):return False
-        elif k in ("border-color","background-color","color"):
-            if not re.fullmatch(r"#[0-9a-fA-F]{6}",x):return False
-        else:return False
-        seen.add(k)
-    return True
+    if not isinstance(v,dict) or set(v)!={"style"} or not isinstance(v["style"],str) or not 1<=len(v["style"])<=360:return False
+    style=v["style"]
+    if re.search(r"[^\x20-\x7e\n\r\t]",style):return False
+    pattern=re.compile(r"[ \n\r\t]*(ha-card|:host) *\{([^{}]+)\}")
+    offset=0;selectors=set()
+    while offset<len(style):
+        if not style[offset:].strip(" \n\r\t"):break
+        m=pattern.match(style,offset)
+        if not m or m[1] in selectors or len(selectors)>=2:return False
+        selectors.add(m[1]);offset=m.end()
+        rules=m[2].strip(" \n\r\t").split(";")
+        if not 2<=len(rules)<=7 or rules[-1].strip(" \n\r\t"):return False
+        seen=set()
+        for rule in rules[:-1]:
+            k,sep,x=rule.strip(" \n\r\t").partition(":")
+            k=k.strip(" ");x=x.strip(" ")
+            if not sep or k in seen:return False
+            if k in ("border-radius","padding"):
+                if not re.fullmatch(r"(?:0|[1-9]|[1-3][0-9]|40)px",x):return False
+            elif k=="border-width":
+                if not re.fullmatch(r"[0-5]px",x):return False
+            elif k=="border-style":
+                if x not in ("solid","dashed","dotted","none"):return False
+            elif k in ("border-color","background-color","color"):
+                if not re.fullmatch(r"#[0-9a-fA-F]{6}",x):return False
+            else:return False
+            seen.add(k)
+    return bool(selectors)
 
 def value_valid(field,v):
     if field=="card_mod":return safe_card_mod(v)
@@ -114,7 +125,7 @@ CARD_CONTAINERS={"vertical-stack","horizontal-stack","grid"}
 # Only card types with confirmed configurable native/custom tap handlers.
 TAP_CARDS={"tile","entity","custom:mushroom-entity-card","custom:mushroom-template-card","custom:mushroom-legacy-template-card"}
 for kind in TAP_CARDS & CARD_FIELDS.keys():CARD_FIELDS[kind].add("tap_action")
-MOD_CARDS={"tile","entity","sensor","gauge","history-graph","glance","entities"}
+MOD_CARDS={"tile","entity","sensor","gauge","history-graph","glance","entities","custom:mushroom-entity-card","custom:mushroom-template-card"}
 for kind in MOD_CARDS: CARD_FIELDS[kind].add("card_mod")
 CARD_LISTS={"entities","glance","history-graph"}
 
