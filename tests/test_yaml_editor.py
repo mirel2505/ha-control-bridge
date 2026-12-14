@@ -25,6 +25,26 @@ class YamlEditorTests(unittest.TestCase):
     def op(self):
         before=y.read_exact(self.settings,"configuration.yaml",self.root)
         return y.operation(self.settings,{"path":"configuration.yaml","sha256":before["sha256"],"content":"demo:\n  value: 2\n"},self.root)
+
+    def test_visual_block_exact_patch_inverse(self):
+        raw=b'card:\n  appearance:\n    visible: true\n    color: "#123456"\n    width: 10\n  other: !secret keep\n'
+        path=["card","appearance"]
+        p={"node_path":path,"value":'visible: false\n    color: "#abcdef"\n    width: 20'}
+        wanted,receipt=y.scalar_patch(raw,p)
+        self.assertEqual(wanted,raw.replace(b'visible: true\n    color: "#123456"\n    width: 10',p["value"].encode()))
+        self.assertTrue(y.valid_patch(receipt,True))
+        self.assertEqual(y.scalar_patch(wanted,y.patch_request(receipt,True))[0],raw)
+
+    def test_visual_block_rejects_opaque_changed_shape_and_style(self):
+        raw=b'appearance:\n  visible: true\n  width: 10\nnext: 1\n'
+        path=["appearance"]
+        for value in ('visible: false\n  width: true','width: 20\n  visible: false','visible: false\n  height: 20','visible: false\n    width: 20','visible: false\n  width: 20 # comment','visible: false\n  width: 20\n  token: "none"','{"visible":false,"width":20}'):
+            with self.subTest(value=value),self.assertRaises(BridgeError):
+                y.scalar_patch(raw,{"node_path":path,"value":value})
+        for prior in (b'appearance:\n  visible: true # retain\n  width: 10\n',b'appearance:\n  visible: true\n  width: 10\n  token: !secret value\n',b'appearance:\n  visible: true\n  visible: false\n  width: 10\n',b'appearance: {visible: true, width: 10}\n'):
+            with self.subTest(prior=prior),self.assertRaises(BridgeError):
+                y.scalar_patch(prior,{"node_path":path,"value":"visible: false\n  width: 20"})
+
     def test_explicit_raw_read_does_not_grant_write(self):
         raw={"remote_enabled":True,"remote_provider":"tailscale","remote_host":"demo.example.ts.net","remote_token":"z"*64,"remote_entities":["sensor.demo"],"remote_extended_read":True,"remote_read_scope":"selected","remote_yaml_files":["configuration.yaml"],"remote_yaml_raw_read_files":["configuration.yaml"]}
         settings=validate_settings(raw)

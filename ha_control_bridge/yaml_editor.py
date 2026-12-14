@@ -15,7 +15,7 @@ from urllib.error import HTTPError, URLError
 import yaml
 from bridge import BridgeError, BASE, NoRedirect
 from extended_read import valid_path, open_yaml, safe_text, REDACTED, SECRET
-from visual_data import visual_collection
+from visual_data import visual_collection, visual_block, compatible_visual_blocks
 
 MAX_EDIT=12000
 ROOT=Path("/homeassistant")
@@ -147,6 +147,7 @@ def package_map_lexeme(v,path):
 def patch_tag(v,path=()):
     visual=visual_collection(v,path)
     if visual is not None:return "tag:yaml.org,2002:map" if isinstance(visual,dict) else "tag:yaml.org,2002:seq"
+    if visual_block(v,path) is not None:return "tag:yaml.org,2002:map"
     if package_map_lexeme(v,path) is not None:return "tag:yaml.org,2002:map"
     if entity_list_lexeme(v,path) is not None:return "tag:yaml.org,2002:seq"
     # Match the raw lexeme, including quote style, to preserve exact inverse.
@@ -176,6 +177,8 @@ def valid_scalar_patch(p,receipt=False):
     if patch_tag(p["prior"],path)!=tag or p["prior"]==p["value"] or tag=="tag:yaml.org,2002:str" and p["prior"][0]!=p["value"][0]:return False
     visual_before,visual_after=visual_collection(p["prior"],path),visual_collection(p["value"],path)
     if (visual_before is None)!=(visual_after is None):return False
+    block_before,block_after=visual_block(p["prior"],path),visual_block(p["value"],path)
+    if (block_before is not None or block_after is not None) and not compatible_visual_blocks(block_before,block_after):return False
     if tag=="tag:yaml.org,2002:seq":
         before_block,after_block=p["prior"].startswith("- "),p["value"].startswith("- ")
         if before_block!=after_block:return False
@@ -218,6 +221,17 @@ def validate_blueprint_instance(node):
     inputs=fields.get("input")
     if set(fields)!={"path","input"} or not isinstance(path,yaml.ScalarNode) or path.tag!="tag:yaml.org,2002:str" or not valid_path(path.value) or not isinstance(inputs,yaml.MappingNode) or inputs.tag!="tag:yaml.org,2002:map":raise BridgeError("YAML_EDIT_UNSAFE")
 
+def visual_block_matches(node,block):
+    if block is None or not isinstance(node,yaml.MappingNode) or node.tag!="tag:yaml.org,2002:map" or node.flow_style is not False:return False
+    values,indent=block
+    if indent!=node.start_mark.column or len(node.value)!=len(values):return False
+    for (key,child),(name,value) in zip(node.value,values.items()):
+        if not isinstance(key,yaml.ScalarNode) or key.tag!="tag:yaml.org,2002:str" or key.style is not None or key.value!=name or key.start_mark.column!=indent:return False
+        if not isinstance(child,yaml.ScalarNode):return False
+        tag,style,lexeme=("bool",None,str(value).lower()) if type(value) is bool else ("int",None,str(value)) if type(value) is int else ("str",'"',value)
+        if child.tag!="tag:yaml.org,2002:"+tag or child.style!=style or child.value!=lexeme:return False
+    return True
+
 def scalar_patch(data,p):
     if not valid_scalar_patch(p):raise BridgeError("INVALID_ARGUMENTS")
     if not isinstance(data,bytes) or not 0<len(data)<=MAX_EDIT:raise BridgeError("YAML_EDIT_SIZE")
@@ -244,6 +258,8 @@ def scalar_patch(data,p):
         # of its following sibling. Use the last scalar's end instead.
         if isinstance(node,yaml.SequenceNode) and node.flow_style in (False,None) and node.value:
             end=node.value[-1].end_mark.index
+        if isinstance(node,yaml.MappingNode) and node.flow_style is False and node.value and visual_block(p["value"],path) is not None:
+            end=node.value[-1][1].end_mark.index
         prior=raw[start:end]
         path=p["node_path"]
         if patch_tag(prior,path)!=node.tag or patch_tag(p["value"],path)!=node.tag:raise BridgeError("YAML_EDIT_UNSAFE")
@@ -253,6 +269,9 @@ def scalar_patch(data,p):
             # Compact JSON is a literal YAML flow value. Parsing the old
             # lexeme separately proves its actual data matches the contract.
             if yaml.safe_load(prior)!=visual_before or yaml.safe_load(p["value"])!=visual_after:raise BridgeError("YAML_EDIT_UNSAFE")
+        elif visual_block(prior,path) is not None or visual_block(p["value"],path) is not None:
+            before,after=visual_block(prior,path),visual_block(p["value"],path)
+            if not compatible_visual_blocks(before,after) or not visual_block_matches(node,before):raise BridgeError("YAML_EDIT_UNSAFE")
         elif node.tag=="tag:yaml.org,2002:map":
             if not isinstance(node,yaml.MappingNode) or node.flow_style is not True or package_map_lexeme(prior,path) is None:raise BridgeError("YAML_EDIT_UNSAFE")
         elif node.tag=="tag:yaml.org,2002:seq":
@@ -274,7 +293,8 @@ def scalar_patch(data,p):
         elif node.style is not None or prior!=node.value:raise BridgeError("YAML_EDIT_UNSAFE")
         if prior==p["value"]:raise BridgeError("CONFIG_NO_CHANGE")
         new_text=raw[:start]+p["value"]+raw[end:]
-        if node.tag=="tag:yaml.org,2002:seq" and node.flow_style in (False,None):
+        block_after=visual_block(p["value"],path)
+        if block_after is not None or node.tag=="tag:yaml.org,2002:seq" and node.flow_style in (False,None):
             # Compare the complete syntax trees with the one target masked.
             # This does not resolve opaque tags or disclose their contents.
             def signature(n,remaining=None):
@@ -296,7 +316,9 @@ def scalar_patch(data,p):
                     check=matches[0]
                 elif type(key) is int and isinstance(check,yaml.SequenceNode) and key<len(check.value):check=check.value[key]
                 else:raise BridgeError("YAML_EDIT_UNSAFE")
-            if not isinstance(check,yaml.SequenceNode) or check.tag!=node.tag or check.flow_style not in (False,None) or any(not isinstance(x,yaml.ScalarNode) or x.tag!="tag:yaml.org,2002:str" or x.style is not None for x in check.value) or [x.value for x in check.value]!=entity_list_lexeme(p["value"],path):raise BridgeError("YAML_EDIT_UNSAFE")
+            if block_after is not None:
+                if not visual_block_matches(check,block_after):raise BridgeError("YAML_EDIT_UNSAFE")
+            elif not isinstance(check,yaml.SequenceNode) or check.tag!=node.tag or check.flow_style not in (False,None) or any(not isinstance(x,yaml.ScalarNode) or x.tag!="tag:yaml.org,2002:str" or x.style is not None for x in check.value) or [x.value for x in check.value]!=entity_list_lexeme(p["value"],path):raise BridgeError("YAML_EDIT_UNSAFE")
         desired=new_text.encode("utf-8")
         if len(desired)>MAX_EDIT:raise BridgeError("YAML_EDIT_SIZE")
         return desired,{"node_path":p["node_path"],"prior":prior,"value":p["value"]}

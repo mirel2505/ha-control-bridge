@@ -38,3 +38,29 @@ def visual_collection(raw,path):
         if isinstance(value,(dict,list)) and visual_value(value) and json.dumps(value,ensure_ascii=True,separators=(",",":"))==raw:return value
     except (ValueError,TypeError,RecursionError):pass
     return None
+
+
+def visual_block(raw,path):
+    """Flat existing presentation mapping, exact lexical shape, no opaque values."""
+    if not path or not visual_field(path[-1]) or not isinstance(raw,str) or not 1<=len(raw)<=512:return None
+    lines=raw.split("\n")
+    if not 2<=len(lines)<=12:return None
+    value={};indent=None
+    for i,line in enumerate(lines):
+        match=re.fullmatch(r"([ ]{0,40})([a-z][a-z0-9_]{0,59}): (.+)",line)
+        if not match or i==0 and match[1]:return None
+        if i>0:
+            if not match[1] or indent is not None and indent!=len(match[1]):return None
+            indent=len(match[1])
+        key,lexeme=match[2],match[3]
+        if key in value or (key not in INNER and not visual_field(key)) or BLOCKED.search(key):return None
+        try:item=json.loads(lexeme)
+        except (ValueError,TypeError,RecursionError):return None
+        if type(item) not in (bool,int,str) or not visual_value(item) or json.dumps(item,ensure_ascii=True,separators=(",",":"))!=lexeme:return None
+        value[key]=item
+    return (value,indent) if visual_value(value) else None
+
+def compatible_visual_blocks(before,after):
+    if before is None or after is None:return False
+    a,ai=before;b,bi=after
+    return ai==bi and list(a)==list(b) and all(type(a[k]) is type(b[k]) for k in a)
