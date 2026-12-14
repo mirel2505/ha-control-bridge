@@ -138,7 +138,15 @@ def helper_delete_preflight(entity_id,ws):
     not an exhaustive dependency graph. No write permission is granted here.
     """
     try:
-        native=entity_dependencies({"dataset":"entity_dependencies","entity_id":entity_id},ws)["result"]
+        # Storage helper ID is the native unique_id, not necessarily the
+        # current entity_id: a user may have renamed the entity in HA.
+        domain,_,storage_id=entity_id.partition(".")
+        registry=rows(ws("config/entity_registry/list",{}))
+        matches=[r.get("entity_id") for r in registry if r.get("platform")==domain and r.get("unique_id")==storage_id]
+        if len(matches)!=1 or not safe_entity(matches[0]) or not matches[0].startswith(domain+"."):
+            fail("DEPENDENCY_UNVERIFIED")
+        target=matches[0]
+        native=entity_dependencies({"dataset":"entity_dependencies","entity_id":target},ws)["result"]
         if native["total"] or native["excluded"]:
             fail("HELPER_DEPENDENCY_FOUND")
         dashboards=ws("lovelace/dashboards/list",{})
@@ -150,7 +158,7 @@ def helper_delete_preflight(entity_id,ws):
             if row.get("mode")!="storage" or not isinstance(path,str) or not re.fullmatch(r"[a-z0-9_-]{1,80}",path) or SECRET.search(path) or path in seen:
                 fail("DEPENDENCY_UNVERIFIED")
             seen.add(path)
-            check=dashboard_references({"dataset":"dashboard_references","entity_id":entity_id,"dashboard":path},ws)["result"]
+            check=dashboard_references({"dataset":"dashboard_references","entity_id":target,"dashboard":path},ws)["result"]
             if check["total"]:fail("HELPER_DEPENDENCY_FOUND")
     except BridgeError as error:
         if str(error)=="HELPER_DEPENDENCY_FOUND":raise

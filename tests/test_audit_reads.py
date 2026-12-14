@@ -57,15 +57,22 @@ class AuditTests(unittest.TestCase):
 
     def test_helper_delete_dependency_guard(self):
         from audit_reads import helper_delete_preflight
+        registry=[{"platform":"input_number","unique_id":"fixture","entity_id":"input_number.renamed"}]
         def ws(cmd,args):
-            if cmd=="search/related":return {}
+            if cmd=="config/entity_registry/list":return registry
+            if cmd=="search/related":
+                self.assertEqual(args["item_id"],"input_number.renamed")
+                return {}
             if cmd=="lovelace/dashboards/list":return [{"mode":"storage","url_path":"dashboard-home"}]
-            if cmd=="lovelace/config":return {"views":[{"cards":[{"entity":"input_number.fixture"}]}]}
+            if cmd=="lovelace/config":return {"views":[{"cards":[{"entity":"input_number.renamed"}]}]}
             raise AssertionError(cmd)
         with self.assertRaisesRegex(BridgeError,"HELPER_DEPENDENCY_FOUND"):
             helper_delete_preflight("input_number.fixture",ws)
         with self.assertRaisesRegex(BridgeError,"DEPENDENCY_UNVERIFIED"):
             helper_delete_preflight("input_number.fixture",Mock(side_effect=BridgeError("ADMIN_READ_UNAVAILABLE")))
         with self.assertRaisesRegex(BridgeError,"DEPENDENCY_UNVERIFIED"):
-            helper_delete_preflight("input_number.fixture",Mock(side_effect=[{},[{"mode":"yaml","url_path":"dashboard-home"}]]))
-        helper_delete_preflight("input_number.fixture",Mock(side_effect=[{},[{"mode":"storage","url_path":"dashboard-home"}],{"views":[]}]))
+            helper_delete_preflight("input_number.fixture",Mock(side_effect=[registry,{},[{"mode":"yaml","url_path":"dashboard-home"}]]))
+        helper_delete_preflight("input_number.fixture",Mock(side_effect=[registry,{},[{"mode":"storage","url_path":"dashboard-home"}],{"views":[]}]))
+
+        with self.assertRaisesRegex(BridgeError,"DEPENDENCY_UNVERIFIED"):
+            helper_delete_preflight("input_number.fixture",Mock(return_value=[]))

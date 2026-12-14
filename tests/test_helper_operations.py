@@ -23,6 +23,7 @@ class HelperTests(unittest.TestCase):
             if cmd=="input_number/update":
                 rows["fixture"]={k:v for k,v in args.items() if k!="input_number_id"}
                 return {"id":"fixture",**rows["fixture"]}
+            if cmd=="config/entity_registry/list":return [{"platform":"input_number","unique_id":"fixture","entity_id":"input_number.fixture"}]
             if cmd=="search/related":return {}
             if cmd=="lovelace/dashboards/list":return []
             if cmd=="input_number/delete":
@@ -66,7 +67,10 @@ class HelperTests(unittest.TestCase):
         def ws(cmd,args):
             calls.append(cmd)
             if cmd=="input_number/list":return [row]
-            if cmd=="search/related":return references
+            if cmd=="config/entity_registry/list":return [{"platform":"input_number","unique_id":"fixture","entity_id":"input_number.renamed"}]
+            if cmd=="search/related":
+                self.assertEqual(args["item_id"],"input_number.renamed")
+                return references
             if cmd=="lovelace/dashboards/list":return [{"url_path":"dashboard-home","mode":"storage"}]
             if cmd=="lovelace/config":return {"views":[{"cards":[]}]}
             raise AssertionError(cmd)
