@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from bridge import BridgeError
 from extended_read import valid_path, SAFE_PART, SECRET
 from yaml_editor import validate_document, digest, HASH, BACKUP_ID, check_config, json_load
+from source_documents import source_kind, validate as validate_source, delete_blueprint
 
 ROOT=Path("/homeassistant/ha_control_managed")
 BACKUPS=Path("/data/ha-control-managed-backups")
@@ -49,7 +50,26 @@ def initialize_workspace(uid,gid,root=ROOT,backups=BACKUPS):
         finally:os.close(fd)
 
 
+def source_enabled(settings):
+    return enabled(settings) and settings.get("source_file_lifecycle") is True and settings.get("config_writes") is True and settings.get("system_writes") is True
+
+def authorize_source(settings,action,path,destination=None):
+    kind=source_kind(path)
+    other=source_kind(destination) if destination is not None else None
+    if kind is None and other is None:return
+    if not kind or not source_enabled(settings) or action.endswith("directory") or destination is not None and other!=kind:
+        raise BridgeError("SOURCE_FILE_NOT_ALLOWED")
+    if kind in ("automation","script") and action=="rename_file":
+        # Use copy + native guarded deletion, each separately approved.
+        raise BridgeError("SOURCE_BLUEPRINT_RENAME_REQUIRES_COPY_DELETE")
+    for item in (path,destination):
+        if item is not None and (item not in settings.get("yaml_write_files",()) or item not in settings.get("yaml_raw_read_files",())):
+            raise BridgeError("SOURCE_FILE_NOT_ALLOWED")
+
 def relative(path,directory=False):
+    if source_kind(path) is not None:
+        if directory:raise BridgeError("MANAGED_PATH_NOT_ALLOWED")
+        return PurePosixPath(path).parts
     if not isinstance(path,str) or not path.startswith(PREFIX):raise BridgeError("MANAGED_PATH_NOT_ALLOWED")
     name=path[len(PREFIX):]
     p=PurePosixPath(name)
@@ -68,18 +88,28 @@ def trusted_dir(fd):
 def parent(root,path,directory=False):
     parts=relative(path,directory)
     flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
-    fd=os.open(root,flags)
+    source=source_kind(path) is not None
+    fd=os.open(root.parent if source else root,flags)
+    def ancestor(f):
+        if not source:trusted_dir(f);return
+        meta=os.fstat(f)
+        if not stat.S_ISDIR(meta.st_mode) or meta.st_uid not in (0,os.geteuid()) or meta.st_mode&0o7022 or os.listxattr(f):
+            raise BridgeError("MANAGED_DIRECTORY_UNSAFE")
     try:
-        trusted_dir(fd)
+        ancestor(fd)
         for part in parts[:-1]:
             child=os.open(part,flags,dir_fd=fd)
-            try:trusted_dir(child)
+            try:ancestor(child)
             except BaseException:os.close(child);raise
             os.close(fd);fd=child
+        # Only an already-writable directory owned by the unprivileged
+        # Bridge user is eligible. No mkdir/chown or privileged broker.
+        trusted_dir(fd)
+        if source and not os.access(".",os.W_OK|os.X_OK,dir_fd=fd,effective_ids=True):raise BridgeError("MANAGED_DIRECTORY_UNSAFE")
         return fd,parts[-1]
     except BaseException:os.close(fd);raise
 
-def snapshot(fd,name,directory=False):
+def snapshot(fd,name,directory=False,path=None):
     try:
         f=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|(os.O_DIRECTORY if directory else os.O_NONBLOCK),dir_fd=fd)
     except FileNotFoundError:return None
@@ -93,13 +123,13 @@ def snapshot(fd,name,directory=False):
         if not stat.S_ISREG(m.st_mode) or m.st_nlink!=1 or m.st_uid!=os.geteuid() or stat.S_IMODE(m.st_mode)!=0o644 or m.st_size>MAX_BYTES or os.listxattr(f):
             raise BridgeError("MANAGED_FILE_UNSAFE")
         with os.fdopen(f,"rb",closefd=False) as stream:data=stream.read(MAX_BYTES+1)
-        return {"sha256":digest(data),"content":validate_document(data),"identity":[m.st_dev,m.st_ino],"mode":stat.S_IMODE(m.st_mode)}
+        return {"sha256":digest(data),"content":validate_source(path,data) if source_kind(path) else validate_document(data),"identity":[m.st_dev,m.st_ino],"mode":stat.S_IMODE(m.st_mode)}
     finally:os.close(f)
 
 def inspect(root,path,directory=False):
     try:
         fd,name=parent(root,path,directory)
-        try:return snapshot(fd,name,directory)
+        try:return snapshot(fd,name,directory,path)
         finally:os.close(fd)
     except OSError:raise BridgeError("MANAGED_FILES_IO_FAILED") from None
 
@@ -110,6 +140,7 @@ def operation(settings,args,root=ROOT):
     expected={"action","path"}|({"content"} if action=="create_file" else {"content","sha256"} if action=="edit_file" else {"sha256"} if action=="delete_file" else {"sha256","destination"} if action in ("rename_file","copy_file") else {"destination"} if action=="rename_directory" else set())
     if set(args)!=expected:raise BridgeError("INVALID_ARGUMENTS")
     path=args["path"];directory=action.endswith("directory")
+    authorize_source(settings,action,path,args.get("destination"))
     prior=inspect(root,path,directory)
     if action.startswith("create"):
         if prior is not None:raise BridgeError("MANAGED_TARGET_EXISTS")
@@ -121,7 +152,7 @@ def operation(settings,args,root=ROOT):
             raise BridgeError("STATE_CHANGED")
     if action in {"create_file","edit_file"}:
         if not isinstance(args["content"],str):raise BridgeError("INVALID_ARGUMENTS")
-        validate_document(args["content"].encode("utf-8"))
+        validate_source(path,args["content"].encode("utf-8")) if source_kind(path) else validate_document(args["content"].encode("utf-8"))
         if action=="edit_file" and digest(args["content"].encode("utf-8"))==prior["sha256"]:raise BridgeError("CONFIG_NO_CHANGE")
     if action in ("rename_file","copy_file","rename_directory"):
         if path==args["destination"] or inspect(root,args["destination"],directory) is not None:raise BridgeError("MANAGED_TARGET_EXISTS")
@@ -218,7 +249,7 @@ def create_file(fd,name,content):
     finally:os.unlink(tmp,dir_fd=fd)
     os.fsync(fd)
 
-def replace_file(fd,name,prior,content):
+def replace_file(fd,name,prior,content,path=None):
     # Stage in the same trusted directory; never use the privileged broker.
     temp=".ha-control-"+secrets.token_hex(16)+".tmp"
     out=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
@@ -230,7 +261,7 @@ def replace_file(fd,name,prior,content):
             if os.listxattr(out):raise BridgeError("MANAGED_FILE_UNSAFE")
             os.fsync(out)
         finally:os.close(out)
-        if snapshot(fd,name)!=prior:raise BridgeError("STATE_CHANGED")
+        if snapshot(fd,name,path=path)!=prior:raise BridgeError("STATE_CHANGED")
         os.replace(temp,name,src_dir_fd=fd,dst_dir_fd=fd)
         temp=None
         os.fsync(fd)
@@ -240,6 +271,7 @@ def replace_file(fd,name,prior,content):
 def read_exact(settings,args,root=ROOT):
     if not enabled(settings):raise BridgeError("MANAGED_FILES_DISABLED")
     if not isinstance(args,dict) or set(args)!={"path"}:raise BridgeError("INVALID_ARGUMENTS")
+    authorize_source(settings,"read_file",args["path"])
     current=inspect(root,args["path"])
     if current is None:raise BridgeError("MANAGED_TARGET_MISSING")
     return {"path":args["path"],"sha256":current["sha256"],"content":current["content"],"raw_content":True,"scope":"explicit_safe_subset"}
@@ -262,18 +294,20 @@ def mutate(root,op):
     a=op["action"];directory=a.endswith("directory")
     fd,name=parent(root,op["path"],directory)
     try:
-        if snapshot(fd,name,directory)!=op["prior"]:raise BridgeError("STATE_CHANGED")
+        if snapshot(fd,name,directory,op["path"])!=op["prior"]:raise BridgeError("STATE_CHANGED")
         if a=="create_file":create_file(fd,name,op["content"].encode("utf-8"))
         elif a=="edit_file":
-            replace_file(fd,name,op["prior"],op["content"].encode("utf-8"))
+            replace_file(fd,name,op["prior"],op["content"].encode("utf-8"),op["path"])
         elif a=="create_directory":os.mkdir(name,0o755,dir_fd=fd)
-        elif a=="delete_file":os.unlink(name,dir_fd=fd)
+        elif a=="delete_file":
+            if source_kind(op["path"]) in ("automation","script"):delete_blueprint(op["path"])
+            else:os.unlink(name,dir_fd=fd)
         elif a=="delete_directory":os.rmdir(name,dir_fd=fd)
         elif a in ("copy_file","rename_directory"):
             dst,target=parent(root,op["destination"],directory)
             try:
-                if snapshot(dst,target,directory) is not None:raise BridgeError("MANAGED_TARGET_EXISTS")
-                if snapshot(fd,name,directory)!=op["prior"]:raise BridgeError("STATE_CHANGED")
+                if snapshot(dst,target,directory,op["destination"]) is not None:raise BridgeError("MANAGED_TARGET_EXISTS")
+                if snapshot(fd,name,directory,op["path"])!=op["prior"]:raise BridgeError("STATE_CHANGED")
                 if a=="copy_file":create_file(dst,target,op["prior"]["content"].encode("utf-8"))
                 else:rename_empty_no_replace(fd,name,dst,target)
                 os.fsync(dst)
@@ -281,7 +315,7 @@ def mutate(root,op):
         else:
             dst,target=parent(root,op["destination"])
             try:
-                if snapshot(dst,target) is not None:raise BridgeError("MANAGED_TARGET_EXISTS")
+                if snapshot(dst,target,path=op["destination"]) is not None:raise BridgeError("MANAGED_TARGET_EXISTS")
                 # No-overwrite link + unlink. The journal survives interruption;
                 # a partial move is uncertain and must not be retried blindly.
                 os.link(name,target,src_dir_fd=fd,dst_dir_fd=dst,follow_symlinks=False)
