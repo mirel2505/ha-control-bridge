@@ -89,7 +89,8 @@ CARD_FIELDS={
 }
 CARD_BOOLEANS={"show_entity_picture","hide_state","vertical","state_color","fill_container","multiline_secondary","show_header_toggle","square"}
 CARD_CONTAINERS={"vertical-stack","horizontal-stack","grid"}
-TAP_CARDS={"tile","entity","sensor"}|MUSHROOM
+# Only card types with confirmed configurable native/custom tap handlers.
+TAP_CARDS={"tile","entity","custom:mushroom-entity-card","custom:mushroom-template-card","custom:mushroom-legacy-template-card"}
 for kind in TAP_CARDS & CARD_FIELDS.keys():CARD_FIELDS[kind].add("tap_action")
 CARD_LISTS={"entities","glance","history-graph"}
 
