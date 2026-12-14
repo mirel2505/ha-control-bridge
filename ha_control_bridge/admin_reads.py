@@ -34,7 +34,7 @@ SUPERVISOR={
     "resources":"/core/stats","supervisor_resources":"/supervisor/stats","apps":"/addons",
 }
 SUPERVISOR_FIELDS=("version","version_latest","update_available","arch","machine","operating_system","kernel","board","boot","cpu_percent","memory_usage","memory_limit","memory_percent","network_tx","network_rx","blk_read","blk_write")
-DASH_FIELDS=frozenset(("title","type","path","icon","entity","entities","cards","views","sections","badges","header","footer","name","show_name","show_icon","show_state","columns","square","max_columns","visible","state_color","layout","view_layout","grid_options","rows","column_span"))
+DASH_FIELDS=frozenset(("title","type","path","icon","entity","entities","cards","views","sections","badges","header","footer","name","show_name","show_icon","show_state","columns","square","max_columns","visible","state_color","layout","view_layout","grid_options","rows","column_span","hours_to_show","show_names","label_position","logarithmic_scale","min_y_axis","max_y_axis","fit_y_data","expand_legend","min","max","needle","graph","detail","color"))
 HELPER_TYPES=("input_number","input_boolean","input_datetime","input_select","input_button","input_text","timer","counter","schedule")
 HELPER_PLATFORMS=frozenset((*HELPER_TYPES,"group","template","utility_meter","integration","derivative","threshold","statistics","min_max"))
 HELPER_FIELDS=("id","name","icon","min","max","step","mode","unit_of_measurement","device_class","has_date","has_time","duration","restore","initial","initial_state","options")
