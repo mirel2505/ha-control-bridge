@@ -322,7 +322,9 @@ def node(raw,path):
     if field in ("columns","square") and card!="grid":fail()
     if field=="heading" and card!="heading":fail()
     if field=="tap_action" and (card not in TAP_CARDS or not entity(current.get("entity"))):fail("DASHBOARD_FIELD_UNSUPPORTED")
-    if field=="card_mod" and card not in MOD_CARDS:fail("DASHBOARD_FIELD_UNSUPPORTED")
+    # Existing custom cards may use Card Mod's documented top-level
+    # cosmetic style contract. Preserve their entire opaque configuration.
+    if field=="card_mod" and card not in MOD_CARDS and not (isinstance(card,str) and re.fullmatch(r"custom:[a-z0-9][a-z0-9_-]{0,99}",card) and not SECRET.search(card)):fail("DASHBOARD_FIELD_UNSUPPORTED")
     return current
 def array_at(raw,path):
     current=parent_node(raw,path[:-1])
