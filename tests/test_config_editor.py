@@ -238,3 +238,7 @@ class BlueprintInstanceTests(ConfigEditor):
         with self.assertRaises(BridgeError):self.plan("automation","update",{**value,"use_blueprint":{"path":"owner/other.yaml","input":{}}})
         for x in ("free text",{"nested":True},["sensor.a","sensor.a"]):
             with self.assertRaises(BridgeError):c.normalize("automation","demo",{**value,"use_blueprint":{"path":"owner/demo.yaml","input":{"source":x}}})
+
+    def test_native_blueprint_suffix(self):
+        value={"alias":"Fixture","use_blueprint":{"path":"owner/demo.yml","input":{}}}
+        with self.assertRaises(BridgeError):c.normalize("automation","demo",value)
