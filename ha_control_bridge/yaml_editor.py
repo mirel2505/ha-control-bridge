@@ -85,7 +85,40 @@ def entity_list_lexeme(v,path):
     if not 1<=len(ids)<=8 or len(set(ids))!=len(ids) or any(not LIST_ENTITY.fullmatch(x) or SECRET.search(x) for x in ids):return None
     return ids
 
+PACKAGE_NAME=re.compile(r"[a-z][a-z0-9_]{0,39}\Z")
+PACKAGE_LABEL=re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,59}\Z")
+def package_map_lexeme(v,path):
+    # A self-contained, literal inline package map. Compact JSON is also
+    # valid YAML flow syntax; its canonical lexical form rejects duplicates.
+    # No includes, templates, execution or new filesystem permissions.
+    if list(path)!=["homeassistant","packages"] or not isinstance(v,str) or not 2<=len(v)<=512 or not v.startswith("{") or not v.endswith("}"):return None
+    try:obj=json.loads(v)
+    except (ValueError,TypeError,RecursionError):return None
+    if not isinstance(obj,dict) or len(obj)>4:return None
+    try:
+        if json.dumps(obj,ensure_ascii=False,separators=(",",":"),allow_nan=False)!=v:return None
+    except (ValueError,TypeError,RecursionError):return None
+    seen=set()
+    def slug(s):return isinstance(s,str) and PACKAGE_NAME.fullmatch(s) and not SECRET.search(s) and s not in ("constructor","prototype")
+    for package,domains in obj.items():
+        if not slug(package) or not isinstance(domains,dict) or not 1<=len(domains)<=2 or set(domains)-{"input_boolean","input_number"}:return None
+        for domain,helpers in domains.items():
+            if not isinstance(helpers,dict) or not 1<=len(helpers)<=4:return None
+            for key,fields in helpers.items():
+                if not slug(key) or (domain,key) in seen or not isinstance(fields,dict):return None
+                seen.add((domain,key))
+                common={"name","icon"}
+                extra={"min","max","step","mode"} if domain=="input_number" else set()
+                if set(fields)-(common|extra) or not isinstance(fields.get("name"),str) or not PACKAGE_LABEL.fullmatch(fields["name"]) or SECRET.search(fields["name"]):return None
+                if "icon" in fields and (not isinstance(fields["icon"],str) or not re.fullmatch(r"mdi:[a-z0-9-]{1,60}",fields["icon"])):return None
+                if domain=="input_number":
+                    if not all(type(fields.get(k)) is int for k in ("min","max","step")):return None
+                    low,high,step=fields["min"],fields["max"],fields["step"]
+                    if not -100000<=low<high<=100000 or not 1<=step<=high-low or "mode" in fields and fields["mode"] not in ("box","slider"):return None
+    return obj
+
 def patch_tag(v,path=()):
+    if package_map_lexeme(v,path) is not None:return "tag:yaml.org,2002:map"
     if entity_list_lexeme(v,path) is not None:return "tag:yaml.org,2002:seq"
     # Match the raw lexeme, including quote style, to preserve exact inverse.
     # Only time and automation/script mode keys are allowed for string patches.
@@ -167,12 +200,14 @@ def scalar_patch(data,p):
             else:
                 if not isinstance(node,yaml.SequenceNode) or node.tag!="tag:yaml.org,2002:seq" or k>=len(node.value):raise BridgeError("YAML_EDIT_UNSAFE")
                 node=node.value[k]
-        if not isinstance(node,(yaml.ScalarNode,yaml.SequenceNode)):raise BridgeError("YAML_EDIT_UNSAFE")
+        if not isinstance(node,(yaml.ScalarNode,yaml.SequenceNode,yaml.MappingNode)):raise BridgeError("YAML_EDIT_UNSAFE")
         start,end=node.start_mark.index,node.end_mark.index
         prior=raw[start:end]
         path=p["node_path"]
         if patch_tag(prior,path)!=node.tag or patch_tag(p["value"],path)!=node.tag:raise BridgeError("YAML_EDIT_UNSAFE")
-        if node.tag=="tag:yaml.org,2002:seq":
+        if node.tag=="tag:yaml.org,2002:map":
+            if not isinstance(node,yaml.MappingNode) or node.flow_style is not True or package_map_lexeme(prior,path) is None:raise BridgeError("YAML_EDIT_UNSAFE")
+        elif node.tag=="tag:yaml.org,2002:seq":
             ids=entity_list_lexeme(prior,path)
             if not isinstance(node,yaml.SequenceNode) or node.flow_style is not True or ids is None or any(not isinstance(x,yaml.ScalarNode) or x.tag!="tag:yaml.org,2002:str" or x.style is not None for x in node.value) or [x.value for x in node.value]!=ids:raise BridgeError("YAML_EDIT_UNSAFE")
         elif not isinstance(node,yaml.ScalarNode):raise BridgeError("YAML_EDIT_UNSAFE")
