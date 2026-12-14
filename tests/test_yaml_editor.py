@@ -279,3 +279,14 @@ class FlowEntityListTests(unittest.TestCase):
     def test_refuse_nonliteral_sequences(self):
         for raw,value in ((b"entities: [sensor.a, sensor.b]\n","[sensor.a,sensor.a]"),(b"entities: [sensor.a, sensor.b]\n","[sensor.a, input_text.private]"),(b"entities: [sensor.a, sensor.b]\n","[sensor.a, !secret hidden]"),(b"entities:\n  - sensor.a\n  - sensor.b\n","[sensor.c]"),(b"entities: ['sensor.a']\n","[sensor.c]"),(b"entities: [sensor.a, # comment\n sensor.b]\n","[sensor.c]")):
             with self.assertRaises(BridgeError):y.compound_patch(raw,{"node_path":["entities"],"value":value})
+
+class BlueprintInputPatchTests(unittest.TestCase):
+    def test_existing_input_is_changed_without_touching_blueprint(self):
+        raw=b"- alias: Fixture\n  use_blueprint:\n    path: owner/example.yaml\n    input:\n      source: 'sensor.a'\n      targets: [light.a]\n"
+        patch={"edits":[{"node_path":[0,"use_blueprint","input","source"],"value":"'sensor.b'"},{"node_path":[0,"use_blueprint","input","targets"],"value":"[light.a, light.b]"}]}
+        changed,receipt=y.compound_patch(raw,patch)
+        self.assertIn(b"path: owner/example.yaml",changed)
+        self.assertEqual(y.compound_patch(changed,y.patch_request(receipt,True))[0],raw)
+        with self.assertRaises(BridgeError):y.compound_patch(raw,{"node_path":[0,"use_blueprint","input","source"],"value":"'switch.b'"})
+        with self.assertRaises(BridgeError):y.compound_patch(raw,{"node_path":[0,"use_blueprint","path"],"value":"'owner/other.yaml'"})
+        with self.assertRaises(BridgeError):y.compound_patch(raw.replace(b"owner/example.yaml",b"../outside.yaml"),patch)
