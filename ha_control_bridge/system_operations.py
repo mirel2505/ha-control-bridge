@@ -31,7 +31,7 @@ def supervisor_data(value):
     if not isinstance(data,dict):fail("INVALID_UPSTREAM_RESPONSE")
     return data
 
-ACTIONS=("backup_full","restart_core","app_start","app_stop","app_restart","reload_integration","restore_full","install_update","marketplace_install","marketplace_uninstall","install_latest_update","app_install","app_uninstall","dashboard_patch",*helper_operations.ACTIONS)
+from operation_registry import ACTIONS, validate_operation
 APP=re.compile(r"[a-z0-9][a-z0-9_-]{0,79}\Z")
 SLUG=re.compile(r"[A-Za-z0-9_-]{1,80}\Z")
 ENTRY=re.compile(r"[A-Za-z0-9_-]{1,120}\Z")
@@ -52,7 +52,7 @@ def enabled(settings):
 def identifier(value,pattern):
     return isinstance(value,str) and pattern.fullmatch(value) is not None and not SECRET.search(value)
 
-def parse(args):
+def _parse_adapter(args):
     if not isinstance(args,dict) or not isinstance(args.get("action"),str) or args["action"] not in ACTIONS:
         fail("INVALID_ARGUMENTS")
     action=args["action"]
@@ -82,6 +82,9 @@ def parse(args):
     if restore and (not identifier(args["target"],SLUG) or not identifier(args["recovery_backup"],SLUG) or args["target"]==args["recovery_backup"]):
         fail("INVALID_ARGUMENTS")
     return dict(args)
+
+def parse(args):
+    return validate_operation(args, _parse_adapter)
 
 def post(path,data,timeout=15,token=None,opener=None):
     # Private transport: paths are generated exclusively by fixed dispatch below.

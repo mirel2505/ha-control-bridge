@@ -14,6 +14,7 @@ import managed_files
 import config_editor
 from metadata_editor import app_option_scope
 import system_operations
+from operation_registry import capability_snapshot
 from core_reads import core_read, DATASETS
 from admin_reads import admin_read, DATASETS as ADMIN_DATASETS
 
@@ -210,7 +211,7 @@ def dispatch(message, settings, state_reader=entity_state, status_reader=connect
                 elif not writes:level="read"
                 elif not (managed and config):level="custom"
                 else:level="full_access" if settings.get("system_writes") is True else "read_write"
-                result=tool_result({"read_scope":settings["read_scope"],"yaml_read":bool(settings["yaml_files"]),"yaml_raw":False,"yaml_exact_read":any(tool["name"]=="bridge_yaml_read_exact" for tool in definitions(settings)),"diagnostic_attributes":broad,"writes_enabled":writes,"page_size_max":100,"local_access_level":level,"managed_ready":managed,"config_ready":config,"system_ready":system,"exact_update_ready":system})
+                result=tool_result({"read_scope":settings["read_scope"],"yaml_read":bool(settings["yaml_files"]),"yaml_raw":False,"yaml_exact_read":any(tool["name"]=="bridge_yaml_read_exact" for tool in definitions(settings)),"diagnostic_attributes":broad,"writes_enabled":writes,"page_size_max":100,"local_access_level":level,"managed_ready":managed,"config_ready":config,"system_ready":system,"exact_update_ready":system,"operation_registry":capability_snapshot(system_operations.ACTIONS if system else ())})
             elif settings.get("core_reads") and settings.get("read_scope")=="all" and name=="bridge_read_admin":
                 result=tool_result(admin_read(settings,args))
             elif settings.get("core_reads") and name=="bridge_read_core":
