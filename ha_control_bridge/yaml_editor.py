@@ -79,8 +79,34 @@ LIST_ENTITY=re.compile(r"(?:sensor|binary_sensor|input_boolean|switch|light|clim
 def blueprint_input_path(path):
     return len(path)>=3 and path[-3:-1] in (["use_blueprint","input"],("use_blueprint","input")) and patch_key(path[-1])
 
+def blueprint_default_path(path):
+    return len(path)==4 and list(path[:2])==["blueprint","input"] and patch_key(path[2]) and path[3]=="default"
+
+def entity_value_path(path):
+    return blueprint_input_path(path) or blueprint_default_path(path)
+
+def block_entity_list(v):
+    if not isinstance(v,str) or not v.startswith("- ") or not 3<=len(v)<=512:return None
+    lines=v.split("\n")
+    if len(lines)>8:return None
+    ids=[]
+    indent=None
+    for i,line in enumerate(lines):
+        match=re.fullmatch(r"([ ]{0,40})- ([a-z0-9_.]+)",line)
+        if not match or i==0 and match[1] or i>0 and not match[1]:return None
+        if i>0:
+            if indent is not None and indent!=len(match[1]):return None
+            indent=len(match[1])
+        ids.append(match[2])
+    if len(set(ids))!=len(ids) or any(not LIST_ENTITY.fullmatch(x) or SECRET.search(x) for x in ids):return None
+    return ids,indent
+
 def entity_list_lexeme(v,path):
-    if not path or (path[-1] not in ("entity_id","entities") and not blueprint_input_path(path)) or not isinstance(v,str) or not 3<=len(v)<=512 or not v.startswith("[") or not v.endswith("]"):return None
+    if not path or (path[-1] not in ("entity_id","entities") and not entity_value_path(path)) or not isinstance(v,str) or not 3<=len(v)<=512:return None
+    if v.startswith("- "):
+        block=block_entity_list(v)
+        return block[0] if block is not None else None
+    if not v.startswith("[") or not v.endswith("]"):return None
     ids=[x.strip(" ") for x in v[1:-1].split(",")]
     if not 1<=len(ids)<=8 or len(set(ids))!=len(ids) or any(not LIST_ENTITY.fullmatch(x) or SECRET.search(x) for x in ids):return None
     return ids
@@ -125,7 +151,8 @@ def patch_tag(v,path=()):
     if isinstance(v,str) and len(v)>=2 and v[0] in ("'",'"') and v[-1]==v[0]:
         inner=v[1:-1]
         field=path[-1] if path else None
-        if blueprint_input_path(path) and LIST_ENTITY.fullmatch(inner) and not SECRET.search(inner):return "tag:yaml.org,2002:str"
+        if entity_value_path(path) and LIST_ENTITY.fullmatch(inner) and not SECRET.search(inner):return "tag:yaml.org,2002:str"
+        if list(path)==["blueprint","name"] and PACKAGE_LABEL.fullmatch(inner) and not SECRET.search(inner):return "tag:yaml.org,2002:str"
         if field in ("at","before","after") and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?",inner):
             return "tag:yaml.org,2002:str"
         if field=="mode" and inner in ("single","restart","queued","parallel"):
@@ -144,7 +171,8 @@ def valid_scalar_patch(p,receipt=False):
     if tag is None:return False
     if not receipt:return True
     if patch_tag(p["prior"],path)!=tag or p["prior"]==p["value"] or tag=="tag:yaml.org,2002:str" and p["prior"][0]!=p["value"][0]:return False
-    if blueprint_input_path(path) and tag=="tag:yaml.org,2002:str":
+    if tag=="tag:yaml.org,2002:seq" and p["prior"].startswith("- ")!=p["value"].startswith("- "):return False
+    if entity_value_path(path) and tag=="tag:yaml.org,2002:str":
         prior,value=p["prior"][1:-1],p["value"][1:-1]
         if LIST_ENTITY.fullmatch(prior) or LIST_ENTITY.fullmatch(value):
             if not LIST_ENTITY.fullmatch(prior) or not LIST_ENTITY.fullmatch(value) or prior.split(".")[0]!=value.split(".")[0]:return False
@@ -202,6 +230,10 @@ def scalar_patch(data,p):
                 node=node.value[k]
         if not isinstance(node,(yaml.ScalarNode,yaml.SequenceNode,yaml.MappingNode)):raise BridgeError("YAML_EDIT_UNSAFE")
         start,end=node.start_mark.index,node.end_mark.index
+        # The end mark of a block collection can include the indentation
+        # of its following sibling. Use the last scalar's end instead.
+        if isinstance(node,yaml.SequenceNode) and node.flow_style is False and node.value:
+            end=node.value[-1].end_mark.index
         prior=raw[start:end]
         path=p["node_path"]
         if patch_tag(prior,path)!=node.tag or patch_tag(p["value"],path)!=node.tag:raise BridgeError("YAML_EDIT_UNSAFE")
@@ -209,15 +241,47 @@ def scalar_patch(data,p):
             if not isinstance(node,yaml.MappingNode) or node.flow_style is not True or package_map_lexeme(prior,path) is None:raise BridgeError("YAML_EDIT_UNSAFE")
         elif node.tag=="tag:yaml.org,2002:seq":
             ids=entity_list_lexeme(prior,path)
-            if not isinstance(node,yaml.SequenceNode) or node.flow_style is not True or ids is None or any(not isinstance(x,yaml.ScalarNode) or x.tag!="tag:yaml.org,2002:str" or x.style is not None for x in node.value) or [x.value for x in node.value]!=ids:raise BridgeError("YAML_EDIT_UNSAFE")
+            if not isinstance(node,yaml.SequenceNode) or ids is None or any(not isinstance(x,yaml.ScalarNode) or x.tag!="tag:yaml.org,2002:str" or x.style is not None for x in node.value) or [x.value for x in node.value]!=ids:raise BridgeError("YAML_EDIT_UNSAFE")
+            if node.flow_style is True:
+                if not prior.startswith("[") or not p["value"].startswith("["):raise BridgeError("YAML_EDIT_UNSAFE")
+            elif node.flow_style is False:
+                # Match original indentation and literal block style. Never
+                # remove comments inside the replaced range or consume sibling keys.
+                before=block_entity_list(prior);after=block_entity_list(p["value"])
+                if before is None or after is None or any(x[1] is not None and x[1]!=node.start_mark.column for x in (before,after)):raise BridgeError("YAML_EDIT_UNSAFE")
+            else:raise BridgeError("YAML_EDIT_UNSAFE")
         elif not isinstance(node,yaml.ScalarNode):raise BridgeError("YAML_EDIT_UNSAFE")
         elif node.tag=="tag:yaml.org,2002:str":
             if node.style not in ("'",'"') or prior!=node.style+node.value+node.style or p["value"][0]!=node.style:raise BridgeError("YAML_EDIT_UNSAFE")
-            if blueprint_input_path(path) and LIST_ENTITY.fullmatch(node.value):
+            if entity_value_path(path) and LIST_ENTITY.fullmatch(node.value):
                 if not LIST_ENTITY.fullmatch(p["value"][1:-1]) or node.value.split(".")[0]!=p["value"][1:-1].split(".")[0]:raise BridgeError("YAML_EDIT_UNSAFE")
         elif node.style is not None or prior!=node.value:raise BridgeError("YAML_EDIT_UNSAFE")
         if prior==p["value"]:raise BridgeError("CONFIG_NO_CHANGE")
-        desired=(raw[:start]+p["value"]+raw[end:]).encode("utf-8")
+        new_text=raw[:start]+p["value"]+raw[end:]
+        if node.tag=="tag:yaml.org,2002:seq" and node.flow_style is False:
+            # Compare the complete syntax trees with the one target masked.
+            # This does not resolve opaque tags or disclose their contents.
+            def signature(n,remaining=None):
+                if remaining==[]:return ("target",)
+                if isinstance(n,yaml.ScalarNode):return (n.tag,n.value)
+                if isinstance(n,yaml.SequenceNode):
+                    return (n.tag,tuple(signature(v,remaining[1:] if remaining and type(remaining[0]) is int and remaining[0]==i else None) for i,v in enumerate(n.value)))
+                if isinstance(n,yaml.MappingNode):
+                    return (n.tag,tuple((signature(k),signature(v,remaining[1:] if remaining and isinstance(k,yaml.ScalarNode) and k.value==remaining[0] else None)) for k,v in n.value))
+                raise BridgeError("YAML_EDIT_UNSAFE")
+            old_tree=yaml.compose(raw,Loader=yaml.SafeLoader)
+            new_tree=yaml.compose(new_text,Loader=yaml.SafeLoader)
+            if signature(old_tree,path)!=signature(new_tree,path):raise BridgeError("YAML_EDIT_UNSAFE")
+            check=new_tree
+            for key in path:
+                if isinstance(key,str) and isinstance(check,yaml.MappingNode):
+                    matches=[v for k,v in check.value if isinstance(k,yaml.ScalarNode) and k.tag=="tag:yaml.org,2002:str" and k.value==key]
+                    if len(matches)!=1:raise BridgeError("YAML_EDIT_UNSAFE")
+                    check=matches[0]
+                elif type(key) is int and isinstance(check,yaml.SequenceNode) and key<len(check.value):check=check.value[key]
+                else:raise BridgeError("YAML_EDIT_UNSAFE")
+            if not isinstance(check,yaml.SequenceNode) or check.tag!=node.tag or check.flow_style is not False or any(not isinstance(x,yaml.ScalarNode) or x.tag!="tag:yaml.org,2002:str" or x.style is not None for x in check.value) or [x.value for x in check.value]!=entity_list_lexeme(p["value"],path):raise BridgeError("YAML_EDIT_UNSAFE")
+        desired=new_text.encode("utf-8")
         if len(desired)>MAX_EDIT:raise BridgeError("YAML_EDIT_SIZE")
         return desired,{"node_path":p["node_path"],"prior":prior,"value":p["value"]}
     except (UnicodeError,yaml.YAMLError,RecursionError):raise BridgeError("YAML_EDIT_UNSAFE") from None
