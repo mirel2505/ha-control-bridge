@@ -27,6 +27,17 @@ def text(v,limit=120):return isinstance(v,str) and 0<len(v)<=limit and safe_text
 def number(v):return type(v) in (int,float) and math.isfinite(v) and abs(v)<=1e12
 def integer(v):return number(v) and int(v)==v
 def boolval(v):return type(v) is bool
+def schedule_data(value):
+    # Native schedules expose additional attributes while their slot is active.
+    # Typed scalar metadata only: no arbitrary text, service, URL or secret.
+    if not isinstance(value,dict) or not 1<=len(value)<=8:fail()
+    limits={"temperature":(-50,100),"humidity":(0,100),"brightness":(0,255),"percentage":(0,100),"value":(-1000000,1000000)}
+    for k,v in value.items():
+        if k=="enabled":
+            if not boolval(v):fail()
+        elif k not in limits or not number(v) or not limits[k][0]<=v<=limits[k][1] or k=="brightness" and not integer(v):fail()
+    return dict(value)
+
 def normalize(domain,value):
     if domain not in DOMAINS or not isinstance(value,dict) or set(value)-{"name","icon",*FIELDS[domain]} or not text(value.get("name"),100):fail()
     v=dict(value)
@@ -72,10 +83,10 @@ def normalize(domain,value):
             if not isinstance(slots,list) or len(slots)>12:fail()
             normalized=[]
             for slot in slots:
-                if not isinstance(slot,dict) or set(slot)!={"from","to"}:fail()
+                if not isinstance(slot,dict) or set(slot) not in ({"from","to"},{"from","to","data"}):fail()
                 a,b=slot["from"],slot["to"]
                 if not isinstance(a,str) or not isinstance(b,str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d",a) or not re.fullmatch(r"(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d|24:00:00)",b) or a>=b:fail()
-                normalized.append({"from":a,"to":b})
+                normalized.append({"from":a,"to":b,**({"data":schedule_data(slot["data"])} if "data" in slot else {})})
             normalized.sort(key=lambda slot:slot["from"])
             if any(x["to"]>y["from"] for x,y in zip(normalized,normalized[1:])):fail()
             v[day]=normalized
