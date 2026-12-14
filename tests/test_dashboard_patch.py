@@ -304,3 +304,15 @@ class CosmeticCardModTests(unittest.TestCase):
         self.assertEqual(p.prior_and_desired(inverse,wanted)[1],raw)
         for s in ("ha-card { display: none; }","ha-card { background-color: url(x); }","ha-card { border-radius: 41px; }","ha-card { color: #123456; color: #654321; }","ha-card { color: {{ x }}; }"):
             self.assertFalse(p.safe_card_mod({"style":s}))
+
+class ExtendedCardModTests(unittest.TestCase):
+    def test_mushroom_multirule_style_preserves_exact_inverse(self):
+        style={"style":"ha-card { border-radius: 12px; border-width: 1px; border-style: solid; border-color: #123456; }\n:host { color: #ffffff; padding: 4px; }"}
+        raw={"views":[{"cards":[{"type":"custom:mushroom-entity-card","entity":"sensor.living","opaque":{"keep":True}}]}]}
+        path=["views",0,"cards",0,"card_mod"]
+        op={"action":"dashboard_patch","target":"dashboard-acasa","configuration":json.dumps({"expected_sha256":p.digest(raw),"edits":[{"path":path,"value":style}]})}
+        prior,wanted=p.prior_and_desired(op,raw)
+        self.assertEqual(wanted["views"][0]["cards"][0]["opaque"],{"keep":True})
+        inverse={**op,"configuration":json.dumps({"expected_sha256":p.digest(wanted),"result_sha256":prior["sha256"],"edits":[{"path":path,"remove":True}]})}
+        self.assertEqual(p.prior_and_desired(inverse,wanted)[1],raw)
+        self.assertFalse(p.safe_card_mod({"style":"ha-card { color:#123456; } ha-card { color:#654321; }"}))
