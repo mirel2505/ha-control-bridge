@@ -12,7 +12,8 @@ import helper_operations
 
 class RegistryTests(unittest.TestCase):
     def test_existing_actions(self):
-        self.assertEqual(len(ACTIONS), 24)
+        self.assertEqual(len(ACTIONS), 26)
+        self.assertEqual(REGISTRY_VERSION,4)
         self.assertEqual(ACTIONS, system_operations.ACTIONS)
         self.assertEqual({a for a in ACTIONS if OPERATIONS[a]["required_access"] == "read_write"},
                          {"dashboard_patch", "registry_create", "group_create", "template_create", *helper_operations.ACTIONS})
