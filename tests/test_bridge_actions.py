@@ -268,3 +268,13 @@ class SelectedApprovalTests(unittest.TestCase):
         self.plans.local_decision(a["id"],row["nonce"],"reject")
         self.assertEqual(self.plans.status(a["id"])["stage"],"failed")
         self.assertEqual(self.plans.status(b["id"])["stage"],"approved")
+
+class UpdateMarkerHistoryTests(unittest.TestCase):
+    def test_marker_history_requires_observed_marker(self):
+        from system_journal import history_detail
+        op={"kind":"system","action":"clear_skipped_update","target":"update.fixture","version":"2.0"}
+        for stage,observed in (("uncertain",{"skipped_version":None}),("done",{}),("done",None)):
+            self.assertNotIn("verified",history_detail(op,observed,stage))
+        self.assertEqual(history_detail(op,{"skipped_version":None},"done")["verified"],"Marcaj eliminat")
+        op["action"]="skip_update"
+        self.assertEqual(history_detail(op,{"skipped_version":"2.0"},"done")["verified"],"2.0")
