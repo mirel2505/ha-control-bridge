@@ -93,7 +93,7 @@ def block_entity_list(v):
     indent=None
     for i,line in enumerate(lines):
         match=re.fullmatch(r"([ ]{0,40})- ([a-z0-9_.]+)",line)
-        if not match or i==0 and match[1] or i>0 and not match[1]:return None
+        if not match or i==0 and match[1]:return None
         if i>0:
             if indent is not None and indent!=len(match[1]):return None
             indent=len(match[1])
@@ -171,7 +171,12 @@ def valid_scalar_patch(p,receipt=False):
     if tag is None:return False
     if not receipt:return True
     if patch_tag(p["prior"],path)!=tag or p["prior"]==p["value"] or tag=="tag:yaml.org,2002:str" and p["prior"][0]!=p["value"][0]:return False
-    if tag=="tag:yaml.org,2002:seq" and p["prior"].startswith("- ")!=p["value"].startswith("- "):return False
+    if tag=="tag:yaml.org,2002:seq":
+        before_block,after_block=p["prior"].startswith("- "),p["value"].startswith("- ")
+        if before_block!=after_block:return False
+        if before_block:
+            before,after=block_entity_list(p["prior"]),block_entity_list(p["value"])
+            if before is None or after is None or before[1] is not None and after[1] is not None and before[1]!=after[1]:return False
     if entity_value_path(path) and tag=="tag:yaml.org,2002:str":
         prior,value=p["prior"][1:-1],p["value"][1:-1]
         if LIST_ENTITY.fullmatch(prior) or LIST_ENTITY.fullmatch(value):
@@ -267,7 +272,7 @@ def scalar_patch(data,p):
                 if isinstance(n,yaml.SequenceNode):
                     return (n.tag,tuple(signature(v,remaining[1:] if remaining and type(remaining[0]) is int and remaining[0]==i else None) for i,v in enumerate(n.value)))
                 if isinstance(n,yaml.MappingNode):
-                    return (n.tag,tuple((signature(k),signature(v,remaining[1:] if remaining and isinstance(k,yaml.ScalarNode) and k.value==remaining[0] else None)) for k,v in n.value))
+                    return (n.tag,tuple((signature(k),signature(v,remaining[1:] if remaining and isinstance(k,yaml.ScalarNode) and k.tag=="tag:yaml.org,2002:str" and k.value==remaining[0] else None)) for k,v in n.value))
                 raise BridgeError("YAML_EDIT_UNSAFE")
             old_tree=yaml.compose(raw,Loader=yaml.SafeLoader)
             new_tree=yaml.compose(new_text,Loader=yaml.SafeLoader)
