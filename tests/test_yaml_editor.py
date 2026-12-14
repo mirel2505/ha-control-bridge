@@ -267,3 +267,15 @@ class CompoundPatchTests(unittest.TestCase):
         with self.assertRaisesRegex(BridgeError,"YAML_ROLLED_BACK"):
             y.apply(self.settings,op,"3"*32,self.root,self.backups,lambda:next(checks))
         self.assertEqual(self.file.read_bytes(),self.raw)
+
+class FlowEntityListTests(unittest.TestCase):
+    def test_exact_flow_list_inverse(self):
+        raw=b"# keep\ndemo: {entities: [sensor.a, sensor.b], reference: !secret hidden}\n"
+        patch={"node_path":["demo","entities"],"value":"[sensor.c, sensor.b, sensor.a]"}
+        changed,receipt=y.compound_patch(raw,patch)
+        self.assertEqual(changed,raw.replace(b"[sensor.a, sensor.b]",b"[sensor.c, sensor.b, sensor.a]"))
+        self.assertTrue(y.valid_patch(receipt,True))
+        self.assertEqual(y.compound_patch(changed,y.patch_request(receipt,True))[0],raw)
+    def test_refuse_nonliteral_sequences(self):
+        for raw,value in ((b"entities: [sensor.a, sensor.b]\n","[sensor.a,sensor.a]"),(b"entities: [sensor.a, sensor.b]\n","[sensor.a, input_text.private]"),(b"entities: [sensor.a, sensor.b]\n","[sensor.a, !secret hidden]"),(b"entities:\n  - sensor.a\n  - sensor.b\n","[sensor.c]"),(b"entities: ['sensor.a']\n","[sensor.c]"),(b"entities: [sensor.a, # comment\n sensor.b]\n","[sensor.c]")):
+            with self.assertRaises(BridgeError):y.compound_patch(raw,{"node_path":["entities"],"value":value})
