@@ -12,10 +12,10 @@ import helper_operations
 
 class RegistryTests(unittest.TestCase):
     def test_existing_actions(self):
-        self.assertEqual(len(ACTIONS), 21)
+        self.assertEqual(len(ACTIONS), 22)
         self.assertEqual(ACTIONS, system_operations.ACTIONS)
         self.assertEqual({a for a in ACTIONS if OPERATIONS[a]["required_access"] == "read_write"},
-                         {"dashboard_patch", "registry_create", *helper_operations.ACTIONS})
+                         {"dashboard_patch", "registry_create", "group_create", *helper_operations.ACTIONS})
         self.assertTrue(all(v["current_gate"] == v["required_access"] for v in OPERATIONS.values()))
 
     def test_adapter_and_unknown(self):

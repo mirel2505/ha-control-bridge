@@ -28,6 +28,7 @@ _ROWS = (
     ("registry_delete", "full_access", "high", "core_ws", ("target",)),
     ("integration_enable", "full_access", "high", "core_ws", ("target",)),
     ("integration_disable", "full_access", "high", "core_ws", ("target",)),
+    ("group_create", "read_write", "moderate", "core_rest", ("target","configuration")),
 )
 OPERATIONS = MappingProxyType({
     name: MappingProxyType({

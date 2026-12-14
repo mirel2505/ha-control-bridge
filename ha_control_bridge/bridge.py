@@ -123,6 +123,8 @@ def render_write_plans():
             summary='<p><strong>Editare punctuală YAML: '+escape(operation["path"])+'</strong><br>'+escape(json.dumps(patch["node_path"],ensure_ascii=False))+'<br>Anterior: '+escape(patch["prior"])+' → Solicitat: '+escape(patch["value"])+'</p><p>Restul fișierului rămâne identic. Configurația Home Assistant este verificată înainte și după scriere; revenirea este condiționată de amprenta exactă.</p><details><summary>Amprente exacte</summary><pre>'+op+'</pre></details>'
         elif operation.get("kind")=="system" and operation.get("action")=="dashboard_patch":
             summary='<p><strong>Modificare punctuală dashboard: '+escape(operation["target"])+'</strong></p><p>Câmpurile neatinse sunt păstrate și verificate prin amprenta configurației integrale.</p><pre>'+op+'</pre>'
+        elif operation.get("kind")=="system" and operation.get("action")=="group_create":
+            summary='<p><strong>Creare grup nativ: '+escape(operation["target"])+'</strong></p><p>Se creează o integrare Group nouă cu membrii exacți indicați. Membrii nu sunt ascunși. Nu se execută comenzi asupra lor. Eliminarea ulterioară nu este automată.</p><pre>'+op+'</pre>'
         elif operation.get("kind")=="system" and operation.get("action") in ("registry_create","registry_delete","integration_enable","integration_disable"):
             action=operation["action"]
             labels={"registry_create":"Creare registru","registry_delete":"Ștergere registru","integration_enable":"Activare integrare","integration_disable":"Dezactivare integrare"}

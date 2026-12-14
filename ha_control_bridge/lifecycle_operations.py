@@ -13,6 +13,7 @@ ID=re.compile(r"[a-z0-9][a-z0-9_-]{0,119}\Z")
 PROTECTED={"ha_control","ha_control_bridge","homeassistant","hassio","websocket_api","auth","http","api","network","mqtt","default_config","config","cloud","mobile_app","onboarding","ssdp","zeroconf","dhcp"}
 def fail(code="INVALID_CONFIGURATION"):raise BridgeError(code)
 def identity(v):return isinstance(v,str) and ID.fullmatch(v) and not SECRET.search(v)
+def entry_id(v):return isinstance(v,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,120}",v) and not SECRET.search(v)
 def name(v):return isinstance(v,str) and 1<=len(v)<=100 and v.strip()==v and safe_text(v)!=REDACTED
 def digest(v):
     try:return hashlib.sha256(json.dumps(v,ensure_ascii=True,sort_keys=True,separators=(",",":"),allow_nan=False).encode()).hexdigest()
@@ -37,7 +38,7 @@ def parse(op):
     elif a=="registry_delete":
         d,sep,i=t.partition(".")
         if d not in KINDS or not sep or not identity(i):fail("INVALID_ARGUMENTS")
-    elif not identity(t):fail("INVALID_ARGUMENTS")
+    elif not entry_id(t):fail("INVALID_ARGUMENTS")
     return dict(op)
 def collection(domain,ws):
     rows=ws("config/"+domain+"/list",{})
