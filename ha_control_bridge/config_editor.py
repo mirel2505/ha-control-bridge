@@ -174,9 +174,23 @@ def predicate(value):
         return pattern is not PREDICATE_STATE or STATE.fullmatch(m[2]) is not None
     return False
 
+def time_pattern(v,kind):
+    legacy="platform"
+    keys(v,(kind,legacy,"hours","minutes","seconds","alias","id"))
+    if kind in v and legacy in v or not set(v)&{"hours","minutes"}:invalid()
+    if any(k in v and not text(v[k]) for k in ("alias","id")):invalid()
+    # Do not introduce second-level or every-minute scheduling through this
+    # adapter. Fixed hour/minute/second and selected minute divisors only.
+    if "hours" in v and not (v["hours"]=="*" or type(v["hours"]) is int and 0<=v["hours"]<=23):invalid()
+    if "minutes" in v and not (type(v["minutes"]) is int and 0<=v["minutes"]<=59 or v["minutes"] in ("/5","/10","/15","/20","/30")):invalid()
+    if "seconds" in v and not (type(v["seconds"]) is int and 0<=v["seconds"]<=59):invalid()
+
 def clause(v,kind,depth=0):
     if not isinstance(v,dict) or depth>5:invalid()
     legacy="platform" if kind=="trigger" else kind
+    if kind=="trigger" and v.get(kind,v.get(legacy))=="time_pattern":
+        time_pattern(v,kind)
+        return
     if v.get(kind,v.get(legacy))=="template":
         keys(v,(kind,legacy,"value_template","alias","id","for"),("value_template",))
         if kind!=legacy and kind in v and legacy in v:invalid()
