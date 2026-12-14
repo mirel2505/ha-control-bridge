@@ -206,3 +206,26 @@ class DashboardPatchTests(unittest.TestCase):
         for path in (["views",0,"popup","title"],["views",0,"cards",0,"popup","popup","title"],["views",0,"cards",0,"tap_action","title"],["views",0,"cards",0,"popup","service"]):
             op={**self.op(),"configuration":json.dumps({"edits":[{"path":path,"value":"No"}]})}
             with self.assertRaises(BridgeError):s.parse(op)
+
+class AdditionalNativeCardsTests(DashboardPatchTests):
+    def test_extended_cards_and_exact_inverse(self):
+        cards=[
+            {"type":"history-graph","entities":[{"entity":"sensor.living","name":"Living","color":"#12ab34"}],"hours_to_show":48,"show_names":True,"min_y_axis":10,"max_y_axis":30},
+            {"type":"glance","entities":[{"entity":"sensor.living","name":"Living","icon":"mdi:home"}],"columns":2,"show_state":True},
+            {"type":"gauge","entity":"sensor.living","min":0,"max":40,"needle":True},
+            {"type":"sensor","entity":"sensor.living","graph":"line","hours_to_show":24,"detail":2},
+            {"type":"entities","entities":[{"entity":"sensor.living","name":"Living","icon":"mdi:home"}]}
+        ]
+        for card in cards:
+            state,ws,writes=self.fixture()
+            original=copy.deepcopy(state[0]);base=p.digest(original);path=["views",0,"cards"]
+            op={**self.op(),"configuration":json.dumps({"expected_sha256":base,"edits":[{"path":path,"index":1,"card":card}]})}
+            prior=s.inspect(op,ws=ws)
+            stage,obs=s.dispatch(op,ID,ws,prior=prior)
+            self.assertEqual(stage,"done")
+            self.assertEqual(state[0]["views"][0]["cards"][1],card)
+            inverse={**op,"configuration":json.dumps({"expected_sha256":obs["sha256"],"result_sha256":base,"edits":[{"path":path,"index":1,"delete_card":True}]})}
+            s.dispatch(inverse,"b"*32,ws,prior=s.inspect(inverse,ws=ws))
+            self.assertEqual(state[0],original)
+        for card in ({"type":"gauge","entity":"sensor.x","min":10,"max":10},{"type":"history-graph","entities":["sensor.x",{"entity":"sensor.x"}]},{"type":"glance","entities":[{"entity":"sensor.x","tap_action":{"action":"toggle"}}]},{"type":"sensor","entity":"sensor.x","hours_to_show":721}):
+            self.assertFalse(p.card_valid(card))
