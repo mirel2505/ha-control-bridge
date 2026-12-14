@@ -125,7 +125,9 @@ def render_write_plans():
             summary='<p><strong>'+label+': '+escape(operation["target"])+'</strong><br>Versiune: '+escape(operation["version"])+'</p><p>'+warning+'</p><details><summary>Detalii exacte</summary><pre>'+op+'</pre></details>'
         elif operation.get("kind")=="yaml" and "patch" in operation:
             patch=operation["patch"]
-            summary='<p><strong>Editare punctuală YAML: '+escape(operation["path"])+'</strong><br>'+escape(json.dumps(patch["node_path"],ensure_ascii=False))+'<br>Anterior: '+escape(patch["prior"])+' → Solicitat: '+escape(patch["value"])+'</p><p>Restul fișierului rămâne identic. Configurația Home Assistant este verificată înainte și după scriere; revenirea este condiționată de amprenta exactă.</p><details><summary>Amprente exacte</summary><pre>'+op+'</pre></details>'
+            edits=patch.get("edits",[patch])
+            lines="".join('<li>'+escape(json.dumps(e["node_path"],ensure_ascii=False))+'<br>Anterior: '+escape(e["prior"])+' → Solicitat: '+escape(e["value"])+'</li>' for e in edits)
+            summary='<p><strong>Editare punctuală YAML: '+escape(operation["path"])+'</strong></p><ul>'+lines+'</ul><p>Toate modificările din acest fișier sunt aplicate împreună. Restul fișierului rămâne identic. Configurația Home Assistant este verificată înainte și după scriere; revenirea este condiționată de amprenta exactă.</p><details><summary>Amprente exacte</summary><pre>'+op+'</pre></details>'
         elif operation.get("kind")=="system" and operation.get("action")=="dashboard_patch":
             summary='<p><strong>Modificare punctuală dashboard: '+escape(operation["target"])+'</strong></p><p>Câmpurile neatinse sunt păstrate și verificate prin amprenta configurației integrale.</p><pre>'+op+'</pre>'
         elif operation.get("kind")=="system" and operation.get("action")=="restore_full":
