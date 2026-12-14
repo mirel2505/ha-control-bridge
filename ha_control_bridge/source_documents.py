@@ -13,7 +13,7 @@ INPUT=re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,59}\Z")
 INPUT_FIELDS={"entity_id","above","below","temperature","value","brightness","brightness_pct","percentage","position","color_temp_kelvin","delay"}
 
 def source_kind(path):
-    if not valid_path(path):return None
+    if not valid_path(path) or len(path)>420:return None
     parts=PurePosixPath(path).parts
     if len(parts)>=3 and parts[0]=="blueprints" and parts[1] in ("automation","script") and path.endswith(".yaml"):
         return parts[1]
@@ -100,7 +100,7 @@ def blueprint_document(data,domain):
         from config_editor import normalize
         normalize(domain,"fixture",{**body,"alias":body.get("alias",meta["name"])})
         return raw
-    except (UnicodeError,yaml.YAMLError,ValueError,TypeError,KeyError,RecursionError):fail()
+    except (UnicodeError,yaml.YAMLError,ValueError,TypeError,KeyError,OverflowError,RecursionError):fail()
 
 def validate(path,data):
     kind=source_kind(path)
