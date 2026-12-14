@@ -328,3 +328,28 @@ class ExistingCustomCardModTests(unittest.TestCase):
         inverse={**op,"configuration":json.dumps({"expected_sha256":p.digest(wanted),"result_sha256":prior["sha256"],"edits":[{"path":path,"remove":True}]})}
         self.assertEqual(p.prior_and_desired(inverse,wanted)[1],raw)
         self.assertFalse(p.card_valid({"type":"custom:custom-display","card_mod":style}))
+
+class NativeDisplayOptionTests(unittest.TestCase):
+    def op(self,raw,edits):
+        return {"action":"dashboard_patch","target":"dashboard-acasa","configuration":json.dumps({"expected_sha256":p.digest(raw),"edits":edits})}
+    def test_scale_and_severity_exact_inverse(self):
+        raw={"views":[{"cards":[{"type":"gauge","entity":"sensor.demo","min":0,"max":100,"severity":{"green":0,"yellow":50,"red":80},"opaque":{"keep":True}}]}]}
+        path=["views",0,"cards",0]
+        edits=[{"path":path+["min"],"value":10},{"path":path+["max"],"value":200},{"path":path+["severity"],"value":{"green":10,"yellow":100,"red":180}}]
+        prior,wanted=p.prior_and_desired(self.op(raw,edits),raw)
+        self.assertEqual(wanted["views"][0]["cards"][0]["opaque"],{"keep":True})
+        undo={"action":"dashboard_patch","target":"dashboard-acasa","configuration":json.dumps({"expected_sha256":p.digest(wanted),"result_sha256":prior["sha256"],"edits":[{"path":x["path"],"value":x["value"]} for x in prior["values"]]})}
+        self.assertEqual(p.prior_and_desired(undo,wanted)[1],raw)
+        with self.assertRaises(BridgeError):p.prior_and_desired(self.op(raw,[{"path":path+["max"],"value":40}]),raw)
+    def test_sensor_limits_and_history_scale(self):
+        raw={"views":[{"cards":[{"type":"sensor","entity":"sensor.demo","graph":"line"},{"type":"history-graph","entities":["sensor.demo"],"min_y_axis":1,"max_y_axis":100}]}]}
+        sensor=["views",0,"cards",0];history=["views",0,"cards",1]
+        edits=[{"path":sensor+["limits"],"value":{"min":0,"max":40}},{"path":sensor+["color"],"value":"#112233"},{"path":history+["logarithmic_scale"],"value":True}]
+        prior,wanted=p.prior_and_desired(self.op(raw,edits),raw)
+        self.assertEqual(wanted["views"][0]["cards"][0]["limits"],{"min":0,"max":40})
+        with self.assertRaises(BridgeError):p.prior_and_desired(self.op(wanted,[{"path":history+["min_y_axis"],"value":0}]),wanted)
+        with self.assertRaises(BridgeError):p.prior_and_desired(self.op(raw,[{"path":sensor+["severity"],"value":{"green":0,"yellow":10,"red":20}}]),raw)
+    def test_display_request_requires_hash_and_exact_typed_data(self):
+        for field,value in (("limits",{"min":10,"max":0}),("severity",{"green":0,"yellow":0,"red":20}),("color","url(x)"),("detail",True),("hours_to_show",721)):
+            self.assertFalse(p.display_value(field,value))
+        with self.assertRaises(BridgeError):p.patch_request({"configuration":json.dumps({"edits":[{"path":["views",0,"cards",0,"hours_to_show"],"value":48}]})})
