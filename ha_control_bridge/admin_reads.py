@@ -98,7 +98,15 @@ def dashboard_projection(value,depth=0,budget=None):
         result={k:dashboard_projection(v,depth+1,budget) for k,v in value.items() if k in DASH_FIELDS}
         # Only the exact read-only card action is disclosed. Never expose
         # service data, navigation paths or custom event payloads.
-        from dashboard_patch import safe_tap,safe_card_mod
+        from dashboard_patch import safe_tap,safe_card_mod,DISPLAY_FIELDS,display_value
+        kind=value.get("type")
+        if isinstance(kind,str):
+            for field,kinds in DISPLAY_FIELDS.items():
+                if kind in kinds and field in value and display_value(field,value[field]):
+                    cost=1+len(value[field]) if isinstance(value[field],dict) else 1
+                    budget[0]-=cost
+                    if budget[0]<0 or depth+(2 if isinstance(value[field],dict) else 1)>18:raise BridgeError("RESPONSE_TOO_LARGE")
+                    result[field]=value[field]
         if safe_tap(value.get("tap_action")):
             budget[0]-=2
             if budget[0]<0 or depth+2>18:raise BridgeError("RESPONSE_TOO_LARGE")
