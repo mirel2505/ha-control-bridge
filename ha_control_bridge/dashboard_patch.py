@@ -8,7 +8,7 @@ from bridge import BridgeError
 from extended_read import safe_text, REDACTED, SECRET, ATTR_KEYS
 from helper_operations import pairs
 
-FIELDS={"title","name","heading","icon","entity","primary","secondary","icon_color","layout","fill_container","multiline_secondary","columns","square","tap_action"}
+FIELDS={"title","name","heading","icon","entity","primary","secondary","icon_color","layout","fill_container","multiline_secondary","columns","square","tap_action","card_mod"}
 MUSHROOM={"custom:mushroom-template-card","custom:mushroom-legacy-template-card","custom:mushroom-entity-card","custom:mushroom-light-card","custom:mushroom-climate-card","custom:mushroom-number-card","custom:mushroom-fan-card","custom:mushroom-cover-card","custom:mushroom-select-card"}
 TEMPLATE_CARDS={"custom:mushroom-template-card","custom:mushroom-legacy-template-card"}
 ENTITY=re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}\Z")
@@ -61,7 +61,29 @@ def inverse_order(order):
 def safe_tap(v):
     return isinstance(v,dict) and set(v)=={"action"} and isinstance(v["action"],str) and v["action"] in ("more-info","none")
 
+# Only literal cosmetic declarations from a bounded CSS grammar.
+# No selectors beyond ha-card, templates, URLs, functions or nested rules.
+def safe_card_mod(v):
+    if not isinstance(v,dict) or set(v)!={"style"} or not isinstance(v["style"],str) or len(v["style"])>180:return False
+    m=re.fullmatch(r"ha-card *\{ *([^{}]+) *\}",v["style"])
+    if not m:return False
+    rules=m[1].strip(" ").split(";")
+    if len(rules)<2 or rules[-1].strip(" ") or len(rules)>4:return False
+    seen=set()
+    for rule in rules[:-1]:
+        k,sep,x=rule.strip(" ").partition(":")
+        k=k.strip(" ");x=x.strip(" ")
+        if not sep or k in seen:return False
+        if k=="border-radius":
+            if not re.fullmatch(r"(?:0|[1-9]|[1-3][0-9]|40)px",x):return False
+        elif k in ("border-color","background-color","color"):
+            if not re.fullmatch(r"#[0-9a-fA-F]{6}",x):return False
+        else:return False
+        seen.add(k)
+    return True
+
 def value_valid(field,v):
+    if field=="card_mod":return safe_card_mod(v)
     if field=="tap_action":return safe_tap(v)
     if field in ("title","name","heading"):return text(v)
     if field in ("primary","secondary"):return text(v) or template(v)
@@ -92,6 +114,8 @@ CARD_CONTAINERS={"vertical-stack","horizontal-stack","grid"}
 # Only card types with confirmed configurable native/custom tap handlers.
 TAP_CARDS={"tile","entity","custom:mushroom-entity-card","custom:mushroom-template-card","custom:mushroom-legacy-template-card"}
 for kind in TAP_CARDS & CARD_FIELDS.keys():CARD_FIELDS[kind].add("tap_action")
+MOD_CARDS={"tile","entity","sensor","gauge","history-graph","glance","entities"}
+for kind in MOD_CARDS: CARD_FIELDS[kind].add("card_mod")
 CARD_LISTS={"entities","glance","history-graph"}
 
 def card_plain(v):
@@ -287,6 +311,7 @@ def node(raw,path):
     if field in ("columns","square") and card!="grid":fail()
     if field=="heading" and card!="heading":fail()
     if field=="tap_action" and (card not in TAP_CARDS or not entity(current.get("entity"))):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    if field=="card_mod" and card not in MOD_CARDS:fail("DASHBOARD_FIELD_UNSUPPORTED")
     return current
 def array_at(raw,path):
     current=parent_node(raw,path[:-1])
