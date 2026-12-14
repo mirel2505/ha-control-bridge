@@ -149,8 +149,34 @@ WEEKDAYS=("mon","tue","wed","thu","fri","sat","sun")
 def clock(v):
     return isinstance(v,str) and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?",v) is not None
 
+# Only literal, read-only state predicates. Never evaluate Jinja here or
+# accept arbitrary expressions, attributes, service calls or dynamic IDs.
+PREDICATE_ENTITY=r"([a-z][a-z0-9_]*\.[a-z0-9_]{1,120})"
+PREDICATE_STATE=re.compile(r"\{\{\s*is_state\(\s*'"+PREDICATE_ENTITY+r"'\s*,\s*'([^']{1,40})'\s*\)\s*\}\}\Z")
+PREDICATE_HAS=re.compile(r"\{\{\s*has_value\(\s*'"+PREDICATE_ENTITY+r"'\s*\)\s*\}\}\Z")
+PREDICATE_NUMBER=re.compile(r"\{\{\s*states\(\s*'"+PREDICATE_ENTITY+r"'\s*\)\s*\|\s*float\(\s*(-?\d{1,5}(?:\.\d{1,4})?)\s*\)\s*(?:>=|<=|==|!=|>|<)\s*(-?\d{1,5}(?:\.\d{1,4})?)\s*\}\}\Z")
+PREDICATE_MASKED={"text","input_text","conversation","event","notify","camera","image"}
+def predicate(value):
+    if not isinstance(value,str) or len(value)>240:return False
+    for pattern in (PREDICATE_STATE,PREDICATE_HAS,PREDICATE_NUMBER):
+        m=pattern.fullmatch(value)
+        if not m:continue
+        e=m[1]
+        if not entity(e) or e.split(".")[0] in PREDICATE_MASKED:return False
+        return pattern is not PREDICATE_STATE or STATE.fullmatch(m[2]) is not None
+    return False
+
 def clause(v,kind,depth=0):
     if not isinstance(v,dict) or depth>5:invalid()
+    legacy="platform" if kind=="trigger" else kind
+    if v.get(kind,v.get(legacy))=="template":
+        keys(v,(kind,legacy,"value_template","alias","id","for"),("value_template",))
+        if kind!=legacy and kind in v and legacy in v:invalid()
+        if not predicate(v["value_template"]) or any(k in v and not text(v[k]) for k in ("alias","id")):invalid()
+        if "for" in v:
+            if kind!="trigger":invalid()
+            duration(v["for"])
+        return
     if kind=="condition" and v.get("condition")=="time":
         keys(v,("condition","before","after","weekday","alias"),("condition",))
         if "alias" in v and not text(v["alias"]):invalid()

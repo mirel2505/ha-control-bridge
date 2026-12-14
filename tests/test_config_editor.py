@@ -86,6 +86,18 @@ class ConfigEditor(unittest.TestCase):
             with self.assertRaises(BridgeError):c.normalize("script","demo",{"alias":"Fixture","sequence":[{"action":service,"target":{"entity_id":ids},"data":data}]})
         with self.assertRaises(BridgeError):c.normalize("scene","demo",{"name":"Fixture","entities":{"light.demo":{"state":"on","unsupported":1}}})
 
+    def test_literal_jinja_predicate_trigger_condition_and_restore(self):
+        value={"alias":"Fixture","triggers":[{"trigger":"template","value_template":"{{ states('sensor.demo') | float(0) > 22.5 }}","for":30}],"conditions":[{"condition":"template","value_template":"{{ has_value('sensor.demo') }}"}],"actions":[{"condition":"template","value_template":"{{ is_state('binary_sensor.demo', 'on') }}"},{"action":"switch.turn_on","target":{"entity_id":"switch.demo"}}]}
+        self.assertEqual(self.execute(self.plan("automation","create",value))["configuration"],value)
+        edited={**value,"alias":"Updated"}
+        receipt=self.execute(self.plan("automation","update",edited))
+        self.restore(receipt["backup_id"])
+        self.assertEqual(self.rows[("automation","demo")],value)
+    def test_literal_jinja_predicate_rejects_dynamic_execution(self):
+        for template in ("{{ cycler.__init__.__globals__ }}","{{ states('input_text.demo') | float(0) > 1 }}","{{ is_state('sensor.demo', 'secret') }}","{{ states(entity_id) | float(0) > 1 }}","{{ states('sensor.demo') | float(0) > 1 and true }}","{{ state_attr('sensor.demo', 'access_token') }}"):
+            with self.assertRaises(BridgeError):c.normalize("script","demo",{"alias":"Fixture","sequence":[{"condition":"template","value_template":template}]})
+        with self.assertRaises(BridgeError):c.normalize("script","demo",{"alias":"Fixture","sequence":[{"condition":"template","value_template":"{{ has_value('sensor.demo') }}","for":5}]})
+
     def test_create_update_delete_restore(self):
         for domain,value in (("automation",AUTO),("script",SCRIPT),("scene",SCENE)):
             with self.subTest(domain=domain):
