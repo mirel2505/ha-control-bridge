@@ -171,7 +171,13 @@ class ConfigEditor(unittest.TestCase):
         self.assertNotIn("bridge_prepare_config_change",[x["name"] for x in definitions({**settings,"config_writes":False})])
 if __name__=="__main__":unittest.main()
 
-class TimePatternTests(ConfigEditor):
+class TimePatternTests(unittest.TestCase):
+    # Reuse the isolated fixture without inheriting and rerunning old tests.
+    setUp=ConfigEditor.setUp
+    io=ConfigEditor.io
+    execute=ConfigEditor.execute
+    plan=ConfigEditor.plan
+    restore=ConfigEditor.restore
     def test_create_update_restore_periodic_trigger(self):
         old={**AUTO,"triggers":[{"trigger":"time_pattern","minutes":"/5"}]}
         new={**AUTO,"triggers":[{"platform":"time_pattern","hours":"*","minutes":"/15","seconds":0}]}
