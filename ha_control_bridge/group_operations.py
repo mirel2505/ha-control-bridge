@@ -12,7 +12,7 @@ ACTION="group_create"
 ALL_KINDS=("light","switch","binary_sensor")
 KINDS=ALL_KINDS+("fan","cover","button","sensor","calendar","event","lock","media_player","notify","valve")
 NUMERIC_DOMAINS=("sensor","number","input_number")
-NUMERIC_MODES=("min","max","mean","sum","median","range","stdev")
+NUMERIC_MODES=("min","max","mean","sum","median","range","stdev","product","last","first_available")
 FLOW=re.compile(r"[A-Za-z0-9_-]{1,120}\Z")
 ENTITY=re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}\Z")
 def fail(code="INVALID_CONFIGURATION"):raise BridgeError(code)
@@ -59,7 +59,7 @@ def inspect(op,ws,read=None):
     result={"count":len(groups),"identity":digest(sorted(groups)),"members_sha256":member_digest(desired,entities(ws))}
     if op["target"]=="sensor":
         if read is None:fail("NUMERIC_STATE_UNVERIFIED")
-        unit,_=numeric.snapshot(desired["entities"],read)
+        unit=numeric.prepare(desired["entities"],read,desired["type"])
         result["unit_sha256"]=digest(unit)
     return result
 def verify(op,prior,receipt,ws,read):

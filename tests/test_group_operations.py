@@ -77,3 +77,30 @@ class GroupTests(unittest.TestCase):
             state["sensor.room"]+=1
             with self.assertRaises(BridgeError):verify(members,"sensor.room",read,mode,"°C")
         with self.assertRaises(BridgeError):expected("stdev",[1.0])
+
+
+    def test_numeric_selection_and_unitless_product(self):
+        import json
+        from numeric_helpers import prepare,verify
+        members=["sensor.one","number.two"]
+        rows={
+            "sensor.one":{"entity_id":"sensor.one","state":"2","attributes":{},"last_updated":"2026-12-14T12:00:00Z"},
+            "number.two":{"entity_id":"number.two","state":"3","attributes":{},"last_updated":"2026-12-14T12:01:00Z"},
+            "sensor.room":{"entity_id":"sensor.room","state":"3","attributes":{"last_entity_id":"number.two"}},
+        }
+        def read(path):return rows[path.split("/",1)[1]]
+        for mode in ("last","first_available","product"):
+            op=g.parse({"action":"group_create","target":"sensor","configuration":json.dumps({"name":"Room","entities":members,"type":mode})})
+            self.assertEqual(g.config(op)["type"],mode)
+            self.assertIsNone(prepare(members,read,mode))
+        verify(members,"sensor.room",read,"last",None)
+        rows["sensor.room"]["attributes"]["last_entity_id"]="sensor.one"
+        with self.assertRaises(BridgeError):verify(members,"sensor.room",read,"last",None)
+        rows["sensor.room"].update(state="2",attributes={"first_available_entity_id":"sensor.one"})
+        verify(members,"sensor.room",read,"first_available",None)
+        rows["sensor.room"].update(state="6",attributes={})
+        verify(members,"sensor.room",read,"product",None)
+        for e in members:rows[e]["attributes"]["unit_of_measurement"]="°C"
+        with self.assertRaises(BridgeError):prepare(members,read,"product")
+        rows["number.two"]["last_updated"]="bad"
+        with self.assertRaises(BridgeError):prepare(members,read,"last")
