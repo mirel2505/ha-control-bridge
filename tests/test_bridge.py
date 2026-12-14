@@ -177,3 +177,13 @@ class UpdateMarkerPanelTests(unittest.TestCase):
             self.assertIn("Versiune: 2.0",page)
             self.assertIn("Nu instalează actualizări",page)
             self.assertIn('value="approve"',page)
+
+class RestoreApprovalPanelTests(unittest.TestCase):
+    def test_restore_warning_does_not_claim_archive_integrity(self):
+        from bridge_actions import PLANS
+        row={"id":"a"*32,"nonce":"x"*43,"stage":"pending","operation":{"kind":"system","action":"restore_full","target":"old","recovery_backup":"new","prior":{"metadata_version":1}}}
+        with patch.object(PLANS,"local_pending",return_value=[row]):
+            page=bridge.render_write_plans()
+        self.assertIn("Restaurare completă: old",page)
+        self.assertIn("Backup de revenire: new",page)
+        self.assertIn("nu sunt garantate",page)
