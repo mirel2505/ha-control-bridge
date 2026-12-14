@@ -43,10 +43,35 @@ def backups(raw):
         "agent_error_count":error_count,
         **{k:stamp(raw.get(k)) for k in ("last_attempted_automatic_backup","last_completed_automatic_backup","next_automatic_backup","next_automatic_backup_additional")},
         "archive_verified":False,"restore_verified":False}
+def update_details(state,attrs):
+    # Core exposes a bool and optional percentage; legacy integer progress
+    # (including 0) represents an active operation, not a completed install.
+    if state not in ("on","off") or not isinstance(attrs,dict):
+        return "unverified","unverified","unverified"
+    v=attrs.get("in_progress")
+    pct=attrs.get("update_percentage")
+    valid_pct=pct is None or type(pct) in (int,float) and math.isfinite(pct) and 0<=pct<=100
+    if not valid_pct:progress="unverified"
+    elif v is True:progress="active"
+    elif v is False:progress="inactive" if pct is None else "unverified"
+    elif type(v) is int and 0<=v<=100 and (pct is None or pct==v):progress="active"
+    else:progress="unverified"
+    auto=attrs.get("auto_update")
+    automatic="automatic" if auto is True else "manual" if auto is False else "unverified"
+    installed=attrs.get("installed_version");latest_version=attrs.get("latest_version");skipped=attrs.get("skipped_version")
+    versions=all(isinstance(x,str) and 1<=len(x)<=120 for x in (installed,latest_version))
+    if not versions or "skipped_version" not in attrs:marker="unverified"
+    elif skipped is None:marker="not_skipped"
+    elif isinstance(skipped,str) and skipped==latest_version and skipped!=installed and state=="off":marker="skipped"
+    else:marker="unverified"
+    return progress,automatic,marker
+
 def updates(raw):
     entries=rows(raw)
     counts={"available":0,"not_available":0,"unknown":0,"unavailable":0,"other":0}
     progress={"active":0,"inactive":0,"unverified":0}
+    policy={k:0 for k in ("automatic","manual","unverified")}
+    markers={k:0 for k in ("skipped","not_skipped","unverified")}
     seen=set()
     for row in entries:
         ident=row.get("entity_id")
@@ -57,14 +82,11 @@ def updates(raw):
         state=row.get("state")
         if not isinstance(state,str):fail()
         counts[{"on":"available","off":"not_available","unknown":"unknown","unavailable":"unavailable"}.get(state,"other")]+=1
-        attrs=row.get("attributes")
-        v=attrs.get("in_progress") if isinstance(attrs,dict) else None
-        if state in ("unknown","unavailable"):kind="unverified"
-        elif v is True or type(v) in (int,float) and 0<v<=100:kind="active"
-        elif v is False or type(v) in (int,float) and v==0:kind="inactive"
-        else:kind="unverified"
+        kind,automatic,marker=update_details(state,row.get("attributes"))
         progress[kind]+=1
-    return {"total":len(seen),"counts":counts,"progress":progress,"installation_verified":False}
+        policy[automatic]+=1
+        markers[marker]+=1
+    return {"total":len(seen),"counts":counts,"progress":progress,"policy":policy,"markers":markers,"installation_verified":False}
 def apps(raw):
     # Supervisor v1 /addons returns installed entries, not the store catalog.
     # The native transport already unwraps the envelope; also accept an
@@ -77,6 +99,8 @@ def apps(raw):
     counts={k:0 for k in ("started","stopped","transitioning","error","unverified")}
     updates={k:0 for k in ("available","not_available","unverified")}
     management={k:0 for k in ("system_managed","user_managed","unverified")}
+    catalog={k:0 for k in ("available","unavailable","unverified")}
+    attachment={k:0 for k in ("attached","detached","unverified")}
     seen=set()
     for row in entries:
         slug=row.get("slug")
@@ -91,8 +115,12 @@ def apps(raw):
         updates["available" if value is True else "not_available" if value is False else "unverified"]+=1
         value=row.get("system_managed")
         management["system_managed" if value is True else "user_managed" if value is False else "unverified"]+=1
+        value=row.get("available")
+        catalog["available" if value is True else "unavailable" if value is False else "unverified"]+=1
+        value=row.get("detached")
+        attachment["detached" if value is True else "attached" if value is False else "unverified"]+=1
     return {"total":len(entries),"counts":counts,"updates":updates,"management":management,
-            "health_verified":False,"operation_verified":False}
+            "catalog":catalog,"attachment":attachment,"health_verified":False,"operation_verified":False}
 
 def retention_config(raw):
     # Core backup/config/info includes private creation settings (including

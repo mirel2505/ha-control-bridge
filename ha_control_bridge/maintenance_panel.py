@@ -44,6 +44,14 @@ def render_maintenance(query,reader):
             if set(counts)!=set(keys) or set(progress)!=set(pkeys) or sum(int(count(counts[k])) for k in keys)!=int(total) or sum(int(count(progress[k])) for k in pkeys)!=int(total):raise ValueError()
             output=number("Disponibile",counts["available"])+number("Fără actualizare",counts["not_available"])+number("În desfășurare",progress["active"])+number("Stare necunoscută / indisponibilă",counts["unknown"]+counts["unavailable"]+counts["other"])
             details='<p>Progres neverificat: <strong>'+count(progress["unverified"])+'</strong></p>'
+            if "policy" in result or "markers" in result:
+                policy=result["policy"];markers=result["markers"]
+                for values,fields in ((policy,("automatic","manual","unverified")),(markers,("skipped","not_skipped","unverified"))):
+                    if set(values)!=set(fields) or sum(int(count(values[k])) for k in fields)!=int(total):raise ValueError()
+                unknown=counts["unknown"]+counts["unavailable"]+counts["other"]
+                if min(progress["unverified"],policy["unverified"],markers["unverified"])<unknown or markers["skipped"]>counts["not_available"]:raise ValueError()
+                details+='<p>Actualizare automată: <strong>'+count(policy["automatic"])+'</strong> · manuală: <strong>'+count(policy["manual"])+'</strong> · politică neverificată: <strong>'+count(policy["unverified"])+'</strong></p>'
+                details+='<p>Versiuni ignorate: <strong>'+count(markers["skipped"])+'</strong> · marcaj neverificat: <strong>'+count(markers["unverified"])+'</strong></p>'
             note="Starea raportată de entitățile update nu confirmă instalarea unei versiuni."
             title="Actualizări"
         elif category=="backup_retention":
@@ -73,6 +81,11 @@ def render_maintenance(query,reader):
             output=number("Pornite",counts["started"])+number("Oprite",counts["stopped"])+number("În tranziție",counts["transitioning"])+number("Erori / neverificate",counts["error"]+counts["unverified"])
             details='<p>Actualizări disponibile: <strong>'+count(updates["available"])+'</strong> · stare actualizare neverificată: <strong>'+count(updates["unverified"])+'</strong></p>'
             details+='<p>Administrate de sistem: <strong>'+count(management["system_managed"])+'</strong> · tip administrare neverificat: <strong>'+count(management["unverified"])+'</strong></p>'
+            if "catalog" in result or "attachment" in result:
+                catalog=result["catalog"];attachment=result["attachment"]
+                check_partition(catalog,("available","unavailable","unverified"))
+                check_partition(attachment,("attached","detached","unverified"))
+                details+='<p>Indisponibile în catalog: <strong>'+count(catalog["unavailable"])+'</strong> · desprinse de repository: <strong>'+count(attachment["detached"])+'</strong> · stare catalog neverificată: <strong>'+count(catalog["unverified"])+'</strong></p>'
             note="Starea raportată de Supervisor nu confirmă sănătatea aplicațiilor sau executarea unei operații."
             title="Aplicații"
         checked=datetime.now(timezone.utc).strftime("%d.%m.%Y %H:%M:%S UTC")
