@@ -7,3 +7,6 @@ Candidate branch development/4.0, parent f972079192311241cf5d4642a4504e93a1906cd
 
 ## A2 — helper/dashboard authorization split
 Registry protocol v2. New internal bridge_prepare_config_action exposes only dashboard_patch and three helper CRUD actions when extended/core read, broad approved config writes, and persistent journal are ready. Full administrative tool remains separately gated and preserves prior compatibility. Plan kind, nonce, journal, execution rechecks, and uncertain recovery unchanged; action-specific gate now checked on execution and reconciliation. Tests staged, not run; existing Supervisor configuration-domain classification still needs review. No deployment.
+
+## A3 — capability inventory and Supervisor configuration policy
+The existing read capability response includes a versioned projection of six enum groups derived from actual registered MCP definitions. No provider data or credentials. Supervisor app settings/options mutations (including restore/apply through operation) now require both configuration permission and Full Access; normal integration metadata remains Read/Write, integration lifecycle Full Access. Existing exact per-app scope remains. Tests staged; no HAOS or CI. Legacy direct transport policy remains Worker migration work.

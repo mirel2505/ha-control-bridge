@@ -10,7 +10,7 @@ from bridge import BridgeError
 import metadata_editor as m
 import config_editor as c
 
-SETTINGS={"writes_enabled":True,"read_scope":"all","write_scope":"approved","config_writes":True}
+SETTINGS={"extended_read":True,"writes_enabled":True,"read_scope":"all","write_scope":"approved","config_writes":True,"system_writes":True}
 DASH={"title":"Demo","views":[{"title":"Main","path":"main","cards":[{"type":"entities","entities":["sensor.demo"]}]}]}
 CASES=[
  ("dashboard","demo-dashboard",DASH,{**DASH,"title":"Updated"}),
@@ -73,6 +73,16 @@ class MetadataEditorTests(unittest.TestCase):
                 for operation in ("create","delete"):
                     with self.assertRaisesRegex(BridgeError,"INVALID_CONFIGURATION"):
                         c.operation(SETTINGS,{"domain":domain,"config_id":id,"operation":operation,**({"configuration":json.dumps(new)} if operation=="create" else {})},io)
+    def test_supervisor_configuration_requires_full_access(self):
+        rw={**SETTINGS,"system_writes":False}
+        for domain in ("supervisor_app","supervisor_app_options"):
+            io=Mock()
+            with self.assertRaisesRegex(BridgeError,"WRITE_DISABLED"):
+                c.operation(rw,{"domain":domain,"config_id":"demo_app","operation":"update","configuration":"{}"},io)
+            io.assert_not_called()
+        domain,id,old,new=CASES[0]
+        op=c.operation(rw,{"domain":domain,"config_id":id,"operation":"update","configuration":json.dumps(new)},lambda *a:old)
+        self.assertEqual(op["desired"],new)
     def test_unsafe_dashboard_and_stale_metadata_fail_before_mutation(self):
         with self.assertRaises(BridgeError):
             m.normalize("dashboard","demo-dashboard",{"views":[{"title":"Main","cards":[{"type":"custom:evil"}]}]})

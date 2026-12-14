@@ -189,6 +189,9 @@ def operation(settings,args,io=request):
     keys(args,("domain","config_id","operation","configuration"),("domain","config_id","operation"))
     domain,id,a=args["domain"],args["config_id"],args["operation"]
     target(domain,id)
+    if domain in ("supervisor_app","supervisor_app_options"):
+        from system_operations import enabled as system_enabled
+        if not system_enabled(settings):raise BridgeError("WRITE_DISABLED")
     if a not in ("create","update","delete") or ("configuration" in args)==(a=="delete") or domain in metadata_editor.DOMAINS and a!="update":invalid()
     desired=None
     if a!="delete":
