@@ -4,7 +4,7 @@ Only explicitly implemented adapters can execute. Scope and approval remain in P
 from types import MappingProxyType
 from bridge import BridgeError
 
-REGISTRY_VERSION = 1
+REGISTRY_VERSION = 2
 COVERAGE_STATUSES = ("unsupported", "discoverable", "implemented", "tested", "live_verified")
 _ROWS = (
     ("backup_full", "full_access", "high", "supervisor", ()),
@@ -27,12 +27,13 @@ _ROWS = (
 )
 OPERATIONS = MappingProxyType({
     name: MappingProxyType({
-        "action": name, "required_access": access, "current_gate": "full_access",
+        "action": name, "required_access": access, "current_gate": access,
         "risk": risk, "provider": provider, "fields": fields,
         "schema_version": 1, "coverage": "implemented", "approval": "exact_local",
     }) for name, access, risk, provider, fields in _ROWS
 })
 ACTIONS = tuple(OPERATIONS)
+CONFIG_ACTIONS = tuple(name for name in ACTIONS if OPERATIONS[name]["required_access"] == "read_write")
 
 def operation(action):
     if not isinstance(action, str) or action not in OPERATIONS:

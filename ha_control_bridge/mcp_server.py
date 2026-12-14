@@ -14,7 +14,7 @@ import managed_files
 import config_editor
 from metadata_editor import app_option_scope
 import system_operations
-from operation_registry import capability_snapshot
+from operation_registry import CONFIG_ACTIONS, capability_snapshot
 from core_reads import core_read, DATASETS
 from admin_reads import admin_read, DATASETS as ADMIN_DATASETS
 
@@ -142,6 +142,8 @@ def definitions(settings=None):
             base += [tool("bridge_read_editable_config","Read only the exact validated editable configuration subset",config_target,("domain","config_id")),
                      write_tool("bridge_prepare_config_change","Prepare an exact reversible configuration change",{**config_target,"operation":{"type":"string","enum":["create","update","delete"]},"configuration":{"type":"string"}},("domain","config_id","operation")),
                      write_tool("bridge_prepare_config_restore","Prepare restoration of a verified configuration backup",{"backup_id":{"type":"string"}},("backup_id",))]
+        if PLANS.configuration_action_enabled(settings):
+            base += [write_tool("bridge_prepare_config_action","Prepare an exact helper or dashboard configuration operation for local owner approval",{"action":{"type":"string","enum":list(CONFIG_ACTIONS)},"target":{"type":"string"},"configuration":{"type":"string","maxLength":1500}},("action","target"),True)]
         if PLANS.system_enabled(settings):
             base += [write_tool("bridge_prepare_system_action","Prepare an exact system operation for local owner approval; interruptions require manual reconciliation",{"action":{"type":"string","enum":list(system_operations.ACTIONS)},"target":{"type":"string"},"recovery_backup":{"type":"string"},"version":{"type":"string"},"backup":{"type":"boolean"},"configuration":{"type":"string","maxLength":1500}},("action",),True)]
         if managed_files.enabled(settings):
@@ -211,7 +213,7 @@ def dispatch(message, settings, state_reader=entity_state, status_reader=connect
                 elif not writes:level="read"
                 elif not (managed and config):level="custom"
                 else:level="full_access" if settings.get("system_writes") is True else "read_write"
-                result=tool_result({"read_scope":settings["read_scope"],"yaml_read":bool(settings["yaml_files"]),"yaml_raw":False,"yaml_exact_read":any(tool["name"]=="bridge_yaml_read_exact" for tool in definitions(settings)),"diagnostic_attributes":broad,"writes_enabled":writes,"page_size_max":100,"local_access_level":level,"managed_ready":managed,"config_ready":config,"system_ready":system,"exact_update_ready":system,"operation_registry":capability_snapshot(system_operations.ACTIONS if system else ())})
+                result=tool_result({"read_scope":settings["read_scope"],"yaml_read":bool(settings["yaml_files"]),"yaml_raw":False,"yaml_exact_read":any(tool["name"]=="bridge_yaml_read_exact" for tool in definitions(settings)),"diagnostic_attributes":broad,"writes_enabled":writes,"page_size_max":100,"local_access_level":level,"managed_ready":managed,"config_ready":config,"system_ready":system,"exact_update_ready":system,"operation_registry":capability_snapshot(system_operations.ACTIONS if system else CONFIG_ACTIONS if PLANS.configuration_action_enabled(settings) else ())})
             elif settings.get("core_reads") and settings.get("read_scope")=="all" and name=="bridge_read_admin":
                 result=tool_result(admin_read(settings,args))
             elif settings.get("core_reads") and name=="bridge_read_core":
@@ -227,6 +229,8 @@ def dispatch(message, settings, state_reader=entity_state, status_reader=connect
                 result=tool_result(config_editor.read_config(settings,args))
             elif config_editor.enabled(settings) and name in {"bridge_prepare_config_change","bridge_prepare_config_restore"}:
                 result=tool_result(PLANS.prepare_config(settings,args,name=="bridge_prepare_config_restore"))
+            elif PLANS.configuration_action_enabled(settings) and name=="bridge_prepare_config_action":
+                result=tool_result(PLANS.prepare_system(settings,args,configuration=True))
             elif PLANS.system_enabled(settings) and name=="bridge_prepare_system_action":
                 result=tool_result(PLANS.prepare_system(settings,args))
             elif managed_files.enabled(settings) and name in {"bridge_prepare_file_change","bridge_prepare_file_restore"}:

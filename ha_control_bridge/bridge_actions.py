@@ -131,10 +131,23 @@ class Plans:
     def system_enabled(self,settings):
         import system_operations
         return self.system_journal is not None and system_operations.enabled(settings)
-    def prepare_system(self,settings,args):
+    def configuration_action_enabled(self,settings):
+        import config_editor
+        return (self.system_journal is not None and settings.get("extended_read") is True
+                and settings.get("core_reads") is True and config_editor.enabled(settings))
+    def system_operation_enabled(self,settings,action):
+        from operation_registry import CONFIG_ACTIONS, ACTIONS
+        return isinstance(action,str) and action in ACTIONS and (
+            self.system_enabled(settings) or
+            (action in CONFIG_ACTIONS and self.configuration_action_enabled(settings)))
+    def prepare_system(self,settings,args,configuration=False):
         import system_operations
-        if not self.system_enabled(settings):raise BridgeError("WRITE_DISABLED")
+        from operation_registry import CONFIG_ACTIONS
+        if configuration:
+            if not self.configuration_action_enabled(settings):raise BridgeError("WRITE_DISABLED")
+        elif not self.system_enabled(settings):raise BridgeError("WRITE_DISABLED")
         args=system_operations.parse(args)
+        if configuration and args["action"] not in CONFIG_ACTIONS:raise BridgeError("OPERATION_NOT_ALLOWED")
         prior=system_operations.inspect(args)
         return self._save({"kind":"system",**args,"prior":prior})
     def _row(self,id):
@@ -183,7 +196,7 @@ class Plans:
     def status(self,id,settings=None):
         with self.lock:
             row=self._row(id)
-            if settings is not None and self.system_enabled(settings) and row["stage"]=="uncertain" and row["operation"].get("kind")=="system":
+            if settings is not None and row["stage"]=="uncertain" and row["operation"].get("kind")=="system" and self.system_operation_enabled(settings,row["operation"].get("action")):
                 import system_operations
                 record=self.system_journal.status(id)
                 # Only durable uncertain records can be recovered. No dispatch.
@@ -235,7 +248,7 @@ class Plans:
         try:
             if op["kind"]=="system":
                 import system_operations
-                if not self.system_enabled(settings):raise BridgeError("WRITE_DISABLED")
+                if not self.system_operation_enabled(settings,op.get("action")):raise BridgeError("WRITE_DISABLED")
                 args={k:v for k,v in op.items() if k not in {"kind","prior"}}
                 if system_operations.inspect(args)!=op["prior"]:raise BridgeError("STATE_CHANGED")
                 if row["expires"]<=self.clock():raise BridgeError("PLAN_EXPIRED")
