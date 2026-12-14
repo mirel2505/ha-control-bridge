@@ -36,6 +36,7 @@ options:
   remote_writes_enabled: false
   remote_write_scope: selected
   remote_managed_files_enabled: false
+  remote_source_file_lifecycle_enabled: false
   remote_config_writes_enabled: false
   remote_system_writes_enabled: false
   remote_app_option_slugs: []
@@ -60,6 +61,7 @@ schema:
   remote_writes_enabled: bool
   remote_write_scope: list(selected|approved)
   remote_managed_files_enabled: bool
+  remote_source_file_lifecycle_enabled: bool
   remote_config_writes_enabled: bool
   remote_system_writes_enabled: bool
   remote_app_option_slugs:
