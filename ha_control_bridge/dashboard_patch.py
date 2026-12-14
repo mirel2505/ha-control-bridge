@@ -74,17 +74,33 @@ CARD_FIELDS={
     "horizontal-stack":{"cards","title"},
     "grid":{"cards","title","columns","square"},
     "entities":{"entities","title","show_header_toggle","state_color"},
+    "history-graph":{"entities","title","hours_to_show","show_names","label_position","logarithmic_scale","min_y_axis","max_y_axis","fit_y_data","expand_legend"},
+    "glance":{"entities","title","show_name","show_icon","show_state","columns"},
+    "gauge":{"entity","name","min","max","needle"},
     "tile":{"entity","name","icon","show_entity_picture","hide_state","vertical"},
     "entity":{"entity","name","icon","state_color"},
-    "sensor":{"entity","name","icon"},
+    "sensor":{"entity","name","icon","graph","hours_to_show","detail"},
     "custom:mushroom-entity-card":{"entity","name","icon","icon_color","layout","fill_container"},
     "custom:mushroom-template-card":{"entity","primary","secondary","icon","icon_color","layout","fill_container","multiline_secondary"},
 }
 CARD_BOOLEANS={"show_entity_picture","hide_state","vertical","state_color","fill_container","multiline_secondary","show_header_toggle","square"}
 CARD_CONTAINERS={"vertical-stack","horizontal-stack","grid"}
+CARD_LISTS={"entities","glance","history-graph"}
 
 def card_plain(v):
     return text(v) and "://" not in v and all(unicodedata.category(c)[0] in ("L","N") or c in " ._:/°%³²µ+(),-" for c in v)
+
+def card_row_valid(row,kind):
+    if entity(row):return True
+    allowed={"entity","name","icon"} if kind!="history-graph" else {"entity","name","color"}
+    if not isinstance(row,dict) or set(row)-allowed or not entity(row.get("entity")):return False
+    if "name" in row and not card_plain(row["name"]):return False
+    if "icon" in row and not value_valid("icon",row["icon"]):return False
+    if "color" in row and (not isinstance(row["color"],str) or not re.fullmatch(r"(?:#[0-9a-fA-F]{6}|[a-zA-Z]{1,24})",row["color"])):return False
+    return True
+
+def card_numeric(v):
+    return type(v) in (int,float) and -1000000000<=v<=1000000000
 
 def card_valid(card,depth=0):
     if depth>3:return False
@@ -94,19 +110,33 @@ def card_valid(card,depth=0):
     if kind in CARD_CONTAINERS:
         children=card.get("cards")
         if not isinstance(children,list) or not 1<=len(children)<=8 or not all(card_valid(c,depth+1) for c in children):return False
-    elif kind=="entities":
+    elif kind in CARD_LISTS:
         entities=card.get("entities")
-        if not isinstance(entities,list) or not 1<=len(entities)<=12 or not all(entity(e) for e in entities) or len(set(entities))!=len(entities):return False
+        if not isinstance(entities,list) or not 1<=len(entities)<=(8 if kind=="history-graph" else 12) or not all(card_row_valid(e,kind) for e in entities):return False
+        ids=[e if isinstance(e,str) else e["entity"] for e in entities]
+        if len(set(ids))!=len(ids):return False
     elif kind=="custom:mushroom-template-card":
         if "primary" not in card:return False
     elif "entity" not in card:return False
     for k,v in card.items():
         if k in ("type","cards","entities"):continue
-        if k in CARD_BOOLEANS:
+        if k in ("min","max","min_y_axis","max_y_axis"):
+            if not card_numeric(v):return False
+        elif k=="hours_to_show":
+            if type(v) is not int or not 1<=v<=720:return False
+        elif k=="detail":
+            if type(v) is not int or v not in (1,2):return False
+        elif k=="graph":
+            if v!="line":return False
+        elif k=="label_position":
+            if v not in ("side","below"):return False
+        elif k in CARD_BOOLEANS or k in ("show_name","show_icon","show_state","show_names","logarithmic_scale","fit_y_data","expand_legend","needle"):
             if type(v) is not bool:return False
         elif k in ("title","name","primary","secondary"):
             if not (card_plain(v) or k in ("primary","secondary") and template(v)):return False
         elif not value_valid(k,v):return False
+    if kind=="gauge" and card.get("min",0)>=card.get("max",100):return False
+    if "min_y_axis" in card and "max_y_axis" in card and card["min_y_axis"]>=card["max_y_axis"]:return False
     return len(json.dumps(card,ensure_ascii=True,separators=(",",":")))<=600
 
 def card_edit(edit):
