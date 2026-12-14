@@ -163,7 +163,7 @@ def scalar_patch(data,p):
                 matches=[v for key,v in node.value if isinstance(key,yaml.ScalarNode) and key.tag=="tag:yaml.org,2002:str" and key.value==k]
                 if len(matches)!=1:raise BridgeError("YAML_EDIT_UNSAFE")
                 node=matches[0]
-                if blueprint_input_path(path) and pos==len(path)-3:validate_blueprint_instance(node)
+                if blueprint_input_path(path) and pos==len(path)-3 and (patch_tag(p["value"],path)=="tag:yaml.org,2002:seq" or patch_tag(p["value"],path)=="tag:yaml.org,2002:str" and LIST_ENTITY.fullmatch(p["value"][1:-1])):validate_blueprint_instance(node)
             else:
                 if not isinstance(node,yaml.SequenceNode) or node.tag!="tag:yaml.org,2002:seq" or k>=len(node.value):raise BridgeError("YAML_EDIT_UNSAFE")
                 node=node.value[k]
