@@ -27,7 +27,7 @@ input:not([type=checkbox]):not([type=radio]),select,textarea{background:var(--bg
 
 <details class="panel maintenance-card" id="maintenance"{{MAINTENANCE_OPEN}}><summary>Mentenanță</summary>
 <p>Verificare la cerere, exclusiv în citire. Nu pornește backupuri sau actualizări.</p>
-<form method="get" action="./#maintenance"><div class="action-row"><button type="submit" class="secondary" name="maintenance" value="backups">Verifică backupurile</button><button type="submit" class="secondary" name="maintenance" value="updates">Verifică actualizările</button></div></form>
+<form method="get" action="./#maintenance"><div class="action-row"><button type="submit" class="secondary" name="maintenance" value="backups">Verifică backupurile</button><button type="submit" class="secondary" name="maintenance" value="updates">Verifică actualizările</button><button type="submit" class="secondary" name="maintenance" value="apps">Verifică aplicațiile</button></div></form>
 {{MAINTENANCE_RESULT}}</details>
 <details class="panel advanced-card" id="advanced"{{ADVANCED_OPEN}}><summary>Setări avansate și recuperare</summary>
 {{READ_POLICY}}{{YAML_SCOPE}}
