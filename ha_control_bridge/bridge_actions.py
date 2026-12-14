@@ -181,7 +181,10 @@ class Plans:
     def prepare_managed(self,settings,args,restore=False):
         import managed_files
         op=(managed_files.restore_operation if restore else managed_files.operation)(settings,args)
-        return self._save(op)
+        with self.lock:
+            if managed_files.source_kind(op["path"]) and not self.system_enabled(settings):
+                raise BridgeError("SOURCE_FILE_NOT_ALLOWED")
+            return self._save(op)
     def prepare_config(self,settings,args,restore=False):
         import config_editor
         op=(config_editor.restore_operation if restore else config_editor.operation)(settings,args)
@@ -325,6 +328,8 @@ class Plans:
                 import managed_files
                 import config_editor
                 editor={"yaml":yaml_editor,"managed_file":managed_files,"configuration":config_editor}[op["kind"]]
+                if op["kind"]=="managed_file" and managed_files.source_kind(op["path"]) and not self.system_enabled(settings):
+                    raise BridgeError("SOURCE_FILE_NOT_ALLOWED")
                 if row["expires"]<=self.clock():raise BridgeError("PLAN_EXPIRED")
                 begin()
                 stage="uncertain"
