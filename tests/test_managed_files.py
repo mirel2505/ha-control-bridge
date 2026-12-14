@@ -161,3 +161,63 @@ class ManagedFilesTests(unittest.TestCase):
             apply.assert_called_once()
 
 if __name__=="__main__":unittest.main()
+
+class ScopedSourceFilesTests(ManagedFilesTests):
+    def setUp(self):
+        super().setUp()
+        self.blueprint="blueprints/automation/owner/demo.yaml"
+        self.copy_path="blueprints/automation/owner/copy.yaml"
+        self.package="packages/demo.yaml"
+        self.package_renamed="packages/new.yaml"
+        (self.root.parent/"blueprints"/"automation"/"owner").mkdir(parents=True,mode=0o755)
+        (self.root.parent/"packages").mkdir(mode=0o755)
+        scope=(self.blueprint,self.copy_path,self.package,self.package_renamed)
+        self.settings.update(source_file_lifecycle=True,config_writes=True,system_writes=True,yaml_write_files=scope,yaml_raw_read_files=scope)
+        self.source="blueprint:\n  name: Fixture\n  domain: automation\n  input:\n    target_light:\n      name: Target light\n      default: light.demo\n      selector:\n        entity:\n          domain: light\ntriggers:\n  - trigger: time\n    at: '12:00:00'\nactions:\n  - action: light.turn_on\n    target:\n      entity_id: !input target_light\n"
+    def test_source_blueprint_create_edit_copy_delete_restore(self):
+        created=self.execute({"action":"create_file","path":self.blueprint,"content":self.source})
+        self.assertEqual(m.read_exact(self.settings,{"path":self.blueprint},self.root)["content"],self.source)
+        updated=self.source.replace("name: Fixture","name: Updated")
+        edited=self.execute({"action":"edit_file","path":self.blueprint,"sha256":created["sha256"],"content":updated})
+        self.assertEqual(m.read_exact(self.settings,{"path":self.blueprint},self.root)["content"],updated)
+        self.restore(edited["backup_id"])
+        self.assertEqual(m.read_exact(self.settings,{"path":self.blueprint},self.root)["content"],self.source)
+        self.execute({"action":"copy_file","path":self.blueprint,"destination":self.copy_path,"sha256":created["sha256"]})
+        self.assertEqual((self.root.parent/self.copy_path).read_text(),self.source)
+        with patch("managed_files.delete_blueprint",side_effect=BridgeError("SOURCE_IN_USE")):
+            with self.assertRaises(BridgeError):self.execute({"action":"delete_file","path":self.blueprint,"sha256":created["sha256"]})
+        self.assertTrue((self.root.parent/self.blueprint).exists())
+        with patch("managed_files.delete_blueprint",side_effect=lambda path:(self.root.parent/path).unlink()) as guard:
+            deleted=self.execute({"action":"delete_file","path":self.blueprint,"sha256":created["sha256"]})
+            guard.assert_called_once_with(self.blueprint)
+        self.assertFalse((self.root.parent/self.blueprint).exists())
+        self.restore(deleted["backup_id"])
+        self.assertEqual((self.root.parent/self.blueprint).read_text(),self.source)
+    def test_external_package_lifecycle_and_exact_inverse(self):
+        content="input_boolean:\n  active:\n    name: Fixture\n"
+        created=self.execute({"action":"create_file","path":self.package,"content":content})
+        renamed=self.execute({"action":"rename_file","path":self.package,"destination":self.package_renamed,"sha256":created["sha256"]})
+        self.assertEqual((self.root.parent/self.package_renamed).read_text(),content)
+        self.restore(renamed["backup_id"])
+        self.assertEqual((self.root.parent/self.package).read_text(),content)
+        deleted=self.execute({"action":"delete_file","path":self.package,"sha256":created["sha256"]})
+        self.restore(deleted["backup_id"])
+        self.assertEqual((self.root.parent/self.package).read_text(),content)
+    def test_source_opt_in_and_explicit_scope_required(self):
+        args={"action":"create_file","path":self.blueprint,"content":self.source}
+        for change in ({"source_file_lifecycle":False},{"config_writes":False},{"system_writes":False},{"yaml_write_files":()},{"yaml_raw_read_files":()}):
+            with self.assertRaisesRegex(BridgeError,"SOURCE_FILE_NOT_ALLOWED"):m.operation({**self.settings,**change},args,self.root)
+        for path in ("blueprints/automation/owner/unlisted.yaml","configuration.yaml","blueprints/automation/../demo.yaml"):
+            with self.assertRaises(BridgeError):m.operation(self.settings,{**args,"path":path},self.root)
+        self.assertFalse((self.root.parent/self.blueprint).exists())
+    def test_source_validation_and_native_delete_guard(self):
+        from source_documents import validate,delete_blueprint
+        for bad in (self.source.replace("domain: automation","domain: script"),self.source.replace("!input target_light","!input unknown"),self.source.replace("action: light.turn_on","action: !input target_light"),self.source.replace("default: light.demo","default: light.token_value"),self.source.replace("!input target_light","!secret hidden")):
+            with self.assertRaises(BridgeError):validate(self.blueprint,bad.encode())
+        calls=[]
+        delete_blueprint(self.blueprint,lambda cmd,args:calls.append((cmd,args)))
+        self.assertEqual(calls,[("blueprint/delete",{"domain":"automation","path":"owner/demo.yaml"})])
+    def test_cross_scope_and_blueprint_direct_rename_denied(self):
+        created=self.execute({"action":"create_file","path":self.blueprint,"content":self.source})
+        for action,destination in (("rename_file",self.copy_path),("copy_file",self.package),("copy_file",m.PREFIX+"copy.yaml")):
+            with self.assertRaises(BridgeError):m.operation(self.settings,{"action":action,"path":self.blueprint,"destination":destination,"sha256":created["sha256"]},self.root)
