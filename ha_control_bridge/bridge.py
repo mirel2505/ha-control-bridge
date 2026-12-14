@@ -123,6 +123,8 @@ def render_write_plans():
             label="Instalare add-on" if install else "Dezinstalare add-on"
             warning="Se instalează ultima versiune disponibilă; versiunea afișată este cea așteptată, nu garantată." if install else "Se păstrează folderul public app_config. Datele private ale aplicației pot fi pierdute."
             summary='<p><strong>'+label+': '+escape(operation["target"])+'</strong><br>Versiune: '+escape(operation["version"])+'</p><p>'+warning+'</p><details><summary>Detalii exacte</summary><pre>'+op+'</pre></details>'
+        elif operation.get("kind")=="configuration" and "blueprint_evidence" in operation:
+            summary='<p><strong>Instanță Blueprint: '+escape(operation["config_id"])+'</strong></p><p>Se verifică configurația expandată de Home Assistant, înainte și după scriere. Blueprint-ul sursă nu este modificat. Ștergerea poate elimina identitatea entității; restaurarea configurației nu garantează identitatea sau istoricul asociat. Nu se confirmă comportamentul la rulare.</p><pre>'+op+'</pre>'
         elif operation.get("kind")=="yaml" and "patch" in operation:
             patch=operation["patch"]
             edits=patch.get("edits",[patch])
