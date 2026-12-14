@@ -442,6 +442,7 @@ def restore_operation(settings,args,io=request,backups=BACKUPS):
         if "blueprint_evidence" in op or "blueprint_evidence" in reverse:
             old=op.get("blueprint_evidence")
             if not isinstance(old,dict) or set(old)!={"prior","desired"} or reverse.get("blueprint_evidence")!={"prior":old["desired"],"desired":old["prior"]}:raise BridgeError("STATE_CHANGED")
+            if "blueprint_digest" not in receipt or receipt["blueprint_digest"]!=old["desired"]:raise BridgeError("BACKUP_INVALID")
         return reverse
     except (OSError,ValueError,TypeError,KeyError):raise BridgeError("BACKUP_INVALID") from None
 
@@ -462,5 +463,5 @@ def apply(settings,op,id,io=request,backups=BACKUPS):
         if "blueprint_evidence" in op and observed is not None and io(domain,key,"VALIDATE_BLUEPRINT",observed)!=op["blueprint_evidence"]["desired"]:raise BridgeError("WRITE_UNVERIFIED")
         return observed
     observed=retry_read(verify)
-    save_verified_record(backups,id,{"operation_digest":record_digest(op),"after":observed},True)
+    save_verified_record(backups,id,{"operation_digest":record_digest(op),"after":observed,**({"blueprint_digest":op["blueprint_evidence"]["desired"]} if "blueprint_evidence" in op else {})},True)
     return {"configuration":observed,"backup_id":id,"verified":True,**({"blueprint_digest":op["blueprint_evidence"]["desired"]} if "blueprint_evidence" in op else {})}
