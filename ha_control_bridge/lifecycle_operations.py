@@ -3,6 +3,7 @@ No raw options, arbitrary commands, integration deletion, or implicit restart.
 """
 import hashlib
 import json
+import math
 import re
 from bridge import BridgeError
 from extended_read import safe_text, REDACTED, SECRET
@@ -109,15 +110,21 @@ def dependencies(domain,id,ws):
     related=ws("search/related",{"item_type":SEARCH_KINDS[domain],"item_id":id,"include_disabled_entities":True})
     if not isinstance(related,dict) or set(related)-RELATED_TYPES or any(not isinstance(items,list) or len(items)>50000 or any(not isinstance(item,str) or not item or len(item)>512 for item in items) for items in related.values()):fail("REGISTRY_ID_UNVERIFIED")
     if any(related.values()):fail("REGISTRY_DEPENDENCY_FOUND")
-def integration(op,ws):
+def integration(op,ws,bind=False,prepare=False):
     data=ws("config_entries/get_single",{"entry_id":op["target"]})
     r=data.get("config_entry") if isinstance(data,dict) else None
     if not isinstance(r,dict) or r.get("entry_id")!=op["target"] or not identity(r.get("domain")) or r["domain"] in PROTECTED or "ha_control" in r["domain"] or r.get("disabled_by") not in (None,"user") or "disabled_by" not in r or r.get("state") not in ("loaded","not_loaded"):fail("INTEGRATION_STATE_UNSUPPORTED")
-    return {"entry_id":r["entry_id"],"domain":r["domain"],"disabled_by":r["disabled_by"],"state":r["state"]}
+    result={"entry_id":r["entry_id"],"domain":r["domain"],"disabled_by":r["disabled_by"],"state":r["state"]}
+    if prepare and r.get("supports_unload") is not True:fail("INTEGRATION_STATE_UNSUPPORTED")
+    if bind:
+        created=r.get("created_at")
+        if type(created) not in (int,float) or not 0<created<=1e12 or not math.isfinite(created):fail("INTEGRATION_STATE_UNSUPPORTED")
+        result["identity"]=digest([r["entry_id"],r["domain"],created])
+    return result
 def inspect(op,ws):
     a=op["action"];target=op["target"]
     if a.startswith("integration_"):
-        prior=integration(op,ws)
+        prior=integration(op,ws,bind=True,prepare=True)
         expected=("user","not_loaded") if a=="integration_enable" else (None,"loaded")
         if (prior["disabled_by"],prior["state"])!=expected:fail("STATE_CHANGED")
         return prior
@@ -134,9 +141,9 @@ def verify(op,prior,receipt,ws):
     a=op["action"]
     if a.startswith("integration_"):
         if receipt.get("require_restart") is not False:fail("WRITE_UNVERIFIED")
-        v=integration(op,ws)
+        v=integration(op,ws,bind="identity" in prior)
         wanted=(None,"loaded") if a=="integration_enable" else ("user","not_loaded")
-        if (v["disabled_by"],v["state"])!=wanted or v["domain"]!=prior["domain"]:fail("WRITE_UNVERIFIED")
+        if (v["disabled_by"],v["state"])!=wanted or v["domain"]!=prior["domain"] or ("identity" in prior and v.get("identity")!=prior["identity"]):fail("WRITE_UNVERIFIED")
         return v
     domain,_,id=op["target"].partition(".")
     actual=receipt.get("id")

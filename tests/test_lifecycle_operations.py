@@ -32,7 +32,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(l.dispatch(delete,prior,ws,receipt.append,lambda f:f())[1],{"id":"room","exists":False})
         self.assertEqual(len(writes),2)
     def test_integration_enable_disable_and_restart_required(self):
-        row={"entry_id":"fixture","domain":"demo","state":"loaded","disabled_by":None}
+        row={"entry_id":"fixture","domain":"demo","state":"loaded","disabled_by":None,"supports_unload":True,"created_at":1.0}
         restart=False
         def ws(cmd,args):
             if cmd=="config_entries/get_single":return {"config_entry":dict(row)}
@@ -87,3 +87,29 @@ class LifecycleTests(unittest.TestCase):
         import json
         for target,config in (("area_registry",{"name":"Room","picture":"https://example.com"}),("floor_registry",{"name":"Up","level":True}),("label_registry",{"name":"Warm","color":"red"}),("area_registry",{"name":"Room","aliases":["x","x"]}),("area_registry",{"name":"Room","floor_id":"../bad"})):
             with self.assertRaises(BridgeError):l.parse({"action":"registry_create","target":target,"configuration":json.dumps(config)})
+
+
+    def test_integration_lifecycle_binds_created_identity_and_unload(self):
+        row={"entry_id":"fixture","domain":"demo","state":"loaded","disabled_by":None,"supports_unload":True,"created_at":1.0}
+        writes=[]
+        def ws(cmd,args):
+            if cmd=="config_entries/get_single":return {"config_entry":dict(row)}
+            if cmd=="config_entries/disable":
+                writes.append(args)
+                row.update(state="not_loaded",disabled_by="user")
+                return {"require_restart":False}
+            raise AssertionError(cmd)
+        op={"action":"integration_disable","target":"fixture"}
+        prior=l.inspect(op,ws)
+        self.assertIn("identity",prior)
+        row["supports_unload"]=False
+        with self.assertRaises(BridgeError):l.dispatch(op,prior,ws,lambda r:None,lambda f:f())
+        row["supports_unload"]=True;row["created_at"]=2.0
+        with self.assertRaises(BridgeError):l.dispatch(op,prior,ws,lambda r:None,lambda f:f())
+        row["created_at"]=1.0
+        legacy={k:v for k,v in prior.items() if k!="identity"}
+        with self.assertRaises(BridgeError):l.dispatch(op,legacy,ws,lambda r:None,lambda f:f())
+        self.assertEqual(writes,[])
+        result=l.dispatch(op,prior,ws,lambda r:None,lambda f:f())[1]
+        self.assertEqual(result["identity"],prior["identity"])
+        self.assertNotIn("identity",l.verify(op,legacy,{"require_restart":False},ws))

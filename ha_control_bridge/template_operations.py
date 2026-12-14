@@ -5,24 +5,37 @@ import json
 import numeric_helpers as numeric
 from bridge import BridgeError
 from lifecycle_operations import name, entry_id, pairs, digest
-from group_operations import FLOW, entity, entries, entities, member_digest
+from group_operations import FLOW, entity, entries, entities, member_digest, NUMERIC_DOMAINS
 
 ACTION="template_create"
 SOURCE_DOMAINS=("binary_sensor","switch","light","input_boolean")
+SOURCE_STATES={**{domain:("on","off") for domain in (*SOURCE_DOMAINS,"fan")},
+    "cover":("open","closed","opening","closing"),
+    "valve":("open","closed","opening","closing"),
+    "lock":("locked","unlocked","locking","unlocking","opening","open","jammed"),
+    "climate":("off","heat","cool","heat_cool","auto","dry","fan_only"),
+    "media_player":("off","on","idle","playing","paused","buffering"),
+}
 def fail(code="INVALID_CONFIGURATION"):raise BridgeError(code)
 def config(op):
     try:v=json.loads(op["configuration"],object_pairs_hook=pairs)
     except (ValueError,TypeError,RecursionError):fail()
     keys={"name","source","unit"} if op["target"]=="sensor" else {"name","source","state"}
     if not isinstance(v,dict) or set(v)!=keys or not name(v["name"]) or not entity(v["source"]):fail()
+    domain=v["source"].split(".",1)[0]
     if op["target"]=="sensor":
-        if not v["source"].startswith("sensor.") or not numeric.valid_unit(v["unit"]):fail()
-    elif v["source"].split(".")[0] not in SOURCE_DOMAINS or v["state"] not in ("on","off"):fail()
+        if domain not in NUMERIC_DOMAINS or not numeric.valid_unit(v["unit"]):fail()
+    elif domain not in SOURCE_STATES or v["state"] not in SOURCE_STATES[domain]:fail()
     return v
 def parse(op):
     if set(op)!={"action","target","configuration"} or op["action"]!=ACTION or op["target"] not in ("binary_sensor","sensor") or not isinstance(op["configuration"],str) or len(op["configuration"])>1500:fail()
     config(op)
     return dict(op)
+def predicate_state(key,allowed,read):
+    row=read("states/"+key)
+    if not isinstance(row,dict) or row.get("entity_id")!=key or row.get("state") not in allowed:fail("WRITE_UNVERIFIED")
+    return row["state"]
+
 def inspect(op,ws,read=None):
     desired=config(op)
     rows={k:v for k,v in entries(ws).items() if v["domain"]=="template"}
@@ -33,6 +46,10 @@ def inspect(op,ws,read=None):
         if read is None:fail("NUMERIC_STATE_UNVERIFIED")
         unit,_=numeric.snapshot([desired["source"]],read)
         if unit!=desired["unit"]:fail("NUMERIC_UNIT_MISMATCH")
+    else:
+        domain=desired["source"].split(".",1)[0]
+        if read is None and domain not in SOURCE_DOMAINS:fail("WRITE_UNVERIFIED")
+        if read is not None:predicate_state(desired["source"],SOURCE_STATES[domain],read)
     return result
 def verify(op,prior,receipt,ws,read):
     id=receipt.get("entry_id")
@@ -50,13 +67,10 @@ def verify(op,prior,receipt,ws,read):
     if op["target"]=="sensor":
         numeric.verify([desired["source"]],e,read,"mean",desired["unit"])
         return {"entry_id":id,"entity_id":e,"name":desired["name"],"source":desired["source"],"unit":desired["unit"],"numeric_observation_verified":True}
-    def state(key):
-        row=read("states/"+key)
-        if not isinstance(row,dict) or row.get("entity_id")!=key or row.get("state") not in ("on","off"):fail("WRITE_UNVERIFIED")
-        return row["state"]
-    before=state(desired["source"])
-    actual=state(e)
-    after=state(desired["source"])
+    allowed=SOURCE_STATES[desired["source"].split(".",1)[0]]
+    before=predicate_state(desired["source"],allowed,read)
+    actual=predicate_state(e,("on","off"),read)
+    after=predicate_state(desired["source"],allowed,read)
     if before!=after or actual!=("on" if before==desired["state"] else "off"):fail("WRITE_UNVERIFIED")
     return {"entry_id":id,"entity_id":e,"name":desired["name"],"source":desired["source"],"state":desired["state"],"predicate_verified":True}
 def dispatch(op,prior,ws,send,read,receipt,retry):

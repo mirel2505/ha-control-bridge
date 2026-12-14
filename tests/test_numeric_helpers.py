@@ -24,7 +24,7 @@ class NumericTests(unittest.TestCase):
     def test_sensor_configurations(self):
         op={"action":"group_create","target":"sensor","configuration":'{"name":"Room","entities":["sensor.a","sensor.b"],"type":"mean"}'}
         self.assertEqual(g.parse(op),op)
-        with self.assertRaises(BridgeError):g.parse({**op,"configuration":op["configuration"].replace("mean","last")})
+        with self.assertRaises(BridgeError):g.parse({**op,"configuration":op["configuration"].replace("mean","arbitrary")})
         template={"action":"template_create","target":"sensor","configuration":'{"name":"Room","source":"sensor.a","unit":"°C"}'}
         self.assertEqual(t.parse(template),template)
         with self.assertRaises(BridgeError):t.parse({**template,"configuration":template["configuration"].replace("°C","token")})
