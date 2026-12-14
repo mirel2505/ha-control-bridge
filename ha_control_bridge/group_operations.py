@@ -10,7 +10,9 @@ from lifecycle_operations import name, entry_id, pairs, digest
 
 ACTION="group_create"
 ALL_KINDS=("light","switch","binary_sensor")
-KINDS=ALL_KINDS+("fan","cover","button","sensor")
+KINDS=ALL_KINDS+("fan","cover","button","sensor","calendar","event","lock","media_player","notify","valve")
+NUMERIC_DOMAINS=("sensor","number","input_number")
+NUMERIC_MODES=("min","max","mean","sum","median","range","stdev")
 FLOW=re.compile(r"[A-Za-z0-9_-]{1,120}\Z")
 ENTITY=re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}\Z")
 def fail(code="INVALID_CONFIGURATION"):raise BridgeError(code)
@@ -20,9 +22,10 @@ def config(op):
     except (ValueError,TypeError,RecursionError):fail()
     keys={"name","entities"}|({"all"} if op["target"] in ALL_KINDS else {"type"} if op["target"]=="sensor" else set())
     if not isinstance(v,dict) or set(v)!=keys or not name(v["name"]) or ("all" in keys and type(v["all"]) is not bool):fail()
-    if op["target"]=="sensor" and v["type"] not in ("min","max","mean","sum"):fail()
+    if op["target"]=="sensor" and v["type"] not in NUMERIC_MODES:fail()
     entities=v["entities"]
-    if not isinstance(entities,list) or not 2<=len(entities)<=20 or any(not entity(e) or not e.startswith(op["target"]+".") for e in entities) or len(set(entities))!=len(entities):fail()
+    domains=NUMERIC_DOMAINS if op["target"]=="sensor" else (op["target"],)
+    if not isinstance(entities,list) or not 2<=len(entities)<=20 or any(not entity(e) or e.split(".",1)[0] not in domains for e in entities) or len(set(entities))!=len(entities):fail()
     return v
 def parse(op):
     if set(op)!={"action","target","configuration"} or op["action"]!=ACTION or op["target"] not in KINDS or not isinstance(op["configuration"],str) or len(op["configuration"])>1500:fail()

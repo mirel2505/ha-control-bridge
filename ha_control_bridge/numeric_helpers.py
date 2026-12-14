@@ -1,6 +1,7 @@
 """Local-only numeric helper observations; never return source values remotely."""
 import math
 import re
+import statistics
 from bridge import BridgeError
 from extended_read import SECRET
 UNIT=re.compile(r"[A-Za-z0-9 °%µμ²³/._-]{1,24}\Z")
@@ -24,6 +25,9 @@ def expected(mode,values):
     if mode=="max":return max(values)
     if mode=="sum":return math.fsum(values)
     if mode=="mean":return math.fsum(values)/len(values)
+    if mode=="median":return statistics.median(values)
+    if mode=="range":return max(values)-min(values)
+    if mode=="stdev" and len(values)>=2:return statistics.stdev(values)
     raise BridgeError("INVALID_CONFIGURATION")
 def verify(ids,result,read,mode,unit):
     a=snapshot(ids,read)
