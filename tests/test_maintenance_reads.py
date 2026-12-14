@@ -5,7 +5,7 @@ from unittest.mock import Mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"ha_control_bridge"))
 from bridge import BridgeError
 from admin_reads import admin_read
-from maintenance_reads import backups,updates
+from maintenance_reads import backups,updates,apps
 
 class MaintenanceTests(unittest.TestCase):
     def test_backup_metadata_no_archive_claim(self):
@@ -31,3 +31,19 @@ class MaintenanceTests(unittest.TestCase):
         for settings,args in [({"extended_read":True,"read_scope":"selected"},{"dataset":"maintenance_audit","category":"backups"}),({"extended_read":True,"read_scope":"all"},{"dataset":"maintenance_audit","category":"backups","limit":1}),({"extended_read":True,"read_scope":"all"},{"dataset":"maintenance_audit","category":"invalid"})]:
             with self.assertRaises(BridgeError):admin_read(settings,args,ws,Mock())
         ws.assert_not_called()
+
+    def test_installed_apps_metadata_uses_fixed_read_and_no_names(self):
+        raw={"addons":[{"slug":"a","name":"private_app","state":"started","update_available":True,"system_managed":False},{"slug":"b","state":"startup","update_available":False,"system_managed":True},{"slug":"c","state":"error","update_available":1,"system_managed":0},{"slug":"d","state":"future"}]}
+        ws=Mock(return_value=raw);read=Mock()
+        out=admin_read({"extended_read":True,"read_scope":"all"},{"dataset":"maintenance_audit","category":"apps"},ws,read)["result"]
+        self.assertEqual(out["counts"],{"started":1,"stopped":0,"transitioning":1,"error":1,"unverified":1})
+        self.assertEqual(out["updates"],{"available":1,"not_available":1,"unverified":2})
+        self.assertEqual(out["management"],{"system_managed":1,"user_managed":1,"unverified":2})
+        self.assertIs(out["health_verified"],False);self.assertIs(out["operation_verified"],False)
+        self.assertNotIn("private_app",str(out))
+        ws.assert_called_once_with("supervisor/api",{"endpoint":"/addons","method":"get"})
+        read.assert_not_called()
+        self.assertEqual(apps({"result":"ok","data":raw}),apps(raw))
+        for bad in ({"result":"error","data":raw},{"addons":[raw["addons"][0]]*2},{"addons":[{"slug":"../bad"}]},{"apps":[]},{"addons":None}):
+            with self.assertRaises(BridgeError):apps(bad)
+        self.assertEqual(apps({"addons":[]})["total"],0)
