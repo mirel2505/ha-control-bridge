@@ -148,8 +148,58 @@ def card_valid(card,depth=0):
     if "min_y_axis" in card and "max_y_axis" in card and card["min_y_axis"]>=card["max_y_axis"]:return False
     return len(json.dumps(card,ensure_ascii=True,separators=(",",":")))<=600
 
-def card_edit(edit):
-    return set(edit) in ({"path","index","card"},{"path","index","delete_card"},{"path","index","replace_card"})
+def view_path(v):
+    return isinstance(v,str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,79}",v) is not None and not SECRET.search(v)
+
+def section_valid(v):
+    if not isinstance(v,dict) or set(v)-{"type","cards","column_span"} or v.get("type")!="grid":return False
+    if not isinstance(v.get("cards"),list) or len(v["cards"])>8 or not all(card_valid(c) for c in v["cards"]):return False
+    if "column_span" in v and (type(v["column_span"]) is not int or not 1<=v["column_span"]<=8):return False
+    return len(json.dumps(v,ensure_ascii=True,separators=(",",":")))<=900
+
+def view_valid(v):
+    if not isinstance(v,dict) or set(v)-{"type","title","path","icon","subview","show_icon_and_title","cards","sections","max_columns"}:return False
+    if not card_plain(v.get("title")) or not view_path(v.get("path")) or v.get("type") not in ("masonry","panel","sidebar","sections"):return False
+    if "icon" in v and not value_valid("icon",v["icon"]):return False
+    if any(k in v and type(v[k]) is not bool for k in ("subview","show_icon_and_title")):return False
+    if v.get("subview") is True and ("icon" in v or "show_icon_and_title" in v):return False
+    if v["type"]=="sections":
+        if "cards" in v or not isinstance(v.get("sections"),list) or len(v["sections"])>4 or not all(section_valid(x) for x in v["sections"]):return False
+        columns=v.get("max_columns",4)
+        if type(columns) is not int or not 1<=columns<=8 or any(x.get("column_span",1)>columns for x in v["sections"]):return False
+    else:
+        if set(v)&{"sections","max_columns"} or not isinstance(v.get("cards"),list) or len(v["cards"])>8 or not all(card_valid(c) for c in v["cards"]):return False
+        if v["type"]=="panel" and len(v["cards"])!=1:return False
+    return len(json.dumps(v,ensure_ascii=True,separators=(",",":")))<=900
+
+def structural_kind(edit):
+    for kind in ("card","view","section"):
+        if set(edit) in ({"path","index",kind},{"path","index","delete_"+kind},{"path","index","replace_"+kind}):return kind
+    return None
+
+def structural_valid(kind,item):
+    return {"card":card_valid,"view":view_valid,"section":section_valid}[kind](item)
+
+def structural_path(kind,path):
+    if not array_path_valid(path):return False
+    if kind=="view":return path==["views"]
+    if kind=="section":return len(path)==3 and path[0]=="views" and path[-1]=="sections"
+    return path[-1]=="cards"
+
+def view_shift_safe(items,index,adding,replacing):
+    # Index-addressed views must not change their implicit navigation target.
+    if replacing:return True
+    shifted=items[index:] if adding else items[index+1:]
+    return all(view_path(v.get("path")) for v in shifted)
+
+def validate_structural_parent(raw,path,kind):
+    if kind=="section":
+        parent=parent_node(raw,path[:-1])
+        if parent.get("type")!="sections":fail("DASHBOARD_FIELD_UNSUPPORTED")
+        columns=parent.get("max_columns",4)
+        if type(columns) is not int or not 1<=columns<=8:fail("DASHBOARD_FIELD_UNSUPPORTED")
+        return columns
+    return None
 
 HASH=re.compile(r"[a-f0-9]{64}\Z")
 
@@ -163,11 +213,12 @@ def patch_request(op):
     seen=set()
     for edit in v["edits"]:
         if not isinstance(edit,dict):fail()
-        if card_edit(edit):
-            if len(v["edits"])!=1 or "expected_sha256" not in v or not array_path_valid(edit["path"]) or edit["path"][-1]!="cards" or type(edit["index"]) is not int or not 0<=edit["index"]<=100:fail()
-            if "card" in edit or "replace_card" in edit:
-                if not card_valid(edit.get("card",edit.get("replace_card"))):fail()
-            elif edit["delete_card"] is not True:fail()
+        kind=structural_kind(edit)
+        if kind is not None:
+            if len(v["edits"])!=1 or "expected_sha256" not in v or not structural_path(kind,edit["path"]) or type(edit["index"]) is not int or not 0<=edit["index"]<=100:fail()
+            if kind in edit or "replace_"+kind in edit:
+                if not structural_valid(kind,edit.get(kind,edit.get("replace_"+kind))):fail()
+            elif edit["delete_"+kind] is not True:fail()
             continue
         if set(edit)=={"path","order"}:
             # One reorder per plan; no ambiguous scalar/index changes in same plan.
@@ -251,21 +302,33 @@ def prior_and_desired(op,raw):
     wanted=copy.deepcopy(raw)
     for edit in request["edits"]:
         path=edit["path"]
-        if card_edit(edit):
+        kind=structural_kind(edit)
+        if kind is not None:
             original=array_at(raw,path)
             index=edit["index"]
             count=len(original)
+            adding=kind in edit
+            replacing="replace_"+kind in edit
             if count>100:fail("DASHBOARD_FIELD_UNSUPPORTED")
+            columns=validate_structural_parent(raw,path,kind)
             backup={"path":path,"index":index,"count":count}
-            if "card" in edit:
+            new=edit.get(kind,edit.get("replace_"+kind))
+            if kind=="section" and new is not None and new.get("column_span",1)>columns:fail("DASHBOARD_FIELD_UNSUPPORTED")
+            if kind=="view":
+                if not view_shift_safe(original,index,adding,replacing):fail("DASHBOARD_FIELD_UNSUPPORTED")
+                if not adding and not replacing and count<=1:fail("DASHBOARD_FIELD_UNSUPPORTED")
+                if new is not None and any(i!=index or not replacing for i,v in enumerate(original) if v.get("path")==new["path"]):fail("STATE_CHANGED")
+            if adding:
                 if index>count or count>=100:fail("STATE_CHANGED")
-                array_at(wanted,path).insert(index,copy.deepcopy(edit["card"]))
+                array_at(wanted,path).insert(index,copy.deepcopy(new))
             else:
                 if index>=count:fail("STATE_CHANGED")
-                if not card_valid(original[index]):fail("DASHBOARD_FIELD_UNSUPPORTED")
-                backup["card"]=copy.deepcopy(original[index])
-                if "replace_card" in edit:
-                    array_at(wanted,path)[index]=copy.deepcopy(edit["replace_card"])
+                if not structural_valid(kind,original[index]):fail("DASHBOARD_FIELD_UNSUPPORTED")
+                if kind=="section" and original[index].get("column_span",1)>columns:fail("DASHBOARD_FIELD_UNSUPPORTED")
+                if kind=="view" and replacing and original[index]["path"]!=new["path"]:fail("DASHBOARD_FIELD_UNSUPPORTED")
+                if kind=="view" and not replacing and any(i!=index and v.get("path")==original[index]["path"] for i,v in enumerate(original)):fail("DASHBOARD_FIELD_UNSUPPORTED")
+                backup[kind]=copy.deepcopy(original[index])
+                if replacing:array_at(wanted,path)[index]=copy.deepcopy(new)
                 else:del array_at(wanted,path)[index]
             prior["values"].append(backup)
             continue
@@ -299,14 +362,15 @@ def verify(op,evidence,ws):
     values=[]
     for edit in edits(op):
         path=edit["path"]
-        if card_edit(edit):
+        kind=structural_kind(edit)
+        if kind is not None:
             items=array_at(raw,path)
             index=edit["index"]
             value={"path":path,"index":index,"count":len(items)}
-            if "card" in edit or "replace_card" in edit:
-                card=edit.get("card",edit.get("replace_card"))
-                if index>=len(items) or digest(items[index])!=digest(card):fail("WRITE_UNVERIFIED")
-                value["card"]=card
+            if kind in edit or "replace_"+kind in edit:
+                item=edit.get(kind,edit.get("replace_"+kind))
+                if index>=len(items) or digest(items[index])!=digest(item):fail("WRITE_UNVERIFIED")
+                value[kind]=item
             else:value["deleted"]=True
             values.append(value)
             continue
