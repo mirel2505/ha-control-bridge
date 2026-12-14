@@ -335,9 +335,12 @@ def render_local_history():
     with PLANS.lock:
         journal=PLANS.system_journal
         if journal is None:return '<p>Persistent operation journal unavailable. No success is assumed.</p>'
-        try:rows=journal.local_history(detail=True)
+        try:
+            rows=journal.local_history(detail=True)
+            consistency=journal.consistency_summary()
         except BridgeError:return '<p>Persistent operation journal unavailable.</p>'
-    if not rows:return '<p>Nu există operațiuni în istoric.</p>'
+    diagnostic='<p>Consistența structurală a jurnalului: '+("fără neconcordanțe detectate" if consistency.get("consistent") is True else "neconcordanțe sau stare neverificată")+'. Nu confirmă executarea operațiilor.</p>'
+    if not rows:return diagnostic+'<p>Nu există operațiuni în istoric.</p>'
     labels={"done":"Finalizată în jurnal","failed":"Respinsă sau eșuată","expired":"Expirată","running":"În curs","uncertain":"Rezultat incert","acknowledged_uncertain":"Incert · verificat manual"}
     kinds={"entity":"Entitate","configuration":"Configurație","yaml":"Fișier YAML","managed_file":"Fișier gestionat","system":"Administrare"}
     actions={"backup_partial":"Backup parțial","registry_create":"Creare zonă / etaj / etichetă","registry_delete":"Ștergere zonă / etaj / etichetă","integration_enable":"Activare integrare","integration_disable":"Dezactivare integrare","group_create":"Creare grup","template_create":"Creare helper Template","backup_full":"Backup complet","restart_core":"Repornire Core","app_start":"Pornire add-on","app_stop":"Oprire add-on","app_restart":"Repornire add-on","install_update":"Actualizare","install_latest_update":"Actualizare la ultima versiune","skip_update":"Ignorare actualizare","clear_skipped_update":"Reactivare actualizare","app_install":"Instalare add-on","app_uninstall":"Dezinstalare add-on","dashboard_patch":"Editare dashboard","helper_create":"Creare helper","helper_update":"Editare helper","helper_delete":"Ștergere helper","reload_integration":"Reîncărcare integrare","restore_full":"Restaurare completă","marketplace_install":"Instalare Marketplace","marketplace_uninstall":"Dezinstalare Marketplace","update":"Modificare","create":"Creare","delete":"Ștergere"}
@@ -353,7 +356,7 @@ def render_local_history():
             if detail.get(key) is not None:lines.append(label+": "+escape(detail[key]))
         values="<p>"+" · ".join(lines)+"</p>" if lines else ""
         items.append('<li><strong>'+heading+'</strong><p>'+escape(labels.get(row["stage"],row["stage"]))+'</p>'+values+'<details><summary>Identificator</summary><code>'+escape(row["id"])+'</code><br><small>Expirarea planului (Unix): '+escape(row["expires"])+'</small></details></li>')
-    return '<p>Istoric local: starea salvată nu reprezintă o verificare nouă a sistemului.</p><ul>'+"".join(items)+'</ul>'
+    return diagnostic+'<p>Istoric local: starea salvată nu reprezintă o verificare nouă a sistemului.</p><ul>'+"".join(items)+'</ul>'
 
 
 def render(query, nonce=""):

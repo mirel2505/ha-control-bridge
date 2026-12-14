@@ -68,6 +68,15 @@ def history_detail(op,observed,stage):
         return {"action":identifier(op["service"]),"target":identifier(op["entity_id"]),"before":scalar(op.get("prior")),"requested":scalar(op.get("desired")),"verified":scalar(observed) if stage=="done" else None}
     return {}
 
+def journal_consistency(db):
+    """Bounded structural diagnostic, not native execution or archive verification."""
+    total,active,missing=db.execute("SELECT count(*), coalesce(sum(stage IN ('running','uncertain')),0), coalesce(sum(stage='done' AND (observed IS NULL OR observed='null')),0) FROM operations").fetchone()
+    overlap=db.execute("SELECT 1 FROM operations o JOIN consumed_ids c ON c.id=o.id LIMIT 1").fetchone() is not None
+    orphan=db.execute("SELECT 1 FROM receipts r LEFT JOIN operations o ON o.id=r.id WHERE o.id IS NULL LIMIT 1").fetchone() is not None
+    return {"consistent":total<=MAX_RECORDS and active<=1 and missing==0 and not overlap and not orphan,
+            "records":total,"unresolved":active,"missing_observation":missing,
+            "archived_overlap":overlap,"orphan_receipt":orphan}
+
 class Journal:
     def __init__(self,directory,clock=time.time):
         self.clock=clock
@@ -188,6 +197,10 @@ class Journal:
         with self._transaction() as db:
             rows=db.execute("SELECT id,operation,expires,stage,observed FROM operations WHERE stage IN ('running','uncertain')").fetchall()
         return [{"id":r[0],"operation":json.loads(r[1]),"expires":r[2],"stage":r[3],"observed":json.loads(r[4]) if r[4] is not None else None} for r in rows]
+    def consistency_summary(self):
+        with self._transaction() as db:
+            return journal_consistency(db)
+
     def local_history(self,limit=30,*,detail=False):
         if type(limit) is not int or not 1<=limit<=50:fail("INVALID_ARGUMENTS")
         with self._transaction() as db:
