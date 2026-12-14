@@ -30,6 +30,7 @@ _ROWS = (
     ("integration_disable", "full_access", "high", "core_ws", ("target",)),
     ("group_create", "read_write", "moderate", "core_rest", ("target","configuration")),
     ("template_create", "read_write", "moderate", "core_rest", ("target","configuration")),
+    ("backup_partial", "full_access", "high", "supervisor", ("target","configuration")),
 )
 OPERATIONS = MappingProxyType({
     name: MappingProxyType({

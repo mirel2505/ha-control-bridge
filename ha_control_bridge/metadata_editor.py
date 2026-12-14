@@ -26,6 +26,11 @@ RULES.update({
  "device_links":("device_id","config/device_registry/list","config/device_registry/update",{"labels":"labels"}),
  "area_links":("area_id","config/area_registry/list","config/area_registry/update",{"labels":"labels","aliases":"aliases","floor_id":"nullable_id"}),
 })
+REFERENCE_DOMAINS=RELATIONSHIPS+("area_sensors",)
+RULES.update({
+ "area_sensors":("area_id","config/area_registry/list","config/area_registry/update",{"temperature_entity_id":"nullable_sensor","humidity_entity_id":"nullable_sensor","occupancy_entity_id":"nullable_binary_sensor"}),
+ "label_style":("label_id","config/label_registry/list","config/label_registry/update",{"color":"nullable_color","description":"nullable_text"}),
+})
 APP_FIELDS=("auto_update","boot","ingress_panel","watchdog")
 DOMAINS=("dashboard",*RULES,"supervisor_app","supervisor_app_options")
 SAFE_LEVELS=frozenset(("info","notice","warning","warn","error","critical","fatal"))
@@ -82,6 +87,9 @@ def field(kind,v):
     if kind=="labels":return isinstance(v,list) and len(v)<=40 and all(field("id",x) for x in v) and len(set(v))==len(v)
     if kind in ("aliases","entity_aliases"):
         return isinstance(v,list) and len(v)<=30 and all((x is None and kind=="entity_aliases") or (text(x) and x==x.strip()) for x in v) and len(set(v))==len(v)
+    if kind=="sensor":return entity(v) and v.startswith("sensor.")
+    if kind=="binary_sensor":return entity(v) and v.startswith("binary_sensor.")
+    if kind=="color":return isinstance(v,str) and re.fullmatch(r"#[a-fA-F0-9]{6}",v) is not None
     if kind=="level":return type(v) is int and -100<=v<=100
     if kind=="bool":return type(v) is bool
     if kind=="disabled":return v is None or v=="user"
@@ -238,6 +246,14 @@ def validate_references(domain,desired,ws=_exchange):
             rows=ws("config/floor_registry/list",{})
             if not isinstance(rows,list) or len(rows)>50000 or sum(isinstance(row,dict) and row.get("floor_id")==desired["floor_id"] for row in rows)!=1:raise BridgeError("REGISTRY_ID_UNVERIFIED")
 
+    if domain=="area_sensors":
+        for key,expected in (("temperature_entity_id","temperature"),("humidity_entity_id","humidity"),("occupancy_entity_id","occupancy")):
+            eid=desired[key]
+            if eid is None:continue
+            row=ws("config/entity_registry/get",{"entity_id":eid})
+            if not isinstance(row,dict) or row.get("entity_id")!=eid or "disabled_by" not in row or row["disabled_by"] is not None or (row.get("device_class") or row.get("original_device_class"))!=expected:
+                raise BridgeError("REGISTRY_ID_UNVERIFIED")
+
 def update(domain,id,prior,desired,ws=_exchange):
     old=normalize(domain,id,prior);new=normalize(domain,id,desired)
     live,capabilities=inspect(domain,id,ws)
@@ -245,7 +261,7 @@ def update(domain,id,prior,desired,ws=_exchange):
     if old==new:raise BridgeError("CONFIG_NO_CHANGE")
     if domain in ("entity_registry","device_registry") and old.get("area_id")!=new.get("area_id"):
         validate_references(domain,new,ws)
-    if domain in RELATIONSHIPS:validate_references(domain,new,ws)
+    if domain in REFERENCE_DOMAINS:validate_references(domain,new,ws)
     if domain=="dashboard":
         ws("lovelace/config/save",{"url_path":None if id=="default" else id,"config":new})
     elif domain=="supervisor_app_options":
@@ -259,5 +275,14 @@ def update(domain,id,prior,desired,ws=_exchange):
         if isinstance(result,dict) and result.get("result")=="error":raise BridgeError("WRITE_UNVERIFIED")
     else:
         key,_,command,_=RULES[domain]
-        ws(command,{key:id,**{k:v for k,v in new.items() if old[k]!=v}})
+        changes={k:v for k,v in new.items() if old[k]!=v}
+        if domain=="integration":
+            from lifecycle_operations import PROTECTED
+            raw=ws("config_entries/get_single",{"entry_id":id})
+            row=raw.get("config_entry") if isinstance(raw,dict) else None
+            if not isinstance(row,dict) or row.get("entry_id")!=id or not isinstance(row.get("domain"),str) or row["domain"] in PROTECTED or "ha_control" in row["domain"] or normalize(domain,id,{k:row.get(k) for k in RULES[domain][3]})!=old:raise BridgeError("OPERATION_NOT_ALLOWED")
+            if "pref_disable_polling" in changes and (row.get("state") not in ("loaded","not_loaded") or row.get("state")=="loaded" and row.get("supports_unload") is not True):raise BridgeError("INTEGRATION_STATE_UNSUPPORTED")
+            result=ws(command,{key:id,**changes})
+            if not isinstance(result,dict) or result.get("require_restart") is not False:raise BridgeError("WRITE_UNVERIFIED")
+        else:ws(command,{key:id,**changes})
     return read(domain,id,ws)

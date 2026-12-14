@@ -15,7 +15,7 @@ from supervisor_log_reads import read_log_sample
 REGISTRIES={
     "entities":("entity_id","device_id","area_id","config_entry_id","platform","name","original_name","disabled_by","hidden_by","entity_category","icon","labels"),
     "devices":("id","name","name_by_user","manufacturer","model","sw_version","hw_version","area_id","config_entries","disabled_by","via_device_id","labels"),
-    "areas":("area_id","name","floor_id","icon","labels","temperature_entity_id","humidity_entity_id"),
+    "areas":("area_id","name","floor_id","icon","labels","temperature_entity_id","humidity_entity_id","occupancy_entity_id"),
     "floors":("floor_id","name","level","icon"),
     "labels":("label_id","name","icon","color"),
     "integrations":("entry_id","domain","title","state","disabled_by","source","version","minor_version","supports_options","supports_reconfigure","supports_unload","supports_remove_device"),
@@ -55,7 +55,7 @@ def scalar(v):
 NATIVE_REGISTRY_ID=re.compile(r"(?:[a-f0-9]{32}|[0-9A-HJKMNP-TV-Z]{26})\Z",re.I)
 def registry_identity(value,key):
     if not isinstance(value,str) or SECRET.search(value):return None
-    if key in ("entity_id","temperature_entity_id","humidity_entity_id"):
+    if key in ("entity_id","temperature_entity_id","humidity_entity_id","occupancy_entity_id"):
         return value if ALL_ENTITY.fullmatch(value) else None
     if key in ("device_id","via_device_id","config_entry_id","entry_id","config_entries"):
         return value if NATIVE_REGISTRY_ID.fullmatch(value) or IDENTIFIER.fullmatch(value) and safe_text(value)!=REDACTED else None
@@ -65,7 +65,7 @@ def registry_identity(value,key):
 
 def registry_projection(row,fields):
     result=projection(row,fields)
-    for k in ("entity_id","temperature_entity_id","humidity_entity_id","device_id","via_device_id","config_entry_id","entry_id","id","area_id","floor_id","label_id","slug"):
+    for k in ("entity_id","temperature_entity_id","humidity_entity_id","occupancy_entity_id","device_id","via_device_id","config_entry_id","entry_id","id","area_id","floor_id","label_id","slug"):
         if k not in result:continue
         v=registry_identity(row[k],k)
         if v is not None:result[k]=v

@@ -123,6 +123,8 @@ def render_write_plans():
             summary='<p><strong>Editare punctuală YAML: '+escape(operation["path"])+'</strong><br>'+escape(json.dumps(patch["node_path"],ensure_ascii=False))+'<br>Anterior: '+escape(patch["prior"])+' → Solicitat: '+escape(patch["value"])+'</p><p>Restul fișierului rămâne identic. Configurația Home Assistant este verificată înainte și după scriere; revenirea este condiționată de amprenta exactă.</p><details><summary>Amprente exacte</summary><pre>'+op+'</pre></details>'
         elif operation.get("kind")=="system" and operation.get("action")=="dashboard_patch":
             summary='<p><strong>Modificare punctuală dashboard: '+escape(operation["target"])+'</strong></p><p>Câmpurile neatinse sunt păstrate și verificate prin amprenta configurației integrale.</p><pre>'+op+'</pre>'
+        elif operation.get("kind")=="system" and operation.get("action")=="backup_partial":
+            summary='<p><strong>Backup parțial local</strong></p><p>Numai componentele selectate; include baza de date dacă este selectat Home Assistant. Arhiva poate conține date private și nu este descărcată. Nu șterge și nu restaurează alte backupuri. Poate consuma spațiu și resurse.</p><pre>'+op+'</pre>'
         elif operation.get("kind")=="system" and operation.get("action")=="template_create":
             message="Oglindă numerică, aceeași unitate; valoarea indisponibilă nu devine zero." if operation.get("target")=="sensor" else "Predicat binar; dacă sursa devine indisponibilă, is_state returnează fals."
             summary='<p><strong>Creare Template '+escape(operation["target"])+'</strong></p><p>'+message+' Nu execută servicii. Crearea nu se repetă automat dacă rezultatul este incert.</p><pre>'+op+'</pre>'

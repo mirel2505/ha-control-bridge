@@ -124,6 +124,13 @@ def supervisor_system_request(parameters,token=None,opener=None):
         if not match or "self" in match.groups():raise BridgeError("OPERATION_NOT_ALLOWED")
         return _supervisor_native(endpoint,"GET",token,opener)
     if method!="post" or set(parameters) not in ({"endpoint","method","data"},{"endpoint","method","data","timeout"}):raise BridgeError("OPERATION_NOT_ALLOWED")
+    if endpoint=="/backups/new/partial":
+        from backup_operations import config as backup_selection, PLAN
+        data=parameters.get("data")
+        if parameters.get("timeout")!=90 or not isinstance(data,dict) or set(data)!={"name","homeassistant","addons","folders","background","location"} or data["background"] is not False or data["location"]!=[None] or not isinstance(data["name"],str) or not data["name"].startswith("HA Control ") or not PLAN.fullmatch(data["name"][11:]):raise BridgeError("OPERATION_NOT_ALLOWED")
+        selection=backup_selection({"configuration":json.dumps({"homeassistant":data["homeassistant"],"apps":data["addons"],"folders":data["folders"]})})
+        if selection["apps"]!=data["addons"] or selection["folders"]!=data["folders"]:raise BridgeError("OPERATION_NOT_ALLOWED")
+        return _supervisor_native(endpoint,"POST",token,opener,data,90)
     match=re.fullmatch(r"/(?:store/addons/("+slug+r")/install|addons/("+slug+r")/(uninstall|options))",endpoint)
     if not match:raise BridgeError("OPERATION_NOT_ALLOWED")
     install,app,action=match.groups()
