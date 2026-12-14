@@ -94,11 +94,40 @@ def apps(raw):
     return {"total":len(entries),"counts":counts,"updates":updates,"management":management,
             "health_verified":False,"operation_verified":False}
 
+def retention_config(raw):
+    # Core backup/config/info includes private creation settings (including
+    # credentials in some versions). Project only explicit policy metadata.
+    if not isinstance(raw,dict) or not isinstance(raw.get("config"),dict):fail()
+    config=raw["config"]
+    def retention(value):
+        if not isinstance(value,dict) or set(value)!={"copies","days"}:fail()
+        if any(v is not None and (type(v) is not int or not 1<=v<=2147483647) for v in value.values()):fail()
+        return {"copies":value["copies"],"days":value["days"]}
+    global_policy=retention(config.get("retention"))
+    agents=config.get("agents")
+    create=config.get("create_backup")
+    automatic=config.get("automatic_backups_configured")
+    if not isinstance(agents,dict) or len(agents)>100 or not isinstance(create,dict) or type(automatic) is not bool:fail()
+    enabled=create.get("agent_ids")
+    if not isinstance(enabled,list) or len(enabled)>100 or any(not isinstance(a,str) or not 1<=len(a)<=180 for a in enabled) or len(set(enabled))!=len(enabled):fail()
+    counts={"inherits_global":0,"custom_limited":0,"custom_unlimited":0,"unverified":0}
+    for agent in enabled:
+        row=agents.get(agent)
+        if not isinstance(row,dict) or "retention" not in row:
+            counts["unverified"]+=1
+        elif row["retention"] is None:counts["inherits_global"]+=1
+        else:
+            policy=retention(row["retention"])
+            counts["custom_unlimited" if all(v is None for v in policy.values()) else "custom_limited"]+=1
+    return {"total":len(enabled),"counts":counts,"global_retention":global_policy,
+            "automatic_backups_configured":automatic,"deletion_verified":False}
+
 def maintenance_read(args,ws,read):
-    if set(args)!={"dataset","category"} or args["dataset"]!="maintenance_audit" or args["category"] not in ("backups","updates","apps"):
+    if set(args)!={"dataset","category"} or args["dataset"]!="maintenance_audit" or args["category"] not in ("backups","updates","apps","backup_retention"):
         raise BridgeError("INVALID_ARGUMENTS")
     category=args["category"]
     if category=="backups":result=backups(ws("backup/info",{}))
     elif category=="updates":result=updates(read("states"))
-    else:result=apps(ws("supervisor/api",{"endpoint":"/addons","method":"get"}))
+    elif category=="apps":result=apps(ws("supervisor/api",{"endpoint":"/addons","method":"get"}))
+    else:result=retention_config(ws("backup/config/info",{}))
     return {"dataset":"maintenance_audit","result":{"category":category,**result},"filtered":True,"scope":"native_maintenance_metadata"}
