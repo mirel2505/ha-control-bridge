@@ -283,8 +283,8 @@ def verify_update(op,prior,ws,read):
 
 def inspect(args,ws=_exchange,send=post,now=None,read=None):
     op=parse(args); action=op["action"]; now=now or datetime.now(timezone.utc)
-    if action==template_operations.ACTION:return template_operations.inspect(op,ws)
-    if action==group_operations.ACTION:return group_operations.inspect(op,ws)
+    if action==template_operations.ACTION:return template_operations.inspect(op,ws,read or read_core)
+    if action==group_operations.ACTION:return group_operations.inspect(op,ws,read or read_core)
     if action in lifecycle_operations.ACTIONS:return lifecycle_operations.inspect(op,ws)
     if action in helper_operations.ACTIONS:return helper_operations.inspect(op,ws)
     if action=="dashboard_patch":return dashboard_patch.inspect(op,ws)

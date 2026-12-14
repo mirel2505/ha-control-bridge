@@ -3,13 +3,14 @@ No generic flow routing, credentials, preview commands, or member hiding.
 """
 import json
 import re
+import numeric_helpers as numeric
 from bridge import BridgeError
 from extended_read import SECRET
 from lifecycle_operations import name, entry_id, pairs, digest
 
 ACTION="group_create"
 ALL_KINDS=("light","switch","binary_sensor")
-KINDS=ALL_KINDS+("fan","cover","button")
+KINDS=ALL_KINDS+("fan","cover","button","sensor")
 FLOW=re.compile(r"[A-Za-z0-9_-]{1,120}\Z")
 ENTITY=re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}\Z")
 def fail(code="INVALID_CONFIGURATION"):raise BridgeError(code)
@@ -17,8 +18,9 @@ def entity(v):return isinstance(v,str) and ENTITY.fullmatch(v) and not SECRET.se
 def config(op):
     try:v=json.loads(op["configuration"],object_pairs_hook=pairs)
     except (ValueError,TypeError,RecursionError):fail()
-    keys={"name","entities"}|({"all"} if op["target"] in ALL_KINDS else set())
+    keys={"name","entities"}|({"all"} if op["target"] in ALL_KINDS else {"type"} if op["target"]=="sensor" else set())
     if not isinstance(v,dict) or set(v)!=keys or not name(v["name"]) or ("all" in keys and type(v["all"]) is not bool):fail()
+    if op["target"]=="sensor" and v["type"] not in ("min","max","mean","sum"):fail()
     entities=v["entities"]
     if not isinstance(entities,list) or not 2<=len(entities)<=20 or any(not entity(e) or not e.startswith(op["target"]+".") for e in entities) or len(set(entities))!=len(entities):fail()
     return v
@@ -45,13 +47,18 @@ def member_digest(desired,registry):
         if not isinstance(row,dict) or "disabled_by" not in row or row["disabled_by"] is not None or not isinstance(row.get("unique_id"),str) or not isinstance(row.get("platform"),str):fail("REGISTRY_ID_UNVERIFIED")
         members.append({"entity_id":e,"identity":digest([row["platform"],row["unique_id"],row.get("config_entry_id")])})
     return digest(members)
-def inspect(op,ws):
+def inspect(op,ws,read=None):
     desired=config(op)
     all_entries=entries(ws)
     groups={k:v for k,v in all_entries.items() if v["domain"]=="group"}
     if any(not isinstance(r.get("title"),str) for r in groups.values()):fail("INVALID_UPSTREAM_RESPONSE")
     if any(r["title"].casefold()==desired["name"].casefold() for r in groups.values()):fail("REGISTRY_NAME_EXISTS")
-    return {"count":len(groups),"identity":digest(sorted(groups)),"members_sha256":member_digest(desired,entities(ws))}
+    result={"count":len(groups),"identity":digest(sorted(groups)),"members_sha256":member_digest(desired,entities(ws))}
+    if op["target"]=="sensor":
+        if read is None:fail("NUMERIC_STATE_UNVERIFIED")
+        unit,_=numeric.snapshot(desired["entities"],read)
+        result["unit_sha256"]=digest(unit)
+    return result
 def verify(op,prior,receipt,ws,read):
     id=receipt.get("entry_id")
     if not entry_id(id):fail("WRITE_UNVERIFIED")
@@ -68,11 +75,16 @@ def verify(op,prior,receipt,ws,read):
     state=read("states/"+e)
     attrs=state.get("attributes") if isinstance(state,dict) and state.get("entity_id")==e else None
     if not isinstance(attrs,dict) or attrs.get("entity_id")!=desired["entities"]:fail("WRITE_UNVERIFIED")
+    if op["target"]=="sensor":
+        unit,_=numeric.snapshot(desired["entities"],read)
+        if digest(unit)!=prior["unit_sha256"]:fail("WRITE_UNVERIFIED")
+        numeric.verify(desired["entities"],e,read,desired["type"],unit)
+        return {"entry_id":id,"entity_id":e,"name":desired["name"],"entities":desired["entities"],"membership_verified":True,"numeric_observation_verified":True}
     # Native create-entry confirms exact submitted form. Runtime membership
     # readback is verified; 'all' semantics are not independently evaluated.
     return {"entry_id":id,"entity_id":e,"name":desired["name"],"entities":desired["entities"],"membership_verified":True}
 def dispatch(op,prior,ws,send,read,receipt,retry):
-    if prior is None or inspect(op,ws)!=prior:fail("STATE_CHANGED")
+    if prior is None or inspect(op,ws,read)!=prior:fail("STATE_CHANGED")
     desired=config(op)
     base="config/config_entries/flow"
     menu=send(base,{"handler":"group"})
@@ -83,7 +95,7 @@ def dispatch(op,prior,ws,send,read,receipt,retry):
     fields=set(desired)|{"hide_members"}
     if not isinstance(form,dict) or form.get("flow_id")!=menu["flow_id"] or form.get("handler")!="group" or form.get("type")!="form" or form.get("step_id")!=op["target"] or form.get("errors") not in ({},None) or not isinstance(schema,list) or len(schema)!=len(fields) or any(not isinstance(v,dict) for v in schema) or {v.get("name") for v in schema}!=fields:fail("GROUP_FLOW_UNSUPPORTED")
     # Recheck original identity immediately before the final form submission.
-    if inspect(op,ws)!=prior:fail("STATE_CHANGED")
+    if inspect(op,ws,read)!=prior:fail("STATE_CHANGED")
     result=send(path,{**desired,"hide_members":False})
     entry=result.get("result") if isinstance(result,dict) else None
     if not isinstance(result,dict) or result.get("type")!="create_entry" or result.get("flow_id")!=menu["flow_id"] or not isinstance(entry,dict) or not entry_id(entry.get("entry_id")) or entry.get("domain")!="group" or entry.get("title")!=desired["name"]:fail("WRITE_UNVERIFIED")

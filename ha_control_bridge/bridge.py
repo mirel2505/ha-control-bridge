@@ -124,7 +124,8 @@ def render_write_plans():
         elif operation.get("kind")=="system" and operation.get("action")=="dashboard_patch":
             summary='<p><strong>Modificare punctuală dashboard: '+escape(operation["target"])+'</strong></p><p>Câmpurile neatinse sunt păstrate și verificate prin amprenta configurației integrale.</p><pre>'+op+'</pre>'
         elif operation.get("kind")=="system" and operation.get("action")=="template_create":
-            summary='<p><strong>Creare Template Binary Sensor</strong></p><p>Predicat generat exclusiv din entitatea și starea aprobate. Nu execută servicii. Dacă sursa devine indisponibilă, is_state returnează fals. Crearea nu se repetă automat dacă rezultatul este incert.</p><pre>'+op+'</pre>'
+            message="Oglindă numerică, aceeași unitate; valoarea indisponibilă nu devine zero." if operation.get("target")=="sensor" else "Predicat binar; dacă sursa devine indisponibilă, is_state returnează fals."
+            summary='<p><strong>Creare Template '+escape(operation["target"])+'</strong></p><p>'+message+' Nu execută servicii. Crearea nu se repetă automat dacă rezultatul este incert.</p><pre>'+op+'</pre>'
         elif operation.get("kind")=="system" and operation.get("action")=="group_create":
             summary='<p><strong>Creare grup nativ: '+escape(operation["target"])+'</strong></p><p>Se creează o integrare Group nouă cu membrii exacți indicați. Membrii nu sunt ascunși. Nu se execută comenzi asupra lor. Eliminarea ulterioară nu este automată.</p><pre>'+op+'</pre>'
         elif operation.get("kind")=="system" and operation.get("action") in ("registry_create","registry_delete","integration_enable","integration_disable"):

@@ -18,7 +18,7 @@ REGISTRIES={
     "areas":("area_id","name","floor_id","icon","labels","temperature_entity_id","humidity_entity_id"),
     "floors":("floor_id","name","level","icon"),
     "labels":("label_id","name","icon","color"),
-    "integrations":("entry_id","domain","title","state","disabled_by","source","version","minor_version"),
+    "integrations":("entry_id","domain","title","state","disabled_by","source","version","minor_version","supports_options","supports_reconfigure","supports_unload","supports_remove_device"),
     "dashboards":("id","url_path","title","icon","mode","show_in_sidebar","require_admin"),
     "apps":("slug","name","version","version_latest","update_available","state","boot","auto_update","watchdog","ingress","ingress_panel","system_managed"),
     "system_log":("name","level","count","timestamp","first_occurred","has_exception"),
@@ -82,6 +82,8 @@ def projection(row,fields):
         if key in {"labels","config_entries"}:
             if not isinstance(v,list) or len(v)>1000:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
             result[key]=[scalar(x) for x in v]
+        elif key in ("supports_options","supports_reconfigure","supports_unload","supports_remove_device"):
+            if type(v) is bool:result[key]=v
         else:result[key]=scalar(v)
     return result
 
