@@ -241,6 +241,26 @@ def yaml_references(node,scope,source):
     walk(node)
     return {"scope":"literal_includes_only","items":items,"truncated":truncated}
 
+def package_layout(node,scope,source):
+    # Literal homeassistant.packages declaration only. Do not evaluate
+    # includes, merge package config or infer that a file is loaded.
+    def member(n,key):
+        if not isinstance(n,yaml.MappingNode) or n.tag!="tag:yaml.org,2002:map":return None
+        values=[v for k,v in n.value if isinstance(k,yaml.ScalarNode) and k.tag=="tag:yaml.org,2002:str" and k.value==key]
+        return values[0] if len(values)==1 else None
+    packages=member(member(node,"homeassistant"),"packages")
+    if packages is None:return None
+    base={"scope":"literal_package_declaration","effective_verified":False}
+    if isinstance(packages,yaml.MappingNode) and packages.tag=="tag:yaml.org,2002:map":
+        names=[k.value for k,v in packages.value if isinstance(k,yaml.ScalarNode) and k.tag=="tag:yaml.org,2002:str" and re.fullmatch(r"[a-z0-9_]{1,100}",k.value) and not SECRET.search(k.value)]
+        if len(names)==len(packages.value)<=1000 and len(set(names))==len(names):
+            return {**base,"mode":"mapping","package_count":len(names),"kind":None,"target":None}
+    if isinstance(packages,yaml.ScalarNode) and packages.tag in ("!include","!include_dir_named","!include_dir_merge_named"):
+        target=(PurePosixPath(source).parent/packages.value).as_posix() if reference_path(packages.value,packages.tag) else None
+        visible=target is not None and reference_path(target,packages.tag) and (scope==("*",) or packages.tag=="!include" and target in scope)
+        return {**base,"mode":"include","package_count":None,"kind":packages.tag,"target":target if visible else None}
+    return {**base,"mode":"unverified","package_count":None,"kind":None,"target":None}
+
 def yaml_read(settings,args,root=ROOT):
     if set(args)!={"path"} or not valid_path(args["path"]):
         raise BridgeError("YAML_PATH_NOT_ALLOWED")
@@ -250,6 +270,9 @@ def yaml_read(settings,args,root=ROOT):
         data=open_yaml(root,name)
         node=yaml.compose(data.decode("utf-8"),Loader=yaml.SafeLoader)
         projection=project_yaml(node,scope,name)
-        return {"path":name,"sha256":hashlib.sha256(data).hexdigest(),"projection":projection,"filtered":True,"raw_content":False,"references":yaml_references(node,scope,name)}
+        result={"path":name,"sha256":hashlib.sha256(data).hexdigest(),"projection":projection,"filtered":True,"raw_content":False,"references":yaml_references(node,scope,name)}
+        layout=package_layout(node,scope,name)
+        if layout is not None:result["package_layout"]=layout
+        return result
     except (OSError,UnicodeError,yaml.YAMLError,RecursionError) as e:
         raise BridgeError("YAML_READ_FAILED") from None
