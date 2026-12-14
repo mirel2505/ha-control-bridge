@@ -4,12 +4,13 @@ No provider credentials, URLs, argument values, or arbitrary dispatch.
 from types import MappingProxyType
 from bridge import BridgeError
 
-INVENTORY_VERSION = 1
+INVENTORY_VERSION = 2
 GROUPS = MappingProxyType({
     "core_datasets": ("bridge_read_core", "dataset"),
     "admin_datasets": ("bridge_read_admin", "dataset"),
     "services": ("bridge_prepare_change", "service"),
     "configuration_domains": ("bridge_prepare_config_change", "domain"),
+    "readable_configuration_domains": ("bridge_read_editable_config", "domain"),
     "configuration_operations": ("bridge_prepare_config_change", "operation"),
     "managed_file_actions": ("bridge_prepare_file_change", "action"),
 })
