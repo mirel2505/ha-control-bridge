@@ -29,7 +29,7 @@ class RelationshipTests(unittest.TestCase):
 
     def test_entity_aliases_and_device_labels_are_exact_and_bounded(self):
         val={"labels":["b","a"],"aliases":["Room",None],"hidden_by":None}
-        self.assertEqual(m.normalize("entity_links","sensor.demo",val),{"labels":["a","b"],"aliases":[None,"Room"],"hidden_by":None})
+        self.assertEqual(m.normalize("entity_links","sensor.demo",val),{"labels":["a","b"],"aliases":["Room",None],"hidden_by":None})
         for v in ({**val,"hidden_by":"integration"},{**val,"labels":["a","a"]},{**val,"aliases":[" Room"]},{**val,"labels":["password"]},{**val,"entity_id":"sensor.other"}):
             with self.assertRaises(BridgeError):m.normalize("entity_links","sensor.demo",v)
         self.assertEqual(m.normalize("device_links","fixture",{"labels":[]}),{"labels":[]})

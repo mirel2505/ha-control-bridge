@@ -155,7 +155,7 @@ def normalize(domain,id,value):
     result=copy.deepcopy(value)
     if domain in RELATIONSHIPS:
         for k in ("labels","aliases"):
-            if k in result:result[k]=sorted(result[k],key=lambda x:(x is not None,x or ""))
+            if k in result and not (k=="aliases" and domain=="entity_links"):result[k]=sorted(result[k])
     return result
 
 def response_data(v):

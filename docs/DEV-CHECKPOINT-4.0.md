@@ -52,3 +52,5 @@ Existing YAML read adds literal include reference inventory, capped 100 distinct
 
 ## C2 — exact registry relationships
 Separate entity_links, device_links, area_links structured domains preserve original metadata schema/backups. Typed label membership, entity/area aliases, user-controlled visibility, area-floor assignment; canonical set ordering, exact readback and prior, no identity changes. Recheck all referenced label/floor IDs at prepare and dispatch. Native WebSocket field names checked in HA core dev source; runtime HAOS and Python tests pending. No new access grants, no release.
+
+C2 compatibility refinement: entity aliases are ordered native lists; preserve order including the computed-name null sentinel. Canonicalize only label membership and area aliases (native sets). No live mutation or release.
