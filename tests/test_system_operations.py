@@ -23,10 +23,13 @@ class SystemTests(unittest.TestCase):
         self.assertEqual(s.inspect({"action":"restart_core"},send=send),"valid")
         send.assert_called_once_with("config/core/check_config",{})
         send.reset_mock()
-        stage,obs=s.dispatch({"action":"restart_core"},ID,send=send)
+        stage,obs=s.dispatch({"action":"restart_core"},ID,send=send,prior="valid")
         self.assertEqual(stage,"uncertain")
         self.assertFalse(obs["restart_verified"])
-        send.assert_called_once_with("services/homeassistant/restart",{})
+        self.assertEqual([x.args[0] for x in send.call_args_list],["config/core/check_config","services/homeassistant/restart"])
+        send.reset_mock();send.return_value={"result":"invalid"}
+        with self.assertRaisesRegex(BridgeError,"INVALID_CONFIGURATION"):s.dispatch({"action":"restart_core"},ID,send=send,prior="valid")
+        send.assert_called_once_with("config/core/check_config",{})
     def test_backup_inventory_required(self):
         send=Mock(return_value={"service_response":{"backup":"demo"}})
         ws=Mock(return_value={"backups":[{"backup_id":"demo","name":"HA Control "+ID,"date":"2026-01-01T12:00:00Z","agents":{"private":{"size":100}},"failed_agent_ids":[],"password":"synthetic"}]})
@@ -56,39 +59,50 @@ class SystemTests(unittest.TestCase):
     def test_app_and_reload_readback(self):
         ws=Mock(return_value={"slug":"demo","state":"stopped","version":"1.0","system_managed":False})
         args={"action":"app_start","target":"demo"}
-        self.assertEqual(s.inspect(args,ws=ws)["state"],"stopped")
-        ws.return_value["state"]="started"
-        self.assertEqual(s.dispatch(args,ID,ws,Mock())[0],"done")
+        prior=s.inspect(args,ws=ws)
+        self.assertEqual(prior["state"],"stopped")
+        send=Mock(side_effect=lambda *a,**k:ws.return_value.update(state="started"))
+        self.assertEqual(s.dispatch(args,ID,ws,send,prior=prior)[0],"done")
+        send.assert_called_once()
+        stale=Mock()
+        with self.assertRaises(BridgeError):s.dispatch(args,ID,ws,stale,prior=prior)
+        stale.assert_not_called()
         with self.assertRaisesRegex(BridgeError,"CONFIG_NO_CHANGE"):s.inspect(args,ws=ws)
         ws.return_value["system_managed"]=True
         with self.assertRaisesRegex(BridgeError,"STATE_UNAVAILABLE"):s.inspect(args,ws=ws)
-        ws.return_value={"config_entry":{"entry_id":"demo","domain":"example","state":"loaded","data":{"password":"x"}}}
-        stage,obs=s.dispatch({"action":"reload_integration","target":"demo"},ID,ws,Mock(return_value={"require_restart":False}))
-        self.assertEqual(stage,"done");self.assertNotIn("data",obs)
-        with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):s.dispatch({"action":"reload_integration","target":"demo"},ID,ws,Mock(return_value={"require_restart":True}))
+        ws.return_value={"config_entry":{"entry_id":"demo","domain":"example","state":"loaded","disabled_by":None,"supports_unload":True,"created_at":100.0}}
+        op={"action":"reload_integration","target":"demo"}
+        prior=s.inspect(op,ws=ws)
+        stage,obs=s.dispatch(op,ID,ws,Mock(return_value={"require_restart":False}),prior=prior)
+        self.assertEqual(stage,"done");self.assertEqual(obs,prior)
+        receipt=Mock()
+        self.assertEqual(s.dispatch(op,ID,ws,Mock(return_value={"require_restart":True}),prior=prior,receipt=receipt),("uncertain",None))
+        receipt.assert_called_once_with({"accepted":True,"require_restart":True})
 
 class AppReadbackTests(unittest.TestCase):
     def test_transient_error_followed_by_stopped_never_reissues_write(self):
         from unittest.mock import patch
         row={"slug":"demo","version":"1.0","system_managed":False}
-        ws=Mock(side_effect=[{**row,"state":"error"},{**row,"state":"stopping"},{**row,"state":"stopped"}])
+        ws=Mock(side_effect=[{**row,"state":"started"},{**row,"state":"error"},{**row,"state":"stopping"},{**row,"state":"stopped"}])
         send=Mock()
         with patch("system_operations.time.sleep"):
-            stage,obs=s.dispatch({"action":"app_stop","target":"demo"},ID,ws,send,NOW)
+            stage,obs=s.dispatch({"action":"app_stop","target":"demo"},ID,ws,send,NOW,prior={"slug":"demo","state":"started","version":"1.0"})
         self.assertEqual((stage,obs["state"]),("done","stopped"))
         send.assert_called_once_with("services/hassio/addon_stop",{"addon":"demo"})
-        self.assertEqual(ws.call_count,3)
+        self.assertEqual(ws.call_count,4)
     def test_persistent_error_and_invalid_identity_fail_closed(self):
         from unittest.mock import patch
         row={"slug":"demo","version":"1.0","system_managed":False,"state":"error"}
-        ws=Mock(return_value=row);send=Mock()
+        ws=Mock(side_effect=[{**row,"state":"started"}]+[row]*4);send=Mock()
+        prior={"slug":"demo","state":"started","version":"1.0"}
         with patch("system_operations.time.sleep"):
-            with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):s.dispatch({"action":"app_stop","target":"demo"},ID,ws,send,NOW)
-        self.assertEqual(ws.call_count,4);send.assert_called_once()
+            with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):s.dispatch({"action":"app_stop","target":"demo"},ID,ws,send,NOW,prior=prior)
+        self.assertEqual(ws.call_count,5);send.assert_called_once()
+        ws.side_effect=None;ws.return_value=row
         with self.assertRaisesRegex(BridgeError,"STATE_UNAVAILABLE"):s.inspect({"action":"app_stop","target":"demo"},ws=ws)
         ws.reset_mock();send.reset_mock();ws.return_value={**row,"slug":"other"}
-        with self.assertRaisesRegex(BridgeError,"STATE_UNAVAILABLE"):s.dispatch({"action":"app_stop","target":"demo"},ID,ws,send,NOW)
-        ws.assert_called_once();send.assert_called_once()
+        with self.assertRaisesRegex(BridgeError,"STATE_UNAVAILABLE"):s.dispatch({"action":"app_stop","target":"demo"},ID,ws,send,NOW,prior=prior)
+        ws.assert_called_once();send.assert_not_called()
 
 class JournalTests(unittest.TestCase):
     def test_restart_no_replay_and_local_ack(self):
@@ -226,7 +240,7 @@ class ReconciliationTests(unittest.TestCase):
         from unittest.mock import patch
         receipt=Mock();send=Mock(return_value={})
         with patch("system_operations.time.sleep"),self.assertRaises(BridgeError):
-            s.dispatch({"action":"app_stop","target":"demo"},ID,Mock(side_effect=BridgeError("ADMIN_READ_FAILED")),send,NOW,receipt=receipt)
+            s.dispatch({"action":"app_stop","target":"demo"},ID,Mock(side_effect=[{"slug":"demo","state":"started","version":"1","system_managed":False}]+[BridgeError("ADMIN_READ_FAILED")]*4),send,NOW,receipt=receipt,prior={"slug":"demo","state":"started","version":"1"})
         receipt.assert_called_once_with({"accepted":True});send.assert_called_once()
         record={"id":ID,"operation":{"kind":"system","action":"app_stop","target":"demo","prior":{"state":"started","version":"1"}}}
         ws=Mock(return_value={"result":"ok","data":{"slug":"demo","state":"stopped","version":"1","system_managed":False}})
@@ -247,13 +261,24 @@ class ReconciliationTests(unittest.TestCase):
             obs=s.reconcile(reopened.status(ID),reopened.receipt(ID),Mock(return_value={"backups":[self.row()]}),NOW)
             reopened.reconcile(ID,obs);self.assertEqual(reopened.status(ID)["stage"],"done")
             with self.assertRaisesRegex(BridgeError,"PLAN_CONSUMED"):reopened.begin(ID,{"action":"backup_full"},"valid",int(NOW.timestamp())+120)
-    def test_reload_fallback_and_stable_state(self):
+    def test_reload_identity_and_stable_state(self):
         from unittest.mock import patch
-        ws=Mock(side_effect=[BridgeError("ADMIN_READ_FAILED"),[{"entry_id":"demo","domain":"example","state":"setup_in_progress"}],{"config_entry":{"entry_id":"demo","domain":"example","state":"loaded"}}])
+        op={"action":"reload_integration","target":"demo"}
+        row={"entry_id":"demo","domain":"example","state":"loaded","disabled_by":None,"supports_unload":True,"created_at":100.0}
+        ws=Mock(return_value={"config_entry":row})
+        prior=s.inspect(op,ws=ws)
+        ws.side_effect=[{"config_entry":row},BridgeError("ADMIN_READ_FAILED"),{"config_entry":{**row,"state":"setup_in_progress"}},{"config_entry":row}]
         send=Mock(return_value={"require_restart":False})
         with patch("system_operations.time.sleep"):
-            stage,obs=s.dispatch({"action":"reload_integration","target":"demo"},ID,ws,send,NOW)
-        self.assertEqual(stage,"done");self.assertEqual(obs["state"],"loaded");send.assert_called_once()
+            stage,obs=s.dispatch(op,ID,ws,send,NOW,prior=prior)
+        self.assertEqual(stage,"done");self.assertEqual(obs,prior);send.assert_called_once()
+        for changed in ({**row,"created_at":101.0},{**row,"supports_unload":False},{**row,"domain":"homeassistant"},{**row,"disabled_by":"user"}):
+            ws.side_effect=None;ws.return_value={"config_entry":changed};send.reset_mock()
+            with self.assertRaises(BridgeError):s.dispatch(op,ID,ws,send,NOW,prior=prior)
+            send.assert_not_called()
+        ws.return_value={"config_entry":row};send.reset_mock()
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):s.dispatch(op,ID,ws,send,NOW,prior={k:v for k,v in prior.items() if k!="identity"})
+        send.assert_not_called()
 
 class ExactUpdateTests(unittest.TestCase):
     def fixtures(self,provider="marketplace",features=23):

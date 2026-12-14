@@ -213,6 +213,18 @@ def integration_state(target,ws):
         fail("STATE_UNAVAILABLE")
     return {"entry_id":target,"domain":v["domain"],"state":v["state"]}
 
+def reload_state(target,ws,*,prepare=False):
+    # Reuse the native entry identity contract from C11. No fallback to a
+    # list response for new approvals; missing evidence is not permission.
+    try:
+        row=lifecycle_operations.integration({"target":target},ws,bind=True,prepare=prepare)
+    except BridgeError as exc:
+        if not prepare and str(exc)=="INTEGRATION_STATE_UNSUPPORTED":fail("WRITE_UNVERIFIED")
+        raise
+    if row["disabled_by"] is not None or row["state"]!="loaded":
+        fail("INTEGRATION_STATE_UNSUPPORTED" if prepare else "WRITE_UNVERIFIED")
+    return {k:row[k] for k in ("entry_id","domain","state","identity")}
+
 def backup_info(target,ws,now):
     v=supervisor_data(ws("supervisor/api",{"endpoint":"/backups/"+target+"/info","method":"get"}))
     if not isinstance(v,dict) or v.get("slug")!=target or v.get("type")!="full" or type(v.get("protected")) is not bool:
@@ -378,7 +390,7 @@ def inspect(args,ws=_exchange,send=post,now=None,read=None):
         if action=="app_start" and prior["state"]=="started" or action=="app_stop" and prior["state"]=="stopped":fail("CONFIG_NO_CHANGE")
         if action=="app_restart" and prior["state"]!="started":fail("STATE_UNAVAILABLE")
         return prior
-    if action=="reload_integration":return integration_state(op["target"],ws)
+    if action=="reload_integration":return reload_state(op["target"],ws,prepare=True)
     if action=="restore_full":return inspect_restore(op,ws,now)
     v=send("config/core/check_config",{})
     if not isinstance(v,dict) or v.get("result")!="valid":fail("INVALID_CONFIGURATION")
@@ -408,10 +420,10 @@ def named_backup(id,ws,earliest,latest,expected=None):
     if r.get("type",r.get("backup_type","full")) not in ("full",None):fail("BACKUP_UNVERIFIED")
     return {"backup":slug,"verification":"exact_request_inventory","name":name,"date":date.astimezone(timezone.utc).isoformat(),"size_bytes":sizes[0],"failed_destinations":0}
 
-def verify_reload(target,ws):
+def verify_reload(target,ws,prior):
     def check():
-        observed=integration_state(target,ws)
-        if observed["state"]!="loaded":fail("WRITE_UNVERIFIED")
+        observed=reload_state(target,ws)
+        if observed!=prior:fail("WRITE_UNVERIFIED")
         return observed
     return retry_read(check)
 
@@ -445,8 +457,15 @@ def reconcile(record,receipt,ws=None,now=None,read=None):
         if a["state"]!=("started" if action=="app_start" else "stopped") or a["version"]!=op["prior"]["version"]:return None
         return {**a,"restart_verified":False}
     if action=="reload_integration" and receipt.get("require_restart") is False:
+        prior=op.get("prior")
+        if not isinstance(prior,dict):return None
+        if "identity" in prior:
+            a=reload_state(op["target"],ws)
+            return a if a==prior else None
+        # Older accepted receipts retain their original weaker readback.
+        # They cannot authorize a fresh reload under the new contract.
         a=integration_state(op["target"],ws)
-        if a["state"]!="loaded" or a["domain"]!=op["prior"]["domain"]:return None
+        if a["state"]!="loaded" or a["domain"]!=prior.get("domain"):return None
         return a
     # Stable state alone cannot establish that a restart/restore actually happened.
     return None
@@ -506,18 +525,20 @@ def dispatch(args,id,ws=_exchange,send=post,now=None,receipt=lambda value:None,p
         receipt({"accepted":True,"backup":slug})
         return "done",retry_read(lambda:named_backup(id,ws,started-timedelta(seconds=60),(now or datetime.now(timezone.utc))+timedelta(seconds=60),slug))
     if action.startswith("app_"):
+        if prior is None or inspect(op,ws,send,now,read)!=prior:fail("STATE_CHANGED")
         send("services/hassio/addon_"+action[4:],{"addon":op["target"]})
         receipt({"accepted":True})
         observed=verify_app_state(op["target"],"stopped" if action=="app_stop" else "started",ws)
         if prior is not None and observed["version"]!=prior["version"]:fail("WRITE_UNVERIFIED")
         return ("uncertain" if action=="app_restart" else "done"),{**observed,"restart_verified":False}
     if action=="reload_integration":
+        if prior is None or inspect(op,ws,send,now,read)!=prior:fail("STATE_CHANGED")
         result=send("config/config_entries/entry/"+op["target"]+"/reload",{})
-        if not isinstance(result,dict) or result.get("require_restart") is not False:fail("WRITE_UNVERIFIED")
-        receipt({"accepted":True,"require_restart":False})
-        observed=verify_reload(op["target"],ws)
-        if prior is not None and observed["domain"]!=prior["domain"]:fail("WRITE_UNVERIFIED")
-        return "done",observed
+        if not isinstance(result,dict) or type(result.get("require_restart")) is not bool:fail("WRITE_UNVERIFIED")
+        evidence={"accepted":True,"require_restart":result["require_restart"]}
+        receipt(evidence)
+        if evidence["require_restart"]:return "uncertain",None
+        return "done",verify_reload(op["target"],ws,prior)
     if action=="restore_full":
         # Recheck both exact metadata snapshots after the journal intent is saved.
         # Old pending plans without this evidence must be prepared and approved anew.
@@ -525,6 +546,7 @@ def dispatch(args,id,ws=_exchange,send=post,now=None,receipt=lambda value:None,p
         send("services/hassio/restore_full",{"slug":op["target"]},timeout=90)
         receipt({"accepted":True})
         return "uncertain",{"request_accepted":True,"restore_verified":False,"recovery_backup":op["recovery_backup"]}
+    if prior!="valid" or inspect(op,ws,send,now,read)!=prior:fail("STATE_CHANGED")
     send("services/homeassistant/restart",{})
     receipt({"accepted":True})
     return "uncertain",{"request_accepted":True,"restart_verified":False}
