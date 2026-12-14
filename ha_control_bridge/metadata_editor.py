@@ -32,7 +32,7 @@ RULES.update({
  "label_style":("label_id","config/label_registry/list","config/label_registry/update",{"color":"nullable_color","description":"nullable_text"}),
 })
 APP_FIELDS=("auto_update","boot","ingress_panel","watchdog")
-DOMAINS=("dashboard",*RULES,"supervisor_app","supervisor_app_options")
+DOMAINS=("dashboard",*RULES,"supervisor_app","supervisor_app_options","supervisor_backup_policy")
 SAFE_LEVELS=frozenset(("info","notice","warning","warn","error","critical","fatal"))
 SAFE_FORMATS=frozenset(("plain","text","json"))
 
@@ -49,6 +49,7 @@ def target(domain,id):
     elif domain=="integration":
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",id):invalid()
     elif not ID.fullmatch(id):invalid()
+    if domain=="supervisor_backup_policy" and id!="local":invalid()
     if domain=="dashboard" and id!="default" and ("-" not in id or not text(id)):invalid()
     if domain in ("supervisor_app","supervisor_app_options") and (len(id)>80 or id=="self"):invalid()
     if domain=="supervisor_app_options" and (id=="ha_control_bridge" or id.endswith("_ha_control_bridge")):invalid()
@@ -151,6 +152,9 @@ def normalize(domain,id,value):
         common(value);seq(value["views"],view,20,1)
         paths=[v["path"] for v in value["views"] if "path" in v]
         if len(set(paths))!=len(paths):invalid()
+    elif domain=="supervisor_backup_policy":
+        keys(value,("days_until_stale",),("days_until_stale",))
+        if type(value["days_until_stale"]) is not int or not 1<=value["days_until_stale"]<=3650:invalid()
     elif domain=="supervisor_app_options":return normalize_app_options(value)
     elif domain=="supervisor_app":
         keys(value,APP_FIELDS,APP_FIELDS)
@@ -205,6 +209,9 @@ def inspect(domain,id,ws):
             matches=[x for x in rows if isinstance(x,dict) and x.get("url_path")==id]
             if len(matches)!=1 or matches[0].get("mode")!="storage":invalid()
         return normalize(domain,id,ws("lovelace/config",{"url_path":None if id=="default" else id})),{}
+    if domain=="supervisor_backup_policy":
+        raw=response_data(ws("supervisor/api",{"endpoint":"/backups/info","method":"get"}))
+        return normalize(domain,id,{"days_until_stale":raw.get("days_until_stale")}),{}
     if domain=="supervisor_app_options":
         return inspect_app_options(id,ws),{}
     if domain=="supervisor_app":
@@ -264,6 +271,9 @@ def update(domain,id,prior,desired,ws=_exchange):
     if domain in REFERENCE_DOMAINS:validate_references(domain,new,ws)
     if domain=="dashboard":
         ws("lovelace/config/save",{"url_path":None if id=="default" else id,"config":new})
+    elif domain=="supervisor_backup_policy":
+        result=ws("supervisor/api",{"endpoint":"/backups/options","method":"post","data":new})
+        if not isinstance(result,dict) or result.get("result")=="error":raise BridgeError("WRITE_UNVERIFIED")
     elif domain=="supervisor_app_options":
         if app_schema(old)!=app_schema(new):invalid()
         result=ws("supervisor/api",{"endpoint":"/addons/"+id+"/options","method":"post","data":{"options":{k:new[k] for k in ("log_level","log_format") if k in new}}})
@@ -284,5 +294,8 @@ def update(domain,id,prior,desired,ws=_exchange):
             if "pref_disable_polling" in changes and (row.get("state") not in ("loaded","not_loaded") or row.get("state")=="loaded" and row.get("supports_unload") is not True):raise BridgeError("INTEGRATION_STATE_UNSUPPORTED")
             result=ws(command,{key:id,**changes})
             if not isinstance(result,dict) or result.get("require_restart") is not False:raise BridgeError("WRITE_UNVERIFIED")
+            if "pref_disable_polling" in changes:
+                observed=result.get("config_entry")
+                if not isinstance(observed,dict) or observed.get("entry_id")!=id or observed.get("domain")!=row["domain"] or observed.get("state")!=row.get("state"):raise BridgeError("WRITE_UNVERIFIED")
         else:ws(command,{key:id,**changes})
     return read(domain,id,ws)

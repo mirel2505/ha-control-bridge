@@ -120,10 +120,15 @@ def supervisor_system_request(parameters,token=None,opener=None):
     slug=r"[a-z0-9][a-z0-9_-]{0,79}"
     if method=="get" and set(parameters)=={"endpoint","method"}:
         if endpoint in SUPERVISOR_READ_PATHS:return supervisor_direct_read(endpoint,token,opener)
+        if endpoint in ("/core/info","/backups/info"):return _supervisor_native(endpoint,"GET",token,opener)
         match=re.fullmatch(r"/(?:addons/("+slug+r")/info|store/addons/("+slug+r")/availability|backups/([A-Za-z0-9_-]{1,80})/info)",endpoint)
         if not match or "self" in match.groups():raise BridgeError("OPERATION_NOT_ALLOWED")
         return _supervisor_native(endpoint,"GET",token,opener)
     if method!="post" or set(parameters) not in ({"endpoint","method","data"},{"endpoint","method","data","timeout"}):raise BridgeError("OPERATION_NOT_ALLOWED")
+    if endpoint=="/backups/options":
+        data=parameters.get("data")
+        if set(parameters)!={"endpoint","method","data"} or not isinstance(data,dict) or set(data)!={"days_until_stale"} or type(data["days_until_stale"]) is not int or not 1<=data["days_until_stale"]<=3650:raise BridgeError("OPERATION_NOT_ALLOWED")
+        return _supervisor_native(endpoint,"POST",token,opener,data,8)
     if endpoint=="/backups/new/partial":
         from backup_operations import config as backup_selection, PLAN
         data=parameters.get("data")

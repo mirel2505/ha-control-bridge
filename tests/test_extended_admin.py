@@ -35,3 +35,21 @@ class ExtendedAdminTests(unittest.TestCase):
         m.validate_references("area_sensors",desired,ws)
         with self.assertRaises(BridgeError):m.validate_references("area_sensors",{**desired,"humidity_entity_id":"sensor.room"},ws)
         self.assertEqual(m.normalize("label_style","room",{"color":"#12AB34","description":None}),{"color":"#12AB34","description":None})
+
+    def test_backup_staleness_policy_exact_inverse(self):
+        val=7
+        writes=[]
+        def ws(cmd,args):
+            nonlocal val
+            if args["endpoint"]=="/backups/info":return {"days_until_stale":val,"backups":[{"private":"not returned"}]}
+            if args["endpoint"]=="/backups/options":
+                writes.append(args["data"]);val=args["data"]["days_until_stale"];return {}
+            raise AssertionError(args)
+        old=m.read("supervisor_backup_policy","local",ws)
+        self.assertEqual(old,{"days_until_stale":7})
+        new=m.update("supervisor_backup_policy","local",old,{"days_until_stale":14},ws)
+        self.assertEqual(new,{"days_until_stale":14})
+        self.assertEqual(m.update("supervisor_backup_policy","local",new,old,ws),old)
+        self.assertEqual(writes,[{"days_until_stale":14},{"days_until_stale":7}])
+        for bad in (True,0,3651,"7"):
+            with self.assertRaises(BridgeError):m.normalize("supervisor_backup_policy","local",{"days_until_stale":bad})
