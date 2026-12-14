@@ -208,3 +208,26 @@ class YamlEditorTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+class QuotedScalarTests(unittest.TestCase):
+    def test_exact_quote_style_and_opaque_bytes(self):
+        for raw,path,value in (
+            ("mode: 'single' # keep\nsecret_ref: !secret hidden\n",["mode"],"'queued'"),
+            ('trigger:\n  at: "06:00:00" # keep\n',["trigger","at"],'"07:30:00"'),
+            ("condition: {before: '23:00'}\n",["condition","before"],"'22:00'"),
+        ):
+            changed,receipt=y.scalar_patch(raw.encode(),{"node_path":path,"value":value})
+            self.assertTrue(y.valid_patch(receipt,True))
+            restored,_=y.scalar_patch(changed,{"node_path":path,"value":receipt["prior"]})
+            self.assertEqual(restored,raw.encode())
+    def test_quoted_patch_refuses_arbitrary_string_tag_escape_and_style_change(self):
+        for raw,path,value in (
+            ("name: 'single'\n",["name"],"'queued'"),
+            ("mode: 'private'\n",["mode"],"'queued'"),
+            ("mode: 'single'\n",["mode"],'"queued"'),
+            ("mode: single\n",["mode"],"'queued'"),
+            ("mode: !!str 'single'\n",["mode"],"'queued'"),
+            ("at: '06:00'\n",["at"],"'24:00'"),
+            ("at: '06:00'\n",["at"],"'07:00'\nother: 1"),
+        ):
+            with self.assertRaises(BridgeError):y.scalar_patch(raw.encode(),{"node_path":path,"value":value})
