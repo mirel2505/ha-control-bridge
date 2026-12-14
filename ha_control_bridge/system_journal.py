@@ -135,7 +135,11 @@ class Journal:
         with self._transaction() as db:
             row=db.execute("SELECT operation FROM operations WHERE id=? AND stage='running'",(id,)).fetchone()
             if row is None:fail("PLAN_CONSUMED")
-            value=encoded(observed,4096 if json.loads(row[0]).get("kind")=="system" else MAX_JSON)
+            op=json.loads(row[0])
+            if op.get("kind")=="yaml" and stage=="done":
+                from yaml_editor import verified_yaml_observation
+                if not verified_yaml_observation(id,op,observed):fail("WRITE_UNVERIFIED")
+            value=encoded(observed,4096 if op.get("kind")=="system" else MAX_JSON)
             if db.execute("UPDATE operations SET stage=?, observed=? WHERE id=? AND stage='running'",(stage,value,id)).rowcount!=1:fail("PLAN_CONSUMED")
     def mark_uncertain(self,id):
         """Finalize only an interrupted running intent. Never replace terminal evidence."""
@@ -156,7 +160,11 @@ class Journal:
         with self._transaction() as db:
             row=db.execute("SELECT operation FROM operations WHERE id=? AND stage='uncertain'",(id,)).fetchone()
             if row is None:fail("PLAN_CONSUMED")
-            value=encoded(observed,4096 if json.loads(row[0]).get("kind")=="system" else MAX_JSON)
+            op=json.loads(row[0])
+            if op.get("kind")=="yaml":
+                from yaml_editor import verified_yaml_observation
+                if not verified_yaml_observation(id,op,observed):fail("WRITE_UNVERIFIED")
+            value=encoded(observed,4096 if op.get("kind")=="system" else MAX_JSON)
             if db.execute("UPDATE operations SET stage='done', observed=? WHERE id=? AND stage='uncertain'",(value,id)).rowcount!=1:fail("PLAN_CONSUMED")
     def recover(self):
         # Startup only, before serving requests; not while an executor is alive.
