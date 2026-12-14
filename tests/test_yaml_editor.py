@@ -231,3 +231,39 @@ class QuotedScalarTests(unittest.TestCase):
             ("at: '06:00'\n",["at"],"'07:00'\nother: 1"),
         ):
             with self.assertRaises(BridgeError):y.scalar_patch(raw.encode(),{"node_path":path,"value":value})
+
+class CompoundPatchTests(unittest.TestCase):
+    def setUp(self):
+        self.raw=b"# keep\ndemo: {min: 1.0, max: 2.0, enabled: true}\nmode: 'single'\nref: !include other.yaml\n"
+        self.patch={"edits":[{"node_path":["demo","min"],"value":"3.5"},{"node_path":["demo","max"],"value":"5.0"},{"node_path":["mode"],"value":"'queued'"}]}
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name)
+        self.file=self.root/"configuration.yaml"
+        self.file.write_bytes(self.raw)
+        self.backups=self.root/"backups"
+        self.backups.mkdir(mode=0o700)
+        self.settings={"writes_enabled":True,"yaml_write_files":["configuration.yaml"]}
+    def prepare(self,p=None):
+        return y.operation(self.settings,{"path":"configuration.yaml","sha256":y.digest(self.raw),"patch":self.patch if p is None else p},self.root)
+    def test_apply_and_restore_all_edits_exactly(self):
+        op=self.prepare()
+        self.assertEqual(len(op["patch"]["edits"]),3)
+        observed=y.apply(self.settings,op,"1"*32,self.root,self.backups,lambda:True)
+        self.assertEqual(self.file.read_bytes(),self.raw.replace(b"1.0",b"3.5").replace(b"2.0",b"5.0").replace(b"'single'",b"'queued'"))
+        self.assertEqual(observed["sha256"],y.digest(self.file.read_bytes()))
+        inverse=y.restore_operation(self.settings,{"backup_id":"1"*32},self.root,self.backups)
+        self.assertEqual(inverse["patch"],y.inverse_receipt(op["patch"]))
+        y.apply(self.settings,inverse,"2"*32,self.root,self.backups,lambda:True)
+        self.assertEqual(self.file.read_bytes(),self.raw)
+    def test_reject_duplicate_paths_and_invalid_last_edit_before_write(self):
+        e=self.patch["edits"][0]
+        for p in ({"edits":[e,e]},{"edits":[e,{"node_path":["demo"],"value":"2"}]},{"edits":[e,{"node_path":["missing"],"value":"true"}]},{"edits":[e,{"node_path":["demo","max"],"value":"2.0"}]}):
+            with self.assertRaises(BridgeError):self.prepare(p)
+            self.assertEqual(self.file.read_bytes(),self.raw)
+            self.assertEqual(list(self.backups.iterdir()),[])
+    def test_native_validation_failure_reverts_whole_batch(self):
+        op=self.prepare();checks=iter([True,False,True])
+        with self.assertRaisesRegex(BridgeError,"YAML_ROLLED_BACK"):
+            y.apply(self.settings,op,"3"*32,self.root,self.backups,lambda:next(checks))
+        self.assertEqual(self.file.read_bytes(),self.raw)
