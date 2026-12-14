@@ -237,7 +237,7 @@ def scalar_patch(data,p):
         start,end=node.start_mark.index,node.end_mark.index
         # The end mark of a block collection can include the indentation
         # of its following sibling. Use the last scalar's end instead.
-        if isinstance(node,yaml.SequenceNode) and node.flow_style is False and node.value:
+        if isinstance(node,yaml.SequenceNode) and node.flow_style in (False,None) and node.value:
             end=node.value[-1].end_mark.index
         prior=raw[start:end]
         path=p["node_path"]
@@ -249,7 +249,7 @@ def scalar_patch(data,p):
             if not isinstance(node,yaml.SequenceNode) or ids is None or any(not isinstance(x,yaml.ScalarNode) or x.tag!="tag:yaml.org,2002:str" or x.style is not None for x in node.value) or [x.value for x in node.value]!=ids:raise BridgeError("YAML_EDIT_UNSAFE")
             if node.flow_style is True:
                 if not prior.startswith("[") or not p["value"].startswith("["):raise BridgeError("YAML_EDIT_UNSAFE")
-            elif node.flow_style is False:
+            elif node.flow_style in (False,None):
                 # Match original indentation and literal block style. Never
                 # remove comments inside the replaced range or consume sibling keys.
                 before=block_entity_list(prior);after=block_entity_list(p["value"])
@@ -263,7 +263,7 @@ def scalar_patch(data,p):
         elif node.style is not None or prior!=node.value:raise BridgeError("YAML_EDIT_UNSAFE")
         if prior==p["value"]:raise BridgeError("CONFIG_NO_CHANGE")
         new_text=raw[:start]+p["value"]+raw[end:]
-        if node.tag=="tag:yaml.org,2002:seq" and node.flow_style is False:
+        if node.tag=="tag:yaml.org,2002:seq" and node.flow_style in (False,None):
             # Compare the complete syntax trees with the one target masked.
             # This does not resolve opaque tags or disclose their contents.
             def signature(n,remaining=None):
@@ -285,7 +285,7 @@ def scalar_patch(data,p):
                     check=matches[0]
                 elif type(key) is int and isinstance(check,yaml.SequenceNode) and key<len(check.value):check=check.value[key]
                 else:raise BridgeError("YAML_EDIT_UNSAFE")
-            if not isinstance(check,yaml.SequenceNode) or check.tag!=node.tag or check.flow_style is not False or any(not isinstance(x,yaml.ScalarNode) or x.tag!="tag:yaml.org,2002:str" or x.style is not None for x in check.value) or [x.value for x in check.value]!=entity_list_lexeme(p["value"],path):raise BridgeError("YAML_EDIT_UNSAFE")
+            if not isinstance(check,yaml.SequenceNode) or check.tag!=node.tag or check.flow_style not in (False,None) or any(not isinstance(x,yaml.ScalarNode) or x.tag!="tag:yaml.org,2002:str" or x.style is not None for x in check.value) or [x.value for x in check.value]!=entity_list_lexeme(p["value"],path):raise BridgeError("YAML_EDIT_UNSAFE")
         desired=new_text.encode("utf-8")
         if len(desired)>MAX_EDIT:raise BridgeError("YAML_EDIT_SIZE")
         return desired,{"node_path":p["node_path"],"prior":prior,"value":p["value"]}
