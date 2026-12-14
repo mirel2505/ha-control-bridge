@@ -307,3 +307,28 @@ class InlinePackageTests(unittest.TestCase):
         for v in ('{"demo":{}}','{"demo":{"input_boolean":{"active":{"name":"Fixture","initial":true}}}}','{"demo":{"input_number":{"target":{"name":"Target","min":40,"max":0,"step":1}}}}','{"demo":{"input_boolean":{"active":{"name":"Fixture"}}},"demo":{}}','{"demo":{"automation":[]}}'):
             self.assertFalse(y.valid_patch({"node_path":["homeassistant","packages"],"value":v}))
         with self.assertRaises(BridgeError):y.compound_patch(b"homeassistant:\n  packages: !include_dir_named packages\n",{"node_path":["homeassistant","packages"],"value":"{}"})
+
+class BlockEntityListTests(unittest.TestCase):
+    def test_exact_block_edit_and_inverse_with_opaque_siblings(self):
+        for raw,value in (
+            (b"demo:\n  entities:\n    - sensor.a\n    - sensor.b\n  opaque: !secret hidden\n","- sensor.c\n    - sensor.a\n    - sensor.b"),
+            (b"entities:\n- sensor.a\n- sensor.b\nother: !include opaque.yaml\n","- sensor.c\n- sensor.a"),
+            (b"entities:\n  - sensor.a # preserve\nother: 1\n","- sensor.c\n  - sensor.d")
+        ):
+            path=["demo","entities"] if raw.startswith(b"demo:") else ["entities"]
+            desired,receipt=y.compound_patch(raw,{"node_path":path,"value":value})
+            self.assertTrue(y.valid_patch(receipt,True))
+            self.assertEqual(y.compound_patch(desired,y.patch_request(receipt,True))[0],raw)
+    def test_reject_changed_indent_or_comment_inside_target(self):
+        raw=b"demo:\n  entities:\n    - sensor.a\n    - sensor.b\n  other: 1\n"
+        for value in ("- sensor.a\n  - sensor.b","[sensor.c]","- sensor.a\n    - sensor.a","- sensor.a\n    - !secret hidden"):
+            with self.assertRaises(BridgeError):y.compound_patch(raw,{"node_path":["demo","entities"],"value":value})
+        with self.assertRaises(BridgeError):
+            y.compound_patch(raw.replace(b"- sensor.a\n",b"- sensor.a # keep\n"),{"node_path":["demo","entities"],"value":"- sensor.c"})
+    def test_blueprint_source_name_default_and_inverse(self):
+        raw=b"blueprint:\n  name: 'Old name'\n  domain: automation\n  input:\n    source:\n      default: 'sensor.a'\ntrigger: !input source\n"
+        patch={"edits":[{"node_path":["blueprint","name"],"value":"'New name'"},{"node_path":["blueprint","input","source","default"],"value":"'sensor.b'"}]}
+        desired,receipt=y.compound_patch(raw,patch)
+        self.assertIn(b"trigger: !input source",desired)
+        self.assertEqual(y.compound_patch(desired,y.patch_request(receipt,True))[0],raw)
+        with self.assertRaises(BridgeError):y.compound_patch(raw,{"node_path":["blueprint","input","source","default"],"value":"'switch.b'"})
