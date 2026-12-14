@@ -353,3 +353,21 @@ class NativeDisplayOptionTests(unittest.TestCase):
         for field,value in (("limits",{"min":10,"max":0}),("severity",{"green":0,"yellow":0,"red":20}),("color","url(x)"),("detail",True),("hours_to_show",721)):
             self.assertFalse(p.display_value(field,value))
         with self.assertRaises(BridgeError):p.patch_request({"configuration":json.dumps({"edits":[{"path":["views",0,"cards",0,"hours_to_show"],"value":48}]})})
+
+class GenericPresentationTests(unittest.TestCase):
+    def test_generic_custom_card_preserves_opaque_fields(self):
+        raw={"views":[{"cards":[{"type":"custom:future-card","display_options":{"font_size":12,"show_label":True},"opaque":{"keep":True}}]}]}
+        path=["views",0,"cards",0,"display_options"]
+        value={"font_size":16,"show_label":False,"color":"#123456"}
+        op={"action":"dashboard_patch","target":"dashboard-acasa","configuration":json.dumps({"expected_sha256":p.digest(raw),"edits":[{"path":path,"value":value}]})}
+        prior,wanted=p.prior_and_desired(op,raw)
+        self.assertEqual(wanted["views"][0]["cards"][0]["opaque"],{"keep":True})
+        undo={**op,"configuration":json.dumps({"expected_sha256":p.digest(wanted),"result_sha256":prior["sha256"],"edits":[{"path":path,"value":prior["values"][0]["value"]}]})}
+        self.assertEqual(p.prior_and_desired(undo,wanted)[1],raw)
+        with self.assertRaises(BridgeError):p.prior_and_desired(op,{"views":[{"cards":[{"type":"tile"}]}]})
+    def test_reject_executable_or_sensitive_options(self):
+        from visual_data import visual_field,visual_value
+        for field in ("display_action","display_token","font_resource","display_template","show_camera","appearance_url"):
+            self.assertFalse(visual_field(field))
+        for value in ({"action":"toggle"},{"color":"https://example.org"},{"font_size":True,"token":1},{"color":"{{ x }}"},{"values":[1]*9}):
+            self.assertFalse(visual_value(value))
