@@ -291,3 +291,16 @@ class DashboardStructureTests(unittest.TestCase):
         with self.assertRaises(BridgeError):p.prior_and_desired(self.make_op(legacy,{"path":["views"],"index":0,"view":{**view,"path":"new"}}),legacy)
         sections={"views":[{"title":"Rooms","path":"rooms","type":"sections","max_columns":2,"sections":[]}]}
         with self.assertRaises(BridgeError):p.prior_and_desired(self.make_op(sections,{"path":["views",0,"sections"],"index":0,"section":{"type":"grid","column_span":3,"cards":[]}}),sections)
+
+class CosmeticCardModTests(unittest.TestCase):
+    def test_exact_cosmetic_style_and_inverse(self):
+        raw={"views":[{"cards":[{"type":"tile","entity":"sensor.living","opaque":{"keep":True}}]}]}
+        path=["views",0,"cards",0,"card_mod"]
+        style={"style":"ha-card { border-radius: 12px; border-color: #123456; }"}
+        op={"action":"dashboard_patch","target":"dashboard-acasa","configuration":json.dumps({"expected_sha256":p.digest(raw),"edits":[{"path":path,"value":style}]})}
+        prior,wanted=p.prior_and_desired(op,raw)
+        self.assertEqual(wanted["views"][0]["cards"][0]["opaque"],{"keep":True})
+        inverse={**op,"configuration":json.dumps({"expected_sha256":p.digest(wanted),"result_sha256":prior["sha256"],"edits":[{"path":path,"remove":True}]})}
+        self.assertEqual(p.prior_and_desired(inverse,wanted)[1],raw)
+        for s in ("ha-card { display: none; }","ha-card { background-color: url(x); }","ha-card { border-radius: 41px; }","ha-card { color: #123456; color: #654321; }","ha-card { color: {{ x }}; }"):
+            self.assertFalse(p.safe_card_mod({"style":s}))
