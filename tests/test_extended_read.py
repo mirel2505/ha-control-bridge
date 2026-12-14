@@ -23,7 +23,13 @@ class ExtendedReadTests(unittest.TestCase):
         self.assertEqual(len(definitions(old)),3)
         new=self.settings()
         self.assertTrue(new["enabled"])
-        self.assertEqual(len(definitions(new)),10)
+        self.assertEqual({t["name"] for t in definitions(new)},{
+            "bridge_status","bridge_list_entities","bridge_get_state",
+            "bridge_read_capabilities","bridge_inventory_page","bridge_read_entity",
+            "bridge_yaml_list","bridge_yaml_read","bridge_read_core","bridge_read_admin",
+            "bridge_read_editable_config",
+        })
+        self.assertEqual(len(definitions(new)),11)
         self.assertIn("bridge_read_admin",[t["name"] for t in definitions(new)])
         self.assertNotIn("bridge_read_admin",[t["name"] for t in definitions(self.settings(remote_read_scope="selected"))])
         self.assertIn("bridge_read_core",[t["name"] for t in definitions(new)])

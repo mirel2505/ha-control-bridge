@@ -11,20 +11,29 @@ class ExtendedAdminTests(unittest.TestCase):
         id="a"*32
         op=b.parse({"action":"backup_partial","target":"local","configuration":'{"homeassistant":true,"apps":["demo"],"folders":["share"]}'})
         date=datetime.now(timezone.utc)
-        record={"slug":"demo_backup","name":"HA Control "+id,"type":"partial","date":date.isoformat(),"protected":False,"size_bytes":123,"location":None,"locations":[None],"homeassistant":"2026.12.1","addons":[{"slug":"demo","version":"1.0"}],"folders":["share"]}
+        record={"slug":"demo_backup","name":"HA Control "+id,"type":"partial","date":date.isoformat(),"protected":False,"size_bytes":123,"location":None,"locations":[None],"location_attributes":{".local":{"size_bytes":123,"protected":False}},"homeassistant_exclude_database":False,"homeassistant":"2026.12.1","addons":[{"slug":"demo","version":"1.0"}],"folders":["share"]}
         calls=[]
         def ws(cmd,args):
             calls.append(args)
             route=args["endpoint"]
             if route=="/core/info":return {"version":"2026.12.1"}
             if route=="/addons/demo/info":return {"slug":"demo","version":"1.0","state":"started"}
-            if route=="/backups/new/partial":return {"slug":"demo_backup"}
+            if route=="/backups/new/partial":
+                self.assertEqual(args["data"],{"name":"HA Control "+id,"homeassistant":True,"homeassistant_exclude_database":False,"addons":["demo"],"folders":["share"],"background":False,"location":[None]})
+                return {"slug":"demo_backup"}
             if route=="/backups/demo_backup/info":return dict(record)
             raise AssertionError(route)
         prior=b.inspect(op,ws);receipts=[]
         stage,out=b.dispatch(op,prior,id,ws,receipts.append,lambda f:f(),date)
         self.assertEqual(stage,"done")
         self.assertEqual(out["folders"],["share"])
+        self.assertEqual(out["verification"],"native_partial_inventory_v2")
+        self.assertIs(out["local_only"],True)
+        self.assertIs(out["database_excluded"],False)
+        metadata=record.pop("location_attributes")
+        with self.assertRaisesRegex(BridgeError,"BACKUP_UNVERIFIED"):
+            b.verify(op,prior,id,receipts[0],ws,date-timedelta(seconds=60),date+timedelta(seconds=60))
+        record["location_attributes"]=metadata
         self.assertEqual(receipts,[{"accepted":True,"backup":"demo_backup"}])
         record["folders"]=["media"]
         with self.assertRaises(BridgeError):b.verify(op,prior,id,receipts[0],ws,date-timedelta(seconds=60),date+timedelta(seconds=60))

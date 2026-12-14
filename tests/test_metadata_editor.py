@@ -45,10 +45,14 @@ def fixture(domain,id,state):
             key,read,write,_=m.RULES[domain]
             if command==read:
                 row={("id" if domain=="device_registry" else key):id,**live,"data":{"token":"synthetic"}}
-                return {"config_entry":row} if domain=="integration" else [row] if domain in ("device_registry","area_registry","floor_registry","label_registry") else row
+                if domain=="integration":return {"config_entry":{**row,"domain":"demo","state":"loaded","supports_unload":True}}
+                return [row] if domain in ("device_registry","area_registry","floor_registry","label_registry") else row
             if command==write:
                 assert args[key]==id
-                live.update({k:v for k,v in args.items() if k!=key});return None
+                live.update({k:v for k,v in args.items() if k!=key})
+                if domain=="integration":
+                    return {"require_restart":False,"config_entry":{key:id,**live,"domain":"demo","state":"loaded","supports_unload":True}}
+                return None
         raise AssertionError((command,args))
     return ws,calls
 class MetadataEditorTests(unittest.TestCase):
