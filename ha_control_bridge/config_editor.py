@@ -19,6 +19,42 @@ ENTITY=re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}\Z")
 STATE=re.compile(r"(?:on|off|open|closed|heat|cool|idle|unknown|unavailable|home|not_home|[-+]?\d+(?:\.\d+)?)\Z")
 ACTIONS={d+"."+a for d in ("switch","light","input_boolean","fan") for a in ("turn_on","turn_off")}
 NUMERIC={"input_number.set_value","number.set_value"}
+# Transport-level bounds only. Device-specific unit/range/feature validation
+# remains Home Assistant's responsibility at runtime.
+HVAC_MODES=("off","heat","cool","heat_cool","auto","dry","fan_only")
+TYPED_DATA={
+    "climate.set_temperature":("temperature",),
+    "climate.set_hvac_mode":("hvac_mode",),
+    "fan.set_percentage":("percentage",),
+    "cover.set_cover_position":("position",),
+    "select.select_option":("option",),
+    "input_select.select_option":("option",),
+}
+ACTIONS.update(("cover.open_cover","cover.close_cover","cover.stop_cover","climate.turn_on","climate.turn_off"))
+
+def integer_range(v,lo,hi):return type(v) is int and lo<=v<=hi
+def temperature(v):return number(v) and -50<=v<=150
+def valid_parameter(k,v):
+    if k=="temperature":return temperature(v)
+    if k=="hvac_mode":return isinstance(v,str) and v in HVAC_MODES
+    if k in ("percentage","position","brightness_pct"):return integer_range(v,0,100)
+    if k=="brightness":return integer_range(v,0,255)
+    if k=="color_temp_kelvin":return integer_range(v,1000,20000)
+    if k=="option":return text(v,120) and not any(x in v for x in ("{{","{%","{#","//"))
+    return False
+
+def target_entities(value,domain):
+    ids=value if isinstance(value,list) else [value]
+    if not 1<=len(ids)<=20 or any(not entity(e) or not e.startswith(domain+".") for e in ids) or len(set(ids))!=len(ids):invalid()
+
+def scene_state(e,v):
+    domain=e.split(".")[0]
+    if isinstance(v,str):return v in (HVAC_MODES if domain=="climate" else ("on","off"))
+    if not isinstance(v,dict) or "state" not in v:return False
+    allowed={"light":{"brightness","color_temp_kelvin"},"fan":{"percentage"},"climate":{"temperature"},"switch":set(),"input_boolean":set()}
+    if domain not in allowed or set(v)-({"state"}|allowed[domain]):return False
+    if not isinstance(v["state"],str) or v["state"] not in (HVAC_MODES if domain=="climate" else ("on","off")):return False
+    return all(k=="state" or valid_parameter(k,x) for k,x in v.items())
 
 def invalid():
     raise BridgeError("INVALID_CONFIGURATION")
@@ -92,11 +128,18 @@ def action(v,depth=0):
     keys(v,("action","service","target","alias","data"),("target",))
     if ("action" in v)==("service" in v):invalid()
     service=v.get("action",v.get("service"))
-    if not isinstance(service,str) or service not in ACTIONS|NUMERIC:invalid()
+    if not isinstance(service,str) or service not in ACTIONS|NUMERIC|set(TYPED_DATA):invalid()
     keys(v["target"],("entity_id",),("entity_id",))
-    e=v["target"]["entity_id"]
-    if not entity(e) or not e.startswith(service.split(".")[0]+"."):invalid()
-    if service in NUMERIC:
+    target_entities(v["target"]["entity_id"],service.split(".")[0])
+    if service in TYPED_DATA:
+        fields=TYPED_DATA[service]
+        keys(v.get("data"),fields,fields)
+        if not all(valid_parameter(k,v["data"][k]) for k in fields):invalid()
+    elif service=="light.turn_on" and "data" in v:
+        data=v["data"]
+        keys(data,("brightness","brightness_pct","color_temp_kelvin"))
+        if not data or {"brightness","brightness_pct"}<=set(data) or not all(valid_parameter(k,x) for k,x in data.items()):invalid()
+    elif service in NUMERIC:
         keys(v.get("data"),("value",),("value",))
         if not number(v["data"]["value"]):invalid()
     elif "data" in v:invalid()
@@ -190,7 +233,7 @@ def normalize(domain,id,value):
         keys(v,("name","entities","icon"),("name","entities"))
         if not isinstance(v["entities"],dict) or not 1<=len(v["entities"])<=30:invalid()
         for e,state in v["entities"].items():
-            if not entity(e) or e.split(".")[0] not in ("switch","light","input_boolean","fan") or state not in ("on","off"):invalid()
+            if not entity(e) or e.split(".")[0] not in ("switch","light","input_boolean","fan","climate") or not scene_state(e,state):invalid()
     if any(k in v and not text(v[k]) for k in ("alias","name")):invalid()
     if "description" in v and v["description"]!="" and not text(v["description"],240):invalid()
     if "icon" in v and (not isinstance(v["icon"],str) or not re.fullmatch(r"mdi:[a-z0-9-]{1,80}",v["icon"])):invalid()

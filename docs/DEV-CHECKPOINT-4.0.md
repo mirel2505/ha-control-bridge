@@ -34,3 +34,6 @@ Optional popup_layouts projection with explicit typed_tap_action_popup scope, pa
 
 ## B8a — bounded complex automation/script flows
 Structured adapter accepts finite repeat count 1–20, parallel and sequence blocks, standalone condition actions, time windows/weekdays and trigger-ID conditions. Existing recursive action/service allowlist, depth and size guards remain; aggregate expanded action-node budget 500 (conservative all branches). No unbounded repeat while/until, arbitrary services or templates. Exact full supported object backup/readback/restore reused. Python integration fixtures staged, not run; native HA runtime semantics still need isolated verification.
+
+## B8b — typed device parameters and attributed scenes
+Structured scripts/automations support exact single or up to 20 unique same-domain entity targets; typed climate temperature/mode, fan percentage, cover position/open/close/stop, select/input_select option and light brightness/colour-temperature data. Bounds are syntactic transport guards, not device-specific compatibility claims. Scene support includes climate state/temperature, light brightness/kelvin, fan percentage and exact supported state object. Existing scalar on/off scenes preserved. Unknown keys/templates/arbitrary service data rejected. Python regression fixtures staged, not run; native HA validation pending.

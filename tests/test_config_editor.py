@@ -64,6 +64,28 @@ class ConfigEditor(unittest.TestCase):
             with self.assertRaisesRegex(BridgeError,"INVALID_CONFIGURATION"):
                 c.normalize("script","demo",{"alias":"Fixture","sequence":[step]})
 
+    def test_typed_device_parameters_and_scene_restore(self):
+        value={"alias":"Fixture","sequence":[{"action":"climate.set_temperature","target":{"entity_id":["climate.one","climate.two"]},"data":{"temperature":22.5}},{"action":"light.turn_on","target":{"entity_id":"light.demo"},"data":{"brightness_pct":45,"color_temp_kelvin":3000}},{"action":"fan.set_percentage","target":{"entity_id":"fan.demo"},"data":{"percentage":50}},{"action":"cover.set_cover_position","target":{"entity_id":"cover.demo"},"data":{"position":20}}]}
+        self.assertEqual(self.execute(self.plan("script","create",value))["configuration"],value)
+        scene={"name":"Comfort","entities":{"climate.one":{"state":"heat","temperature":22},"light.demo":{"state":"on","brightness":100},"fan.demo":{"state":"on","percentage":50}}}
+        created=self.execute(self.plan("scene","create",scene))
+        updated=self.execute(self.plan("scene","update",{**scene,"name":"Updated"}))
+        self.restore(updated["backup_id"])
+        self.assertEqual(self.rows[("scene","demo")],scene)
+        self.restore(created["backup_id"])
+        self.assertNotIn(("scene","demo"),self.rows)
+    def test_typed_parameters_reject_unbounded_or_ambiguous_values(self):
+        for service,ids,data in (
+            ("climate.set_temperature","climate.demo",{"temperature":151}),
+            ("climate.set_temperature",["climate.demo","switch.demo"],{"temperature":22}),
+            ("fan.set_percentage","fan.demo",{"percentage":101}),
+            ("light.turn_on","light.demo",{"brightness":100,"brightness_pct":50}),
+            ("input_select.select_option","input_select.demo",{"option":"{{ states('sensor.demo') }}"}),
+            ("cover.set_cover_position",["cover.demo","cover.demo"],{"position":20})
+        ):
+            with self.assertRaises(BridgeError):c.normalize("script","demo",{"alias":"Fixture","sequence":[{"action":service,"target":{"entity_id":ids},"data":data}]})
+        with self.assertRaises(BridgeError):c.normalize("scene","demo",{"name":"Fixture","entities":{"light.demo":{"state":"on","unsupported":1}}})
+
     def test_create_update_delete_restore(self):
         for domain,value in (("automation",AUTO),("script",SCRIPT),("scene",SCENE)):
             with self.subTest(domain=domain):
