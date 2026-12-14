@@ -377,7 +377,7 @@ def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
         # Never roll back over someone else's concurrent changes.
         try:
             replace_authorized(root,op["path"],op["desired_hash"],old)
-            restored=check() is True
+            restored=check() is True and digest(open_yaml(root,op["path"]))==op["prior_hash"]
         except (OSError,BridgeError):restored=False
         raise BridgeError("YAML_ROLLED_BACK" if restored else "YAML_ROLLBACK_UNVERIFIED")
     if digest(open_yaml(root,op["path"]))!=op["desired_hash"]:raise BridgeError("WRITE_UNVERIFIED")

@@ -129,6 +129,18 @@ class YamlEditorTests(unittest.TestCase):
         with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):y.operation(self.settings,{"path":"configuration.yaml","sha256":"0"*64,"patch":{"node_path":["demo","value"],"value":"2"}},self.root)
         with self.assertRaisesRegex(BridgeError,"YAML_WRITE_NOT_ALLOWED"):y.operation({**self.settings,"writes_enabled":False},{"path":"configuration.yaml","sha256":y.digest(self.file.read_bytes()),"patch":{"node_path":["demo","value"],"value":"2"}},self.root)
 
+    def test_whole_file_rollback_detects_concurrent_change_after_check(self):
+        op=self.op()
+        calls=0
+        def check():
+            nonlocal calls
+            calls+=1
+            if calls==3:self.file.write_text("demo: {value: 9}\n")
+            return calls!=2
+        with self.assertRaisesRegex(BridgeError,"YAML_ROLLBACK_UNVERIFIED"):
+            y.apply(self.settings,op,"4"*32,self.root,self.backups,check)
+        self.assertEqual(self.file.read_text(),"demo: {value: 9}\n")
+
     def test_local_yaml_plan_keeps_raw_only_in_ingress_review(self):
         op=self.op()
         plans=Plans()

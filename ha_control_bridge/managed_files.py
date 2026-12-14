@@ -296,6 +296,20 @@ def mutate(root,op):
         os.fsync(fd)
     finally:os.close(fd)
 
+def restored_snapshot(op,root):
+    """Check original logical state; recreated objects need not keep inode identity."""
+    action=op["action"]
+    directory=action.endswith("directory")
+    prior=op["prior"]
+    current=inspect(root,op["path"],directory)
+    if action.startswith("create"):
+        return current is None
+    if action in ("rename_file","rename_directory","copy_file"):
+        return current==prior and inspect(root,op["destination"],directory) is None
+    if current is None or prior is None:return False
+    # Delete/recreate and atomic file replacement may allocate a new inode.
+    return {k:v for k,v in current.items() if k!="identity"}=={k:v for k,v in prior.items() if k!="identity"}
+
 def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
     try:
         if operation(settings,input_for(op),root)!=op:raise BridgeError("STATE_CHANGED")
@@ -316,9 +330,13 @@ def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
                 reverse=operation(settings,inverse(op),root)
                 if reverse["prior"]!=observed:raise BridgeError("STATE_CHANGED")
                 mutate(root,reverse)
-                restored=check() is True
+                restored=check() is True and restored_snapshot(op,root)
             except (BridgeError,OSError):restored=False
             raise BridgeError("YAML_ROLLED_BACK" if restored else "YAML_ROLLBACK_UNVERIFIED")
+        # Recheck after native validation, before recording completion.
+        if inspect(root,target,a.endswith("directory"))!=observed:raise BridgeError("WRITE_UNVERIFIED")
+        if a in ("rename_file","rename_directory") and inspect(root,op["path"],a.endswith("directory")) is not None:raise BridgeError("WRITE_UNVERIFIED")
+        if a=="copy_file" and inspect(root,op["path"])!=op["prior"]:raise BridgeError("WRITE_UNVERIFIED")
         save_verified_record(backups,id,{"operation_digest":record_digest(op),"after":observed},True)
         return {"action":a,"path":target,"sha256":op["desired_hash"],"backup_id":id,"configuration_valid":True,"reload_required":True}
     except OSError:raise BridgeError("MANAGED_FILES_IO_FAILED") from None

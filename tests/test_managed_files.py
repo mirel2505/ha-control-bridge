@@ -122,6 +122,28 @@ class ManagedFilesTests(unittest.TestCase):
         self.assertFalse((self.root/"test.yaml").exists())
         with self.assertRaisesRegex(BridgeError,"BACKUP_INVALID"):
             m.restore_operation(self.settings,{"backup_id":f"{self.n:032x}"},self.root,self.backups)
+    def test_rollback_checks_original_snapshot_after_validation(self):
+        calls=0
+        def check():
+            nonlocal calls
+            calls+=1
+            if calls==3:
+                f=self.root/"test.yaml"
+                f.write_text("value: 9");f.chmod(0o644)
+            return calls!=2
+        with self.assertRaisesRegex(BridgeError,"YAML_ROLLBACK_UNVERIFIED"):
+            self.execute({"action":"create_file","path":self.path,"content":self.data},check)
+        self.assertEqual((self.root/"test.yaml").read_text(),"value: 9")
+    def test_final_receipt_checks_state_after_native_validation(self):
+        calls=0
+        def check():
+            nonlocal calls
+            calls+=1
+            if calls==2:(self.root/"test.yaml").write_text("value: 9")
+            return True
+        with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):
+            self.execute({"action":"create_file","path":self.path,"content":self.data},check)
+        self.assertFalse((self.backups/(f"{self.n:032x}"+".done.json")).exists())
     def test_plan_requires_local_approval_and_never_exposes_content(self):
         op=m.operation(self.settings,{"action":"create_file","path":self.path,"content":self.data},self.root)
         plans=Plans()
