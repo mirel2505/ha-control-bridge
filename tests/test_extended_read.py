@@ -117,3 +117,17 @@ class ExtendedReadTests(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+class PackageLayoutTests(unittest.TestCase):
+    def test_literal_package_declarations(self):
+        from extended_read import package_layout
+        import yaml
+        cases=[("homeassistant: {packages: {one: {}, two: {}}}",("*",),"mapping",2,None),
+               ("homeassistant: {packages: !include_dir_named packages}",("*",),"include",None,"packages"),
+               ("homeassistant: {packages: !include_dir_merge_named packages}",("configuration.yaml",),"include",None,None),
+               ("homeassistant: {packages: !include packs.yaml}",("configuration.yaml","packs.yaml"),"include",None,"packs.yaml"),
+               ("homeassistant: {packages: {one: {}, one: {}}}",("*",),"unverified",None,None)]
+        for raw,scope,mode,count,target in cases:
+            r=package_layout(yaml.compose(raw,Loader=yaml.SafeLoader),scope,"configuration.yaml")
+            self.assertEqual((r["mode"],r["package_count"],r["target"]),(mode,count,target))
+            self.assertIs(r["effective_verified"],False)
