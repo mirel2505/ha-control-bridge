@@ -297,12 +297,25 @@ def render_local_history():
     with PLANS.lock:
         journal=PLANS.system_journal
         if journal is None:return '<p>Persistent operation journal unavailable. No success is assumed.</p>'
-        try:rows=journal.local_history()
+        try:rows=journal.local_history(detail=True)
         except BridgeError:return '<p>Persistent operation journal unavailable.</p>'
     if not rows:return '<p>Nu există operațiuni în istoric.</p>'
-    # Only IDs, operation category and stage; no payload, token, nonce or backup contents.
     labels={"done":"Reușită","failed":"Respinsă sau eșuată","expired":"Expirată","running":"În curs","uncertain":"Rezultat incert","acknowledged_uncertain":"Incert · verificat manual"}
-    return '<ul>'+"".join('<li><strong>'+escape(labels.get(r["stage"],r["stage"]))+'</strong> · '+escape(r["kind"])+' · <code>'+escape(r["id"])+'</code><br><small>Plan expiry (Unix seconds): '+escape(r["expires"])+'</small></li>' for r in rows)+'</ul>'
+    kinds={"entity":"Entitate","configuration":"Configurație","yaml":"Fișier YAML","managed_file":"Fișier gestionat","system":"Administrare"}
+    actions={"backup_full":"Backup complet","restart_core":"Repornire Core","app_start":"Pornire add-on","app_stop":"Oprire add-on","app_restart":"Repornire add-on","install_update":"Actualizare","install_latest_update":"Actualizare la ultima versiune","app_install":"Instalare add-on","app_uninstall":"Dezinstalare add-on","dashboard_patch":"Editare dashboard","helper_create":"Creare helper","helper_update":"Editare helper","helper_delete":"Ștergere helper","reload_integration":"Reîncărcare integrare","restore_full":"Restaurare completă","marketplace_install":"Instalare Marketplace","marketplace_uninstall":"Dezinstalare Marketplace","update":"Modificare","create":"Creare","delete":"Ștergere"}
+    items=[]
+    for row in rows:
+        detail=row.get("detail",{})
+        action=detail.get("action")
+        title=actions.get(action,action or kinds.get(row["kind"],"Operațiune"))
+        target=detail.get("target")
+        heading=escape(title)+(" · "+escape(target) if target else "")
+        lines=[]
+        for key,label in (("before","Anterior"),("requested","Solicitat"),("verified","Verificat")):
+            if detail.get(key) is not None:lines.append(label+": "+escape(detail[key]))
+        values="<p>"+" · ".join(lines)+"</p>" if lines else ""
+        items.append('<li><strong>'+heading+'</strong><p>'+escape(labels.get(row["stage"],row["stage"]))+'</p>'+values+'<details><summary>Identificator</summary><code>'+escape(row["id"])+'</code><br><small>Expirarea planului (Unix): '+escape(row["expires"])+'</small></details></li>')
+    return '<ul>'+"".join(items)+'</ul>'
 
 
 def render(query, nonce=""):

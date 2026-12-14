@@ -158,3 +158,17 @@ class ApprovalRevocationTests(BridgeWriteTests):
         self.plans.scope_change_pending=True
         with self.assertRaisesRegex(BridgeError,"SCOPE_RESTART_REQUIRED"):self.approve(p)
         self.assertEqual(self.plans.status(p["id"])["stage"],"pending")
+
+class LocalHistoryProjectionTests(unittest.TestCase):
+    def test_local_history_keeps_only_safe_summary_and_verified_result(self):
+        import tempfile
+        from system_journal import Journal, history_detail
+        with tempfile.TemporaryDirectory() as d:
+            j=Journal(d)
+            op={"kind":"number","service":"input_number.set_value","entity_id":"input_number.fixture","prior":5,"desired":7,"data":{"private":"not-for-display"}}
+            j.begin_projected("a"*32,op,1300)
+            self.assertIsNone(j.local_history(detail=True)[0]["detail"]["verified"])
+            j.finish("a"*32,"done",7)
+            self.assertEqual(j.local_history(detail=True)[0]["detail"],{"action":"input_number.set_value","target":"input_number.fixture","before":5,"requested":7,"verified":7})
+            self.assertNotIn("detail",j.local_history()[0])
+        self.assertEqual(history_detail({"kind":"yaml","path":"secrets.yaml","action":"update","prior":"hidden","desired":"hidden"},None,"done"),{"action":"update","target":None})

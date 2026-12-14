@@ -1,3 +1,4 @@
+- Local history now shows safe operation labels, eligible targets, prior/requested/verified scalar values and expandable IDs. Uncertain results are never displayed as verified. No storage schema change.
 ## 0.7.3 (candidate)
 - Bounded read-only installation health audit and native entity dependency lookup; explicit literal references in one dashboard. No claim of exhaustive dependency coverage.
 - Helper deletion preflight refuses known native dependencies, literal references in listed storage dashboards, or an unverified bounded scan. Rechecked at execution. Generated/default dashboards, dynamic and external references remain outside the guarantee.

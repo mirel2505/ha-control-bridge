@@ -12,6 +12,9 @@ from pathlib import Path
 from contextlib import contextmanager
 from bridge import BridgeError
 from system_operations import parse, PLAN
+from extended_read import safe_text, REDACTED
+import re
+import math
 
 MAX_RECORDS=500
 # Keep recent completed projections for reconciliation. Compact older records
@@ -27,6 +30,30 @@ def encoded(value,limit=MAX_JSON):
     except (TypeError,ValueError,RecursionError):fail("INVALID_ARGUMENTS")
     if len(out.encode())>limit:fail("INVALID_ARGUMENTS")
     return out
+
+# Local display only: project fixed fields, never serialize raw configuration,
+# credentials, arbitrary options, journal receipts or YAML contents into HTML.
+def history_detail(op,observed,stage):
+    def identifier(value):
+        return value if isinstance(value,str) and len(value)<=180 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/-]*",value) and safe_text(value)!=REDACTED else None
+    def scalar(value):
+        if type(value) is bool:return value
+        if type(value) in (int,float) and math.isfinite(value) and abs(value)<=1e12:return value
+        if isinstance(value,str) and len(value)<=120 and safe_text(value)!=REDACTED:return value
+        return None
+    kind=op.get("kind")
+    if kind in ("system","configuration","yaml","managed_file"):
+        detail={"action":identifier(op.get("action")),"target":identifier(op.get("target") or op.get("config_id") or op.get("path"))}
+        if kind=="system" and op.get("action") in ("install_update","install_latest_update"):
+            prior=op.get("prior")
+            if isinstance(prior,dict):detail["before"]=scalar(prior.get("installed_version"))
+            detail["requested"]=scalar(op.get("version"))
+            # Do not infer the installed version from the requested value.
+            if stage=="done" and isinstance(observed,dict):detail["verified"]=scalar(observed.get("installed_version"))
+        return detail
+    if isinstance(op.get("service"),str) and isinstance(op.get("entity_id"),str):
+        return {"action":identifier(op["service"]),"target":identifier(op["entity_id"]),"before":scalar(op.get("prior")),"requested":scalar(op.get("desired")),"verified":scalar(observed) if stage=="done" else None}
+    return {}
 
 class Journal:
     def __init__(self,directory,clock=time.time):
@@ -132,15 +159,18 @@ class Journal:
         with self._transaction() as db:
             rows=db.execute("SELECT id,operation,expires,stage,observed FROM operations WHERE stage IN ('running','uncertain')").fetchall()
         return [{"id":r[0],"operation":json.loads(r[1]),"expires":r[2],"stage":r[3],"observed":json.loads(r[4]) if r[4] is not None else None} for r in rows]
-    def local_history(self,limit=30):
+    def local_history(self,limit=30,*,detail=False):
         if type(limit) is not int or not 1<=limit<=50:fail("INVALID_ARGUMENTS")
         with self._transaction() as db:
-            rows=db.execute("SELECT id,operation,expires,stage FROM operations ORDER BY CASE WHEN stage IN ('running','uncertain') THEN 0 ELSE 1 END, expires DESC,id DESC LIMIT ?",(limit,)).fetchall()
+            rows=db.execute("SELECT id,operation,expires,stage,observed FROM operations ORDER BY CASE WHEN stage IN ('running','uncertain') THEN 0 ELSE 1 END, expires DESC,id DESC LIMIT ?",(limit,)).fetchall()
         allowed={"entity","yaml","managed_file","configuration","system"}
         result=[]
-        for id,op,expires,stage in rows:
-            kind=json.loads(op).get("kind","entity")
-            result.append({"id":id,"kind":kind if kind in allowed else "entity","expires":expires,"stage":stage})
+        for id,op,expires,stage,observed in rows:
+            operation=json.loads(op)
+            kind=operation.get("kind","entity")
+            item={"id":id,"kind":kind if kind in allowed else "entity","expires":expires,"stage":stage}
+            if detail:item["detail"]=history_detail(operation,json.loads(observed) if observed is not None else None,stage)
+            result.append(item)
         return result
 
     def acknowledge(self,id):
