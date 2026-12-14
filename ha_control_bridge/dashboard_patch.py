@@ -315,6 +315,7 @@ def prior_and_desired(op,raw):
             new=edit.get(kind,edit.get("replace_"+kind))
             if kind=="section" and new is not None and new.get("column_span",1)>columns:fail("DASHBOARD_FIELD_UNSUPPORTED")
             if kind=="view":
+                if count==0:fail("DASHBOARD_FIELD_UNSUPPORTED")
                 if not view_shift_safe(original,index,adding,replacing):fail("DASHBOARD_FIELD_UNSUPPORTED")
                 if not adding and not replacing and count<=1:fail("DASHBOARD_FIELD_UNSUPPORTED")
                 if new is not None and any(i!=index or not replacing for i,v in enumerate(original) if v.get("path")==new["path"]):fail("STATE_CHANGED")
