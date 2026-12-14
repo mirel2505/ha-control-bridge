@@ -59,34 +59,47 @@ def value_valid(field,v):
 # Exact, deliberately bounded card schemas. Never project a partially
 # supported card as a restorable backup; reject the whole card instead.
 CARD_FIELDS={
+    "vertical-stack":{"cards","title"},
+    "horizontal-stack":{"cards","title"},
+    "grid":{"cards","title","columns","square"},
+    "entities":{"entities","title","show_header_toggle","state_color"},
     "tile":{"entity","name","icon","show_entity_picture","hide_state","vertical"},
     "entity":{"entity","name","icon","state_color"},
     "sensor":{"entity","name","icon"},
     "custom:mushroom-entity-card":{"entity","name","icon","icon_color","layout","fill_container"},
     "custom:mushroom-template-card":{"entity","primary","secondary","icon","icon_color","layout","fill_container","multiline_secondary"},
 }
-CARD_BOOLEANS={"show_entity_picture","hide_state","vertical","state_color","fill_container","multiline_secondary"}
+CARD_BOOLEANS={"show_entity_picture","hide_state","vertical","state_color","fill_container","multiline_secondary","show_header_toggle","square"}
+CARD_CONTAINERS={"vertical-stack","horizontal-stack","grid"}
 
 def card_plain(v):
     return text(v) and "://" not in v and all(unicodedata.category(c)[0] in ("L","N") or c in " ._:/°%³²µ+(),-" for c in v)
 
-def card_valid(card):
+def card_valid(card,depth=0):
+    if depth>3:return False
     if not isinstance(card,dict) or not isinstance(card.get("type"),str) or card["type"] not in CARD_FIELDS:return False
     kind=card["type"]
     if set(card)-({"type"}|CARD_FIELDS[kind]):return False
-    if kind!="custom:mushroom-template-card" and "entity" not in card:return False
-    if kind=="custom:mushroom-template-card" and "primary" not in card:return False
+    if kind in CARD_CONTAINERS:
+        children=card.get("cards")
+        if not isinstance(children,list) or not 1<=len(children)<=8 or not all(card_valid(c,depth+1) for c in children):return False
+    elif kind=="entities":
+        entities=card.get("entities")
+        if not isinstance(entities,list) or not 1<=len(entities)<=12 or not all(entity(e) for e in entities) or len(set(entities))!=len(entities):return False
+    elif kind=="custom:mushroom-template-card":
+        if "primary" not in card:return False
+    elif "entity" not in card:return False
     for k,v in card.items():
-        if k=="type":continue
+        if k in ("type","cards","entities"):continue
         if k in CARD_BOOLEANS:
             if type(v) is not bool:return False
-        elif k in ("name","primary","secondary"):
+        elif k in ("title","name","primary","secondary"):
             if not (card_plain(v) or k in ("primary","secondary") and template(v)):return False
         elif not value_valid(k,v):return False
     return len(json.dumps(card,ensure_ascii=True,separators=(",",":")))<=600
 
 def card_edit(edit):
-    return set(edit) in ({"path","index","card"},{"path","index","delete_card"})
+    return set(edit) in ({"path","index","card"},{"path","index","delete_card"},{"path","index","replace_card"})
 
 HASH=re.compile(r"[a-f0-9]{64}\Z")
 
@@ -102,8 +115,8 @@ def patch_request(op):
         if not isinstance(edit,dict):fail()
         if card_edit(edit):
             if len(v["edits"])!=1 or "expected_sha256" not in v or not array_path_valid(edit["path"]) or edit["path"][-1]!="cards" or type(edit["index"]) is not int or not 0<=edit["index"]<=100:fail()
-            if "card" in edit:
-                if not card_valid(edit["card"]):fail()
+            if "card" in edit or "replace_card" in edit:
+                if not card_valid(edit.get("card",edit.get("replace_card"))):fail()
             elif edit["delete_card"] is not True:fail()
             continue
         if set(edit)=={"path","order"}:
@@ -182,7 +195,9 @@ def prior_and_desired(op,raw):
                 if index>=count:fail("STATE_CHANGED")
                 if not card_valid(original[index]):fail("DASHBOARD_FIELD_UNSUPPORTED")
                 backup["card"]=copy.deepcopy(original[index])
-                del array_at(wanted,path)[index]
+                if "replace_card" in edit:
+                    array_at(wanted,path)[index]=copy.deepcopy(edit["replace_card"])
+                else:del array_at(wanted,path)[index]
             prior["values"].append(backup)
             continue
         if "order" in edit:
@@ -219,9 +234,10 @@ def verify(op,evidence,ws):
             items=array_at(raw,path)
             index=edit["index"]
             value={"path":path,"index":index,"count":len(items)}
-            if "card" in edit:
-                if index>=len(items) or digest(items[index])!=digest(edit["card"]):fail("WRITE_UNVERIFIED")
-                value["card"]=edit["card"]
+            if "card" in edit or "replace_card" in edit:
+                card=edit.get("card",edit.get("replace_card"))
+                if index>=len(items) or digest(items[index])!=digest(card):fail("WRITE_UNVERIFIED")
+                value["card"]=card
             else:value["deleted"]=True
             values.append(value)
             continue

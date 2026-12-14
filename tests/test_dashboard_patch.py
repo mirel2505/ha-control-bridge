@@ -149,3 +149,37 @@ class DashboardPatchTests(unittest.TestCase):
         with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):s.inspect(request({"index":3,"delete_card":True}),ws=ws)
         with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):s.inspect(request({"index":0,"card":{"type":"tile","entity":"sensor.demo"}},"b"*64),ws=ws)
         self.assertEqual(writes,[])
+
+    def test_replace_nested_grid_with_inverse_and_reject_lossy_old_card(self):
+        state,ws,writes=self.fixture()
+        path=["views",0,"cards"]
+        old={"type":"vertical-stack","cards":[{"type":"tile","entity":"sensor.demo"}]}
+        state[0]["views"][0]["cards"].append(old)
+        original=copy.deepcopy(state[0])
+        base=p.digest(original)
+        new={"type":"grid","columns":2,"square":False,"cards":[{"type":"entities","entities":["sensor.demo","sensor.other"]},{"type":"custom:mushroom-entity-card","entity":"sensor.demo"}]}
+        def request(index,card,expected,result=None):
+            data={"expected_sha256":expected,"edits":[{"path":path,"index":index,"replace_card":card}]}
+            if result is not None:data["result_sha256"]=result
+            return {**self.op(),"configuration":json.dumps(data)}
+        op=request(2,new,base)
+        prior=s.inspect(op,ws=ws)
+        self.assertEqual(prior["values"],[{"path":path,"index":2,"count":3,"card":old}])
+        stage,obs=s.dispatch(op,ID,ws,prior=prior)
+        self.assertEqual(stage,"done")
+        self.assertEqual(obs["values"],[{"path":path,"index":2,"count":3,"card":new}])
+        self.assertEqual(state[0]["views"][0]["cards"][:2],original["views"][0]["cards"][:2])
+        inverse=request(2,old,obs["sha256"],base)
+        self.assertEqual(s.dispatch(inverse,"b"*32,ws,prior=s.inspect(inverse,ws=ws))[0],"done")
+        self.assertEqual(state[0],original)
+        with self.assertRaisesRegex(BridgeError,"DASHBOARD_FIELD_UNSUPPORTED"):s.inspect(request(0,new,base),ws=ws)
+        with self.assertRaisesRegex(BridgeError,"CONFIG_NO_CHANGE"):s.inspect(request(2,old,base),ws=ws)
+        self.assertEqual(len(writes),2)
+
+    def test_container_depth_and_unknown_child_are_rejected(self):
+        path=["views",0,"cards"]
+        nested={"type":"tile","entity":"sensor.demo"}
+        for _ in range(4):nested={"type":"vertical-stack","cards":[nested]}
+        for card in (nested,{"type":"grid","cards":[]},{"type":"entities","entities":["sensor.demo","sensor.demo"]},{"type":"entities","entities":[{"entity":"sensor.demo","tap_action":{"action":"toggle"}}]},{"type":"vertical-stack","cards":[{"type":"custom:unknown"}]}):
+            op={**self.op(),"configuration":json.dumps({"expected_sha256":"a"*64,"edits":[{"path":path,"index":0,"replace_card":card}]})}
+            with self.assertRaises(BridgeError):s.parse(op)
