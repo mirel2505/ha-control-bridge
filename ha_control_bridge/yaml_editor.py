@@ -15,6 +15,7 @@ from urllib.error import HTTPError, URLError
 import yaml
 from bridge import BridgeError, BASE, NoRedirect
 from extended_read import valid_path, open_yaml, safe_text, REDACTED, SECRET
+from visual_data import visual_collection
 
 MAX_EDIT=12000
 ROOT=Path("/homeassistant")
@@ -144,6 +145,8 @@ def package_map_lexeme(v,path):
     return obj
 
 def patch_tag(v,path=()):
+    visual=visual_collection(v,path)
+    if visual is not None:return "tag:yaml.org,2002:map" if isinstance(visual,dict) else "tag:yaml.org,2002:seq"
     if package_map_lexeme(v,path) is not None:return "tag:yaml.org,2002:map"
     if entity_list_lexeme(v,path) is not None:return "tag:yaml.org,2002:seq"
     # Match the raw lexeme, including quote style, to preserve exact inverse.
@@ -171,6 +174,8 @@ def valid_scalar_patch(p,receipt=False):
     if tag is None:return False
     if not receipt:return True
     if patch_tag(p["prior"],path)!=tag or p["prior"]==p["value"] or tag=="tag:yaml.org,2002:str" and p["prior"][0]!=p["value"][0]:return False
+    visual_before,visual_after=visual_collection(p["prior"],path),visual_collection(p["value"],path)
+    if (visual_before is None)!=(visual_after is None):return False
     if tag=="tag:yaml.org,2002:seq":
         before_block,after_block=p["prior"].startswith("- "),p["value"].startswith("- ")
         if before_block!=after_block:return False
@@ -242,7 +247,13 @@ def scalar_patch(data,p):
         prior=raw[start:end]
         path=p["node_path"]
         if patch_tag(prior,path)!=node.tag or patch_tag(p["value"],path)!=node.tag:raise BridgeError("YAML_EDIT_UNSAFE")
-        if node.tag=="tag:yaml.org,2002:map":
+        visual_before,visual_after=visual_collection(prior,path),visual_collection(p["value"],path)
+        if visual_before is not None or visual_after is not None:
+            if visual_before is None or visual_after is None or not isinstance(node,(yaml.MappingNode,yaml.SequenceNode)) or node.flow_style is not True:raise BridgeError("YAML_EDIT_UNSAFE")
+            # Compact JSON is a literal YAML flow value. Parsing the old
+            # lexeme separately proves its actual data matches the contract.
+            if yaml.safe_load(prior)!=visual_before or yaml.safe_load(p["value"])!=visual_after:raise BridgeError("YAML_EDIT_UNSAFE")
+        elif node.tag=="tag:yaml.org,2002:map":
             if not isinstance(node,yaml.MappingNode) or node.flow_style is not True or package_map_lexeme(prior,path) is None:raise BridgeError("YAML_EDIT_UNSAFE")
         elif node.tag=="tag:yaml.org,2002:seq":
             ids=entity_list_lexeme(prior,path)
