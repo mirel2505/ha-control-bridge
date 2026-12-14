@@ -148,7 +148,8 @@ def render_write_plans():
             buttons='<p>Aprobată, încă neexecutată. Poți retrage aprobarea.</p><button name="decision" value="reject">Retrage aprobarea</button>'
         else:
             buttons='<p>Verifică rezultatul în Home Assistant. Închiderea manuală nu înseamnă succes și nu repetă operația.</p><button name="decision" value="acknowledge">Am verificat manual — deblochează</button>'
-        cards.append('<div class="panel"><strong>'+escape(row["stage"])+'</strong><p>Plan '+identifier+'</p>'+summary+'<form method="post" action="./approve"><input type="hidden" name="id" value="'+identifier+'"><input type="hidden" name="nonce" value="'+nonce+'">'+buttons+'</form></div>')
+        stage_label={"pending":"Necesită aprobare","approved":"Aprobată · neexecutată","uncertain":"Rezultat incert"}.get(row["stage"],"Neverificată")
+        cards.append('<div class="panel"><strong>'+escape(stage_label)+'</strong><p>Plan '+identifier+'</p>'+summary+'<form method="post" action="./approve"><input type="hidden" name="id" value="'+identifier+'"><input type="hidden" name="nonce" value="'+nonce+'">'+buttons+'</form></div>')
     return '<p>'+str(len(cards))+' cereri care necesită atenție. Verifică fiecare modificare exactă; nu repeta o cerere incertă.</p>'+"".join(cards) if cards else '<div class="pending-empty">Nu există cereri în așteptare.</div>'
 
 
@@ -268,19 +269,21 @@ def render_pairing_export(bundle,nonce):
             'document.getElementById("clear").onclick=()=>{f.value="";f.removeAttribute("value");f.type="password";m.textContent="Cleared from this page, not from the clipboard or saved settings.";};'
             'window.addEventListener("pagehide",()=>{f.value="";f.removeAttribute("value");});</script></html>')
 
-def render_local_diagnostics():
+def render_local_diagnostics(check=False):
     from panel_state import form, FIELDS, probe
     try:
         data=form()
     except BridgeError:
         return '<section class="panel" id="local-diagnostics"><h2>Optional diagnostics</h2><p>Local diagnostic settings unavailable. Existing connections are unchanged.</p></section>'
     labels={"sensor":"Reference sensor","supply":"Flow temperature","returnSensor":"Return temperature","thermostat":"Reference thermostat","secondThermostat":"Second thermostat"}
-    rows=probe(data["entities"],entity_state)
-    status={r["field"]:r["status"] for r in rows}
-    inputs="".join('<label for="diag-'+key+'">'+labels[key]+'</label><input id="diag-'+key+'" name="'+key+'" value="'+escape(data["entities"].get(key,""))+'" maxlength="165" placeholder="'+domain+'.example" autocomplete="off"><small>'+escape(status[key].replace("_"," "))+'</small><p></p>' for key,domain in FIELDS.items())
+    status={r["field"]:r["status"] for r in probe(data["entities"],entity_state)} if check else {key:("not_checked" if data["entities"].get(key) else "not_configured") for key in FIELDS}
+    labels_status={"not_checked":"Neverificat","not_configured":"Neconfigurat","passed":"Verificat","failed":"Indisponibil"}
+
+    inputs="".join('<label for="diag-'+key+'">'+labels[key]+'</label><input id="diag-'+key+'" name="'+key+'" value="'+escape(data["entities"].get(key,""))+'" maxlength="165" placeholder="'+domain+'.example" autocomplete="off"><small>'+escape(labels_status.get(status[key],"Neverificat"))+'</small><p></p>' for key,domain in FIELDS.items())
     checked=" checked" if data["share"] else ""
     return ('<section class="panel" id="local-diagnostics"><h2>Optional diagnostic entities / Entități de diagnostic</h2>'
             '<p>All five fields are optional. Missing selections never block the connection. Clear a field to remove it. Only current-state probes are performed here.</p>'
+            '<form method="get" action="./#local-diagnostics"><button type="submit" class="secondary" name="diagnostics" value="1">Verifică entitățile salvate</button></form>'
             '<form method="post" action="./diagnostic-settings" autocomplete="off"><input type="hidden" name="nonce" value="'+escape(data["nonce"])+'">'+inputs+
             '<p><label><input type="checkbox" name="share"'+checked+'> Share these selections with the authenticated full-read Bridge client</label></p>'
             '<small>HA Control 3.4.0 can use shared selections when Bridge is its explicitly configured primary connection. Existing direct HA connections and their diagnostic settings are unchanged. No token is exported. Older clients ignore this additional status field.</small>'
@@ -338,8 +341,10 @@ def render(query, nonce=""):
     status = connection()
     label = "Connected" if status["connected"] else status["error"]
     core = status.get("core_version", "Unavailable")
-    counts = ""
-    if status["connected"]:
+    inventory_requested=query.get("inventory")==["1"]
+    diagnostics_requested=query.get("diagnostics")==["1"]
+    counts = "<p>Inventarul nu a fost verificat în această sesiune.</p>"
+    if status["connected"] and inventory_requested:
         try:
             data = inventory()
             counts = "<p><strong>" + escape(data["total"]) + "</strong> entities discovered</p>"
@@ -349,8 +354,9 @@ def render(query, nonce=""):
         except BridgeError as e:
             counts = "<p>Inventory: " + escape(e) + "</p>"
     value = ""
-    if query.get("entity"):
+    if "entity" in query:
         try:
+            if not isinstance(query["entity"],list) or len(query["entity"])!=1:raise BridgeError("INVALID_ENTITY_ID")
             value = json.dumps(entity_state(query["entity"][0]), ensure_ascii=False, indent=2)
         except BridgeError as e:
             value = str(e)
@@ -363,9 +369,10 @@ def render(query, nonce=""):
         "REMOTE_STATUS":escape(REMOTE_STATUS["status"]),
         "CORE_SUMMARY":("Core conectat · "+escape(core)) if status["connected"] else "Core indisponibil la verificare",
         "MAINTENANCE_OPEN":" open" if "maintenance" in query else "",
+        "ADVANCED_OPEN":" open" if any(k in query for k in ("entity","inventory","diagnostics")) else "",
         "MAINTENANCE_RESULT":render_maintenance(query,read_maintenance),
         "REMOTE_ENDPOINT":escape(REMOTE_STATUS["endpoint"]),
-        "WRITE_PLANS":render_write_plans(), "LOCAL_DIAGNOSTICS":render_local_diagnostics(), "READ_POLICY":render_read_policy(), "LOCAL_HISTORY":render_local_history()
+        "WRITE_PLANS":render_write_plans(), "LOCAL_DIAGNOSTICS":render_local_diagnostics(diagnostics_requested), "READ_POLICY":render_read_policy(), "LOCAL_HISTORY":render_local_history()
     }
     # Substitute only original template placeholders, never rescan inserted
     # dynamic text for placeholders or inject markup into escaped values.

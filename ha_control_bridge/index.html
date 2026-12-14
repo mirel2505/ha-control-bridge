@@ -29,10 +29,10 @@ input:not([type=checkbox]):not([type=radio]),select,textarea{background:var(--bg
 <p>Verificare la cerere, exclusiv în citire. Nu pornește backupuri sau actualizări.</p>
 <form method="get" action="./#maintenance"><div class="action-row"><button type="submit" class="secondary" name="maintenance" value="backups">Verifică backupurile</button><button type="submit" class="secondary" name="maintenance" value="updates">Verifică actualizările</button></div></form>
 {{MAINTENANCE_RESULT}}</details>
-<details class="panel advanced-card" id="advanced"><summary>Setări avansate și recuperare</summary>
+<details class="panel advanced-card" id="advanced"{{ADVANCED_OPEN}}><summary>Setări avansate și recuperare</summary>
 {{READ_POLICY}}{{YAML_SCOPE}}
 {{LOCAL_DIAGNOSTICS}}
-<section class="panel" id="diagnostics"><h2>Diagnostics and entity discovery</h2><p>Core connection: {{STATUS}} · {{CORE}}</p><form method="get" action="./"><button>Check Core and refresh</button></form>{{COUNTS}}<form method="get" action="./"><label for="entity">Read a sensor, binary sensor or climate entity</label><input id="entity" name="entity" placeholder="sensor.example" required maxlength="165"><button>Read state</button></form>{{ENTITY_RESULT}}</section>
+<section class="panel" id="diagnostics"><h2>Diagnostics and entity discovery</h2><p>Core connection: {{STATUS}} · {{CORE}}</p><form method="get" action="./#diagnostics"><button type="submit" name="inventory" value="1">Verifică inventarul</button></form>{{COUNTS}}<form method="get" action="./#diagnostics"><label for="entity">Read a sensor, binary sensor or climate entity</label><input id="entity" name="entity" placeholder="sensor.example" required maxlength="165"><button>Read state</button></form>{{ENTITY_RESULT}}</section>
 
 <details class="panel"><summary>Advanced · Secure token generator</summary>
 <p>Generate a new 256-bit Bridge token in this browser. Paste it into <strong>remote_token</strong> in the app Configuration tab. Generating does not change or activate the current configuration.</p>
@@ -57,6 +57,17 @@ openSettings.addEventListener("click", () => {
   if (settings.open) { settings.scrollIntoView({block:"start"}); settings.querySelector("summary").focus(); }
 });
 settings.addEventListener("toggle", () => openSettings.setAttribute("aria-expanded", String(settings.open)));
+function revealSection(){
+  const target=location.hash.slice(1);
+  if (!["setup","pair","permissions","approvals","history","maintenance","advanced","read-policy","local-diagnostics","diagnostics"].includes(target)) return;
+  const section=document.getElementById(target);
+  if (!section) return;
+  for(let parent=section;parent;parent=parent.parentElement){if(parent.tagName==="DETAILS") parent.open=true;}
+  section.scrollIntoView({block:"start"});
+}
+openSettings.setAttribute("aria-expanded",String(settings.open));
+window.addEventListener("hashchange",revealSection);
+revealSection();
 const box = document.getElementById("token-box");
 const field = document.getElementById("generated-token");
 const message = document.getElementById("token-message");

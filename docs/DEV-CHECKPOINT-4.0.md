@@ -102,3 +102,6 @@ Development/4.0: Bridge implementation b548925fc50eeefd3cf9617852829ac4562927da;
 
 ## D5a — local maintenance panel
 Existing four principal sections retained, fifth collapsed Maintenance section with explicit GET-only selection, existing native read adapters via local_ws/read_core. No additional read on ordinary page load and no new remote route, permission or mutation. Render aggregate numbers, UTC timestamps, unavailable and unverified labels, no raw error or data. Connection card distinguishes local Core from account connectivity. Activity labels include new v3 operations. Old settings, approval forms, recovery and CSP unchanged. Tests staged; browser/HAOS pending.
+
+## D5b — deferred diagnostic reads and navigation
+Normal local dashboard loads no longer fetch full inventory or poll optional sensor diagnostics; user explicitly requests inventory=1 or diagnostics=1 through fixed GET controls. Configured but unprobed diagnostics show Neverificat, absent fields Neconfigurat. No changes to stored selections, access policy, approval or remote calls. Advanced section opens for explicit query and known anchor navigation, keeping settings accessible after form submissions. Local approval stage labels translated, exact plan and approval form unchanged. Staged tests for deferred calls and visible states; runtime browser/HAOS pending.

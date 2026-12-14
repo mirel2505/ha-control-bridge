@@ -109,7 +109,7 @@ class SimplifiedPanelTests(unittest.TestCase):
             self.assertIn('id="'+section+'"',bridge.TEMPLATE)
         self.assertIn('id="open-settings"',bridge.TEMPLATE)
         self.assertIn('<details class="panel history-card" id="history">',bridge.TEMPLATE)
-        self.assertIn('<details class="panel advanced-card" id="advanced">',bridge.TEMPLATE)
+        self.assertIn('<details class="panel advanced-card" id="advanced"{{ADVANCED_OPEN}}>',bridge.TEMPLATE)
 
     def test_primary_access_preset_and_exact_update_summary(self):
         from unittest.mock import patch
@@ -130,3 +130,38 @@ class SimplifiedPanelTests(unittest.TestCase):
             self.assertIn("Nu solicitat",html)
             self.assertIn("Detalii exacte",html)
             self.assertIn('value="approve"',html)
+
+class DeferredDiagnosticTests(unittest.TestCase):
+    def test_inventory_and_optional_probes_only_on_demand(self):
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(bridge,"connection",return_value={"connected":True,"core_version":"test"}))
+            inventory=stack.enter_context(patch.object(bridge,"inventory",return_value={"total":3,"domains":{"sensor":3}}))
+            diagnostics=stack.enter_context(patch.object(bridge,"render_local_diagnostics",return_value=""))
+            for name in ("render_setup","render_yaml_scope","render_pairing","render_permissions","render_write_plans","render_read_policy","render_local_history"):
+                stack.enter_context(patch.object(bridge,name,return_value=""))
+            page=bridge.render({},"fixture")
+            self.assertIn('id="advanced">',page)
+            self.assertIn("Inventarul nu a fost verificat",page)
+            inventory.assert_not_called()
+            diagnostics.assert_called_once_with(False)
+            page=bridge.render({"inventory":["1"]},"fixture")
+            self.assertIn('id="advanced" open>',page)
+            self.assertIn("3</strong> entities discovered",page)
+            inventory.assert_called_once_with()
+            page=bridge.render({"diagnostics":["1"]},"fixture")
+            diagnostics.assert_called_with(True)
+            inventory.assert_called_once_with()
+            self.assertIn('id="advanced" open>',page)
+            bridge.render({"inventory":["1","1"]},"fixture")
+            inventory.assert_called_once_with()
+
+    def test_configured_diagnostic_is_not_reported_checked_by_default(self):
+        with patch("panel_state.form",return_value={"nonce":"x"*43,"entities":{"sensor":"sensor.fixture"},"share":False}),patch("panel_state.probe",return_value=[{"field":k,"status":"passed" if k=="sensor" else "not_configured"} for k in ("sensor","supply","returnSensor","thermostat","secondThermostat")]) as probe:
+            page=bridge.render_local_diagnostics()
+            self.assertIn("Neverificat",page)
+            self.assertIn("Neconfigurat",page)
+            probe.assert_not_called()
+            page=bridge.render_local_diagnostics(True)
+            probe.assert_called_once()
+            self.assertIn("Verificat",page)
