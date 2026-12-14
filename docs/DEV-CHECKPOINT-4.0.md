@@ -16,3 +16,6 @@ Storage dashboard point edits accept optional expected_sha256 and result_sha256,
 
 ## B4 — exact structural reorder
 Existing storage dashboard views/cards/sections/badges may be reordered by a bounded permutation (2–100 elements), including nested arrays. Entire opaque elements are preserved locally, including custom card fields; no raw custom card content returned. One reorder per plan, no mixed scalar edits. Full preflight hash, stale-state rejection, exact post-save hash and inverse permutation retained; existing scalar edits unchanged. This is reorder only, not arbitrary insertion/deletion or custom-card scripting. Python tests staged, not run; no publication.
+
+## B5 — exact dashboard read fingerprint
+Existing dashboard_config dataset includes optional configuration_sha256 from full raw configuration, matching the patch adapter canonical digest. Filtered projection unchanged; no raw secrets returned, no claim of Storage eligibility, older/beyond-bound data without fingerprint remains readable. Test verifies that changing an opaque field changes hash without changing projected output. Python suite staged, not run.

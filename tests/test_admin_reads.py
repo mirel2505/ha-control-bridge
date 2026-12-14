@@ -57,6 +57,14 @@ class AdminTests(unittest.TestCase):
         result=admin_read(SETTINGS,{"dataset":"dashboard_config","dashboard":"lovelace-demo"},ws)
         self.assertEqual(ws.call_args.args,("lovelace/config",{"url_path":"lovelace-demo"}))
         self.assertEqual(result["result"],{"views":[{"title":"Main","cards":[{"type":"entities","entities":["sensor.demo"]}]}]})
+        from dashboard_patch import digest
+        self.assertEqual(result["configuration_sha256"],digest(ws.return_value))
+        original=result["configuration_sha256"]
+        ws.return_value["views"][0]["cards"][0]["password"]="changed"
+        other=admin_read(SETTINGS,{"dataset":"dashboard_config","dashboard":"lovelace-demo"},ws)
+        self.assertEqual(other["result"],result["result"])
+        self.assertNotEqual(other["configuration_sha256"],original)
+        self.assertNotIn("changed",json.dumps(other))
         with self.assertRaises(BridgeError):admin_read(SETTINGS,{"dataset":"dashboard_config","dashboard":"../../test"},ws)
     def test_supervisor_and_backup_metadata(self):
         for dataset,path in SUPERVISOR.items():

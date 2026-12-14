@@ -700,7 +700,14 @@ def admin_read(settings,args,ws=local_ws,read=request):
         data=ws(ADMIN_COMMANDS[dataset],{"url_path":dashboard})
         if not isinstance(data,dict) or not isinstance(data.get("views"),list):
             raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-        return {"dataset":dataset,"dashboard":dashboard,"result":dashboard_projection(data),"filtered":True}
+        result={"dataset":dataset,"dashboard":dashboard,"result":dashboard_projection(data),"filtered":True}
+        # Fingerprint of the full unfiltered configuration, not the projection.
+        # This is read evidence only; Storage eligibility is checked by the
+        # exact mutation adapter. Preserve legacy reads if hashing is unavailable.
+        from dashboard_patch import digest
+        try:result["configuration_sha256"]=digest(data)
+        except BridgeError:pass
+        return result
     if dataset in SUPERVISOR:
         data=response_data(ws("supervisor/api",{"endpoint":SUPERVISOR[dataset],"method":"get"}))
         if dataset!="apps":
