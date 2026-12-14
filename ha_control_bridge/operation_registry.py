@@ -4,7 +4,7 @@ Only explicitly implemented adapters can execute. Scope and approval remain in P
 from types import MappingProxyType
 from bridge import BridgeError
 
-REGISTRY_VERSION = 3
+REGISTRY_VERSION = 4
 COVERAGE_STATUSES = ("unsupported", "discoverable", "implemented", "tested", "live_verified")
 _ROWS = (
     ("backup_full", "full_access", "high", "supervisor", ()),
@@ -31,6 +31,8 @@ _ROWS = (
     ("group_create", "read_write", "moderate", "core_rest", ("target","configuration")),
     ("template_create", "read_write", "moderate", "core_rest", ("target","configuration")),
     ("backup_partial", "full_access", "high", "supervisor", ("target","configuration")),
+    ("skip_update", "full_access", "moderate", "core_rest", ("target","version")),
+    ("clear_skipped_update", "full_access", "moderate", "core_rest", ("target","version")),
 )
 OPERATIONS = MappingProxyType({
     name: MappingProxyType({
