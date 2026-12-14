@@ -19,3 +19,6 @@ Existing storage dashboard views/cards/sections/badges may be reordered by a bou
 
 ## B5 — exact dashboard read fingerprint
 Existing dashboard_config dataset includes optional configuration_sha256 from full raw configuration, matching the patch adapter canonical digest. Filtered projection unchanged; no raw secrets returned, no claim of Storage eligibility, older/beyond-bound data without fingerprint remains readable. Test verifies that changing an opaque field changes hash without changing projected output. Python suite staged, not run.
+
+## B6 — bounded card insertion and removal
+One card insertion or deletion per plan in an existing cards array (including nested sections/cards), exact source hash required. Strict native tile/entity/sensor and Mushroom entity/template schemas, no arbitrary actions/CSS/JS/URLs, bounded 600 ASCII-serialized characters, 100 cards. Deletion allowed only if entire old card passes exact schema, never exposes or drops opaque unsupported fields. Prior stores eligible card on deletion and array count; full result hash and count/card evidence, inverse through existing Worker rollback. Existing opaque neighbors preserved. No new tool or schema migration. Python tests staged, not executed; native frontend validation still pending.

@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json
 import re
+import unicodedata
 from bridge import BridgeError
 from extended_read import safe_text, REDACTED, SECRET, ATTR_KEYS
 from helper_operations import pairs
@@ -55,6 +56,38 @@ def value_valid(field,v):
     if field=="layout":return v in ("horizontal","vertical") if isinstance(v,str) else False
     if field=="columns":return type(v) is int and 1<=v<=12
     return type(v) is bool
+# Exact, deliberately bounded card schemas. Never project a partially
+# supported card as a restorable backup; reject the whole card instead.
+CARD_FIELDS={
+    "tile":{"entity","name","icon","show_entity_picture","hide_state","vertical"},
+    "entity":{"entity","name","icon","state_color"},
+    "sensor":{"entity","name","icon"},
+    "custom:mushroom-entity-card":{"entity","name","icon","icon_color","layout","fill_container"},
+    "custom:mushroom-template-card":{"entity","primary","secondary","icon","icon_color","layout","fill_container","multiline_secondary"},
+}
+CARD_BOOLEANS={"show_entity_picture","hide_state","vertical","state_color","fill_container","multiline_secondary"}
+
+def card_plain(v):
+    return text(v) and "://" not in v and all(unicodedata.category(c)[0] in ("L","N") or c in " ._:/°%³²µ+(),-" for c in v)
+
+def card_valid(card):
+    if not isinstance(card,dict) or not isinstance(card.get("type"),str) or card["type"] not in CARD_FIELDS:return False
+    kind=card["type"]
+    if set(card)-({"type"}|CARD_FIELDS[kind]):return False
+    if kind!="custom:mushroom-template-card" and "entity" not in card:return False
+    if kind=="custom:mushroom-template-card" and "primary" not in card:return False
+    for k,v in card.items():
+        if k=="type":continue
+        if k in CARD_BOOLEANS:
+            if type(v) is not bool:return False
+        elif k in ("name","primary","secondary"):
+            if not (card_plain(v) or k in ("primary","secondary") and template(v)):return False
+        elif not value_valid(k,v):return False
+    return len(json.dumps(card,ensure_ascii=True,separators=(",",":")))<=600
+
+def card_edit(edit):
+    return set(edit) in ({"path","index","card"},{"path","index","delete_card"})
+
 HASH=re.compile(r"[a-f0-9]{64}\Z")
 
 def patch_request(op):
@@ -67,6 +100,12 @@ def patch_request(op):
     seen=set()
     for edit in v["edits"]:
         if not isinstance(edit,dict):fail()
+        if card_edit(edit):
+            if len(v["edits"])!=1 or "expected_sha256" not in v or not array_path_valid(edit["path"]) or edit["path"][-1]!="cards" or type(edit["index"]) is not int or not 0<=edit["index"]<=100:fail()
+            if "card" in edit:
+                if not card_valid(edit["card"]):fail()
+            elif edit["delete_card"] is not True:fail()
+            continue
         if set(edit)=={"path","order"}:
             # One reorder per plan; no ambiguous scalar/index changes in same plan.
             if len(v["edits"])!=1 or not array_path_valid(edit["path"]) or not order_valid(edit["order"]):fail()
@@ -130,6 +169,22 @@ def prior_and_desired(op,raw):
     wanted=copy.deepcopy(raw)
     for edit in request["edits"]:
         path=edit["path"]
+        if card_edit(edit):
+            original=array_at(raw,path)
+            index=edit["index"]
+            count=len(original)
+            if count>100:fail("DASHBOARD_FIELD_UNSUPPORTED")
+            backup={"path":path,"index":index,"count":count}
+            if "card" in edit:
+                if index>count or count>=100:fail("STATE_CHANGED")
+                array_at(wanted,path).insert(index,copy.deepcopy(edit["card"]))
+            else:
+                if index>=count:fail("STATE_CHANGED")
+                if not card_valid(original[index]):fail("DASHBOARD_FIELD_UNSUPPORTED")
+                backup["card"]=copy.deepcopy(original[index])
+                del array_at(wanted,path)[index]
+            prior["values"].append(backup)
+            continue
         if "order" in edit:
             original=array_at(raw,path)
             order=edit["order"]
@@ -160,6 +215,16 @@ def verify(op,evidence,ws):
     values=[]
     for edit in edits(op):
         path=edit["path"]
+        if card_edit(edit):
+            items=array_at(raw,path)
+            index=edit["index"]
+            value={"path":path,"index":index,"count":len(items)}
+            if "card" in edit:
+                if index>=len(items) or digest(items[index])!=digest(edit["card"]):fail("WRITE_UNVERIFIED")
+                value["card"]=edit["card"]
+            else:value["deleted"]=True
+            values.append(value)
+            continue
         if "order" in edit:
             # Whole-config digest above proves the exact permutation result.
             if len(array_at(raw,path))!=len(edit["order"]):fail("WRITE_UNVERIFIED")

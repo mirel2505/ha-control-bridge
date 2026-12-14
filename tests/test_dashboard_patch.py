@@ -109,3 +109,43 @@ class DashboardPatchTests(unittest.TestCase):
     def test_non_self_inverse_permutation(self):
         self.assertEqual(p.inverse_order([2,0,1]),[1,2,0])
         self.assertEqual(p.inverse_order(p.inverse_order([2,0,1])),[2,0,1])
+
+    def test_insert_delete_card_roundtrip_preserves_opaque_neighbors(self):
+        state,ws,writes=self.fixture()
+        original=copy.deepcopy(state[0])
+        base=p.digest(original)
+        path=["views",0,"cards"]
+        card={"type":"tile","entity":"sensor.demo","name":"Demo"}
+        def request(edit,expected,result=None):
+            data={"expected_sha256":expected,"edits":[edit]}
+            if result is not None:data["result_sha256"]=result
+            return {**self.op(),"configuration":json.dumps(data)}
+        add=request({"path":path,"index":1,"card":card},base)
+        prior=s.inspect(add,ws=ws)
+        self.assertEqual(prior["values"],[{"path":path,"index":1,"count":2}])
+        stage,obs=s.dispatch(add,ID,ws,prior=prior)
+        self.assertEqual(stage,"done")
+        self.assertEqual(obs["values"],[{"path":path,"index":1,"count":3,"card":card}])
+        delete=request({"path":path,"index":1,"delete_card":True},obs["sha256"],base)
+        before=s.inspect(delete,ws=ws)
+        self.assertEqual(before["values"],[{"path":path,"index":1,"count":3,"card":card}])
+        stage,result=s.dispatch(delete,"b"*32,ws,prior=before)
+        self.assertEqual(stage,"done")
+        self.assertEqual(result["values"],[{"path":path,"index":1,"count":2,"deleted":True}])
+        self.assertEqual(state[0],original)
+        restore=request({"path":path,"index":1,"card":card},base,obs["sha256"])
+        self.assertEqual(s.dispatch(restore,"c"*32,ws,prior=s.inspect(restore,ws=ws))[1],obs)
+        self.assertEqual(len(writes),3)
+
+    def test_card_edit_rejects_opaque_deletion_invalid_schema_stale_and_index(self):
+        state,ws,writes=self.fixture()
+        path=["views",0,"cards"]
+        base=p.digest(state[0])
+        def request(edit,expected=base):
+            return {**self.op(),"configuration":json.dumps({"expected_sha256":expected,"edits":[{"path":path,**edit}]})}
+        for card in ({"type":"tile"},{"type":"tile","entity":"sensor.demo","tap_action":{"action":"toggle"}},{"type":"custom:unknown"},{"type":"tile","entity":"input_text.secret"},{"type":"tile","entity":"sensor.demo","name":"https://example.org"}):
+            with self.assertRaises(BridgeError):s.parse(request({"index":0,"card":card}))
+        with self.assertRaisesRegex(BridgeError,"DASHBOARD_FIELD_UNSUPPORTED"):s.inspect(request({"index":0,"delete_card":True}),ws=ws)
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):s.inspect(request({"index":3,"delete_card":True}),ws=ws)
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):s.inspect(request({"index":0,"card":{"type":"tile","entity":"sensor.demo"}},"b"*64),ws=ws)
+        self.assertEqual(writes,[])
