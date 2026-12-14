@@ -7,6 +7,7 @@ import unicodedata
 from bridge import BridgeError
 from extended_read import safe_text, REDACTED, SECRET, ATTR_KEYS
 from helper_operations import pairs
+from visual_data import visual_field, visual_value, custom_kind
 
 DISPLAY_FIELDS={
     "show_name":{"glance"},"show_icon":{"glance"},"show_state":{"glance"},
@@ -54,7 +55,7 @@ def parent_path_valid(path):
     return True
 
 def path_valid(path):
-    if not isinstance(path,list) or not 3<=len(path)<=15 or not isinstance(path[-1],str) or path[-1] not in FIELDS or not parent_path_valid(path[:-1]):fail()
+    if not isinstance(path,list) or not 3<=len(path)<=15 or not isinstance(path[-1],str) or (path[-1] not in FIELDS and not visual_field(path[-1])) or not parent_path_valid(path[:-1]):fail()
     return path
 
 def array_path_valid(path):
@@ -134,6 +135,7 @@ def display_consistent(card,fields):
 
 def value_valid(field,v):
     if field in DISPLAY_FIELDS:return display_value(field,v)
+    if field not in FIELDS and visual_field(field):return visual_value(v)
     if field=="card_mod":return safe_card_mod(v)
     if field=="tap_action":return safe_tap(v)
     if field in ("title","name","heading"):return text(v)
@@ -302,7 +304,7 @@ def patch_request(op):
             continue
         if set(edit) not in ({"path","value"},{"path","remove"}):fail()
         path=path_valid(edit["path"])
-        if path[-1] in DISPLAY_FIELDS and "expected_sha256" not in v:fail()
+        if (path[-1] in DISPLAY_FIELDS or visual_field(path[-1])) and "expected_sha256" not in v:fail()
         k=tuple(path)
         if k in seen:fail()
         if "remove" in edit:
@@ -358,7 +360,12 @@ def node(raw,path):
     current=parent_node(raw,path[:-1])
     field=path[-1];card=current.get("type")
     if not isinstance(card,str):card=None
-    if field in DISPLAY_FIELDS and card not in DISPLAY_FIELDS[field]:fail("DASHBOARD_FIELD_UNSUPPORTED")
+    # Presentation data on an existing custom card uses the common grammar.
+    # Known native options keep their existing typed validators.
+    if field not in FIELDS and visual_field(field):
+        if not custom_kind(card):fail("DASHBOARD_FIELD_UNSUPPORTED")
+        return current
+    if field in DISPLAY_FIELDS and card not in DISPLAY_FIELDS[field] and not (custom_kind(card) and visual_field(field)):fail("DASHBOARD_FIELD_UNSUPPORTED")
     if field in ("primary","secondary") and card not in TEMPLATE_CARDS:fail()
     if field in ("icon_color","layout","fill_container","multiline_secondary") and card not in MUSHROOM:fail()
     if field=="entity" and card not in MUSHROOM|{"entity","sensor","tile"}:fail()
@@ -426,6 +433,7 @@ def prior_and_desired(op,raw):
         if field in DISPLAY_FIELDS:touched.setdefault(tuple(path[:-1]),set()).add(field)
         present=field in original
         if present and not value_valid(field,original[field]):fail("DASHBOARD_FIELD_UNSUPPORTED")
+        if field not in FIELDS and present and "value" in edit and type(original[field]) is not type(edit["value"]):fail("DASHBOARD_FIELD_UNSUPPORTED")
         prior["values"].append({"path":path,"present":present,**({"value":original[field]} if present else {})})
         if "remove" in edit:
             if not present:fail("STATE_CHANGED")
