@@ -14,6 +14,7 @@ class LifecycleTests(unittest.TestCase):
             if cmd=="config/area_registry/list":return list(rows.values())
             if cmd=="config/entity_registry/list":return refs
             if cmd=="config/device_registry/list":return []
+            if cmd=="search/related":return {}
             if cmd=="config/area_registry/create":
                 writes.append(cmd);rows["room"]={"area_id":"room","name":args["name"]};return rows["room"]
             if cmd=="config/area_registry/delete":
@@ -47,3 +48,42 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(l.dispatch(op,l.inspect(op,ws),ws,lambda r:None,lambda f:f()),("uncertain",None))
         row.update(domain="http",state="loaded",disabled_by=None)
         with self.assertRaises(BridgeError):l.inspect(op,ws)
+
+
+    def test_registry_create_metadata_and_static_delete_dependencies(self):
+        import json
+        areas={};related={};floors={"up":{"floor_id":"up","name":"Up","created_at":1}};labels={"warm":{"label_id":"warm","name":"Warm","created_at":1}}
+        def ws(cmd,args):
+            if cmd=="config/area_registry/list":return list(areas.values())
+            if cmd=="config/floor_registry/list":return list(floors.values())
+            if cmd=="config/label_registry/list":return list(labels.values())
+            if cmd in ("config/entity_registry/list","config/device_registry/list"):return []
+            if cmd=="search/related":return related
+            if cmd=="config/area_registry/create":
+                areas["room"]={"area_id":"room",**args}
+                return areas["room"]
+            if cmd=="config/area_registry/delete":
+                del areas[args["area_id"]]
+                return None
+            raise AssertionError(cmd)
+        metadata={"icon":"mdi:home","aliases":["Room B","Room A"],"labels":["warm"],"floor_id":"up"}
+        op=l.parse({"action":"registry_create","target":"area_registry","configuration":json.dumps({"name":"Room",**metadata})})
+        prior=l.inspect(op,ws)
+        floors["up"]["name"]="Changed"
+        with self.assertRaises(BridgeError):l.dispatch(op,prior,ws,lambda r:None,lambda f:f())
+        floors["up"]["name"]="Up"
+        observed=l.dispatch(op,prior,ws,lambda r:None,lambda f:f())[1]
+        self.assertEqual(observed,{"id":"room","exists":True,"name":"Room","metadata":{**metadata,"aliases":["Room A","Room B"]}})
+        delete=l.parse({"action":"registry_delete","target":"area_registry.room"})
+        related["automation"]=["automation.demo"]
+        with self.assertRaisesRegex(BridgeError,"REGISTRY_DEPENDENCY_FOUND"):l.inspect(delete,ws)
+        related.clear()
+        prior=l.inspect(delete,ws)
+        self.assertEqual(prior["dependency_scope"],l.DEPENDENCY_SCOPE)
+        with self.assertRaises(BridgeError):l.dispatch(delete,{**prior,"dependency_scope":"native_assignments_only"},ws,lambda r:None,lambda f:f())
+        self.assertEqual(l.dispatch(delete,prior,ws,lambda r:None,lambda f:f())[1],{"id":"room","exists":False})
+
+    def test_extended_creation_rejects_untyped_fields(self):
+        import json
+        for target,config in (("area_registry",{"name":"Room","picture":"https://example.com"}),("floor_registry",{"name":"Up","level":True}),("label_registry",{"name":"Warm","color":"red"}),("area_registry",{"name":"Room","aliases":["x","x"]}),("area_registry",{"name":"Room","floor_id":"../bad"})):
+            with self.assertRaises(BridgeError):l.parse({"action":"registry_create","target":target,"configuration":json.dumps(config)})

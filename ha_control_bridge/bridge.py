@@ -148,7 +148,7 @@ def render_write_plans():
         elif operation.get("kind")=="system" and operation.get("action") in ("registry_create","registry_delete","integration_enable","integration_disable"):
             action=operation["action"]
             labels={"registry_create":"Creare registru","registry_delete":"Ștergere registru","integration_enable":"Activare integrare","integration_disable":"Dezactivare integrare"}
-            warning="<p>Ștergere ireversibilă: ID-ul și referințele dinamice/YAML nu sunt garantat recuperabile. Sunt verificate doar asocierile native.</p>" if action=="registry_delete" else "<p>Poate întrerupe funcționarea dispozitivelor și automatizărilor. Nu se repornește automat Home Assistant.</p>" if action.startswith("integration_") else "<p>ID-ul nou este atribuit de Home Assistant.</p>"
+            warning="<p>Ștergere ireversibilă: ID-ul și referințele dinamice/YAML nu sunt garantat recuperabile. Sunt verificate asocierile native și referințele statice disponibile în contractul curent; planurile vechi necesită reaprobare pentru verificarea extinsă. Referințele dinamice/YAML rămân neexhaustive.</p>" if action=="registry_delete" else "<p>Poate întrerupe funcționarea dispozitivelor și automatizărilor. Nu se repornește automat Home Assistant.</p>" if action.startswith("integration_") else "<p>ID-ul nou este atribuit de Home Assistant.</p>"
             summary='<p><strong>'+labels[action]+': '+escape(operation["target"])+'</strong></p>'+warning+'<pre>'+op+'</pre>'
         elif operation.get("kind")=="system" and operation.get("action") in ("helper_create","helper_update","helper_delete"):
             labels={"helper_create":"Creare","helper_update":"Modificare","helper_delete":"Ștergere"}

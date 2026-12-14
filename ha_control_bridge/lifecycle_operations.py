@@ -9,6 +9,10 @@ from extended_read import safe_text, REDACTED, SECRET
 
 ACTIONS=("registry_create","registry_delete","integration_enable","integration_disable")
 KINDS={"area_registry":"area_id","floor_registry":"floor_id","label_registry":"label_id"}
+CREATE_FIELDS={"area_registry":{"icon","aliases","floor_id","labels"},"floor_registry":{"icon","aliases","level"},"label_registry":{"icon","color","description"}}
+SEARCH_KINDS={"area_registry":"area","floor_registry":"floor","label_registry":"label"}
+RELATED_TYPES=frozenset(("area","automation","automation_blueprint","config_entry","device","entity","floor","group","integration","label","person","scene","script","script_blueprint"))
+DEPENDENCY_SCOPE="native_assignments_and_static_search"
 ID=re.compile(r"[a-z0-9][a-z0-9_-]{0,119}\Z")
 PROTECTED={"ha_control","ha_control_bridge","homeassistant","hassio","websocket_api","auth","http","api","network","mqtt","default_config","config","cloud","mobile_app","onboarding","ssdp","zeroconf","dhcp"}
 def fail(code="INVALID_CONFIGURATION"):raise BridgeError(code)
@@ -27,7 +31,17 @@ def pairs(items):
 def config(op):
     try:v=json.loads(op["configuration"],object_pairs_hook=pairs)
     except (ValueError,TypeError,RecursionError):fail()
-    if not isinstance(v,dict) or set(v)!={"name"} or not name(v["name"]):fail()
+    fields=CREATE_FIELDS.get(op["target"])
+    if fields is None or not isinstance(v,dict) or "name" not in v or set(v)-({"name"}|fields) or not name(v["name"]):fail()
+    if "icon" in v and (not isinstance(v["icon"],str) or not re.fullmatch(r"mdi:[a-z0-9-]{1,80}",v["icon"])):fail()
+    if "color" in v and (not isinstance(v["color"],str) or not re.fullmatch(r"#[a-fA-F0-9]{6}",v["color"])):fail()
+    if "description" in v and (not isinstance(v["description"],str) or not 1<=len(v["description"])<=120 or v["description"].strip()!=v["description"] or safe_text(v["description"])==REDACTED):fail()
+    if "level" in v and (type(v["level"]) is not int or not -100<=v["level"]<=100):fail()
+    if "floor_id" in v and not identity(v["floor_id"]):fail()
+    for key,validator,limit in (("aliases",name,30),("labels",identity,40)):
+        if key in v:
+            if not isinstance(v[key],list) or not 1<=len(v[key])<=limit or not all(validator(x) for x in v[key]) or len(set(v[key]))!=len(v[key]):fail()
+            v[key]=sorted(v[key])
     return v
 def parse(op):
     a=op.get("action");t=op.get("target")
@@ -51,9 +65,33 @@ def collection(domain,ws):
     return result
 def fingerprint(rows):
     return {"count":len(rows),"identity":digest(sorted(rows))}
+
+def create_prior(op,rows,ws):
+    desired=config(op)
+    if set(desired)=={"name"}:return fingerprint(rows)
+    references={}
+    for key,domain in (("floor_id","floor_registry"),("labels","label_registry")):
+        if key not in desired:continue
+        targets=[desired[key]] if key=="floor_id" else desired[key]
+        available=collection(domain,ws)
+        if any(id not in available for id in targets):fail("REGISTRY_ID_UNVERIFIED")
+        references[domain]={id:available[id] for id in targets}
+    return {"count":len(rows),"identity":digest({"rows":sorted(rows),"references":references})}
+
+def create_metadata(op,row):
+    desired=config(op)
+    result={}
+    for key,value in desired.items():
+        if key=="name":continue
+        actual=row.get(key)
+        if key in ("aliases","labels"):
+            if not isinstance(actual,list) or not all(isinstance(x,str) for x in actual) or len(set(actual))!=len(actual) or sorted(actual)!=value:fail("WRITE_UNVERIFIED")
+        elif type(actual) is not type(value) or actual!=value:fail("WRITE_UNVERIFIED")
+        result[key]=value
+    return result
 def dependencies(domain,id,ws):
-    # Native assignment relationships only. Dynamic/YAML references cannot
-    # be proven absent: local approval must clearly describe irreversible risk.
+    # Native assignments and static related-search. Dynamic/YAML references
+    # cannot be proven absent; irreversible risk remains in local approval.
     for command in ("config/entity_registry/list","config/device_registry/list","config/area_registry/list"):
         rows=ws(command,{})
         if not isinstance(rows,list) or len(rows)>50000 or any(not isinstance(r,dict) for r in rows):fail("REGISTRY_ID_UNVERIFIED")
@@ -68,6 +106,9 @@ def dependencies(domain,id,ws):
                 labels=r.get("labels")
                 if not isinstance(labels,list) or any(not isinstance(x,str) for x in labels):fail("REGISTRY_ID_UNVERIFIED")
                 if id in labels:fail("REGISTRY_DEPENDENCY_FOUND")
+    related=ws("search/related",{"item_type":SEARCH_KINDS[domain],"item_id":id,"include_disabled_entities":True})
+    if not isinstance(related,dict) or set(related)-RELATED_TYPES or any(not isinstance(items,list) or len(items)>50000 or any(not isinstance(item,str) or not item or len(item)>512 for item in items) for items in related.values()):fail("REGISTRY_ID_UNVERIFIED")
+    if any(related.values()):fail("REGISTRY_DEPENDENCY_FOUND")
 def integration(op,ws):
     data=ws("config_entries/get_single",{"entry_id":op["target"]})
     r=data.get("config_entry") if isinstance(data,dict) else None
@@ -84,11 +125,11 @@ def inspect(op,ws):
     rows=collection(domain,ws)
     if a=="registry_create":
         if any(r["name"].casefold()==config(op)["name"].casefold() for r in rows.values()):fail("REGISTRY_NAME_EXISTS")
-        return fingerprint(rows)
+        return create_prior(op,rows,ws)
     row=rows.get(id)
     if row is None or not name(row["name"]):fail("NOT_FOUND")
     dependencies(domain,id,ws)
-    return {"id":id,"name":row["name"],"sha256":digest(row),"dependency_scope":"native_assignments_only","reversible":False}
+    return {"id":id,"name":row["name"],"sha256":digest(row),"dependency_scope":DEPENDENCY_SCOPE,"reversible":False}
 def verify(op,prior,receipt,ws):
     a=op["action"]
     if a.startswith("integration_"):
@@ -104,8 +145,9 @@ def verify(op,prior,receipt,ws):
     if a=="registry_delete":
         if actual in rows:fail("WRITE_UNVERIFIED")
         return {"id":actual,"exists":False}
-    if actual not in rows or rows[actual]["name"]!=config(op)["name"] or fingerprint({k:v for k,v in rows.items() if k!=actual})!=prior:fail("WRITE_UNVERIFIED")
-    return {"id":actual,"exists":True,"name":rows[actual]["name"]}
+    if actual not in rows or rows[actual]["name"]!=config(op)["name"] or create_prior(op,{k:v for k,v in rows.items() if k!=actual},ws)!=prior:fail("WRITE_UNVERIFIED")
+    metadata=create_metadata(op,rows[actual])
+    return {"id":actual,"exists":True,"name":rows[actual]["name"],**({"metadata":metadata} if metadata else {})}
 def dispatch(op,prior,ws,receipt,retry):
     if prior is None or inspect(op,ws)!=prior:fail("STATE_CHANGED")
     a=op["action"]
