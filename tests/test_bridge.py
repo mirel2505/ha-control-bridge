@@ -104,8 +104,12 @@ class SimplifiedPanelTests(unittest.TestCase):
             def handle_endtag(self,tag):
                 if tag=="nav":self.nav=False
         p=Nav();p.feed(bridge.TEMPLATE)
-        self.assertEqual(p.links,["#connection","#permissions","#approvals","#history"])
-        self.assertIn('<details class="panel" id="advanced">',bridge.TEMPLATE)
+        self.assertEqual(p.links,[])
+        for section in ("connection","permissions","approvals","history"):
+            self.assertIn('id="'+section+'"',bridge.TEMPLATE)
+        self.assertIn('id="open-settings"',bridge.TEMPLATE)
+        self.assertIn('<details class="panel history-card" id="history">',bridge.TEMPLATE)
+        self.assertIn('<details class="panel advanced-card" id="advanced">',bridge.TEMPLATE)
 
     def test_primary_access_preset_and_exact_update_summary(self):
         from unittest.mock import patch
@@ -114,7 +118,8 @@ class SimplifiedPanelTests(unittest.TestCase):
         with patch("permission_setup.form",return_value=info):
             html=bridge.render_permissions()
             self.assertIn('name="preset"',html)
-            self.assertIn('value="read_write" selected',html)
+            self.assertIn('value="read_write" required checked',html)
+            self.assertEqual(html.count('name="preset"'),3)
             self.assertIn('value="full_access"',html)
             self.assertIn('<details><summary>Politică personalizată (avansat)</summary>',html)
         row={"id":"a"*32,"nonce":"x"*43,"stage":"pending","operation":{"kind":"system","action":"install_update","target":"update.fixture","version":"2.0","backup":False,"prior":{"installed_version":"1.0"}}}

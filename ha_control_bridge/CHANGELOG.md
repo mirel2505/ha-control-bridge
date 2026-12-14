@@ -1,3 +1,8 @@
+## 0.7.3 (candidate)
+- Compact responsive local dashboard: removed sticky section shortcuts, three explicit access cards, collapsible activity, direct settings control, visible approvals. No authorization/transport/journal behavior changed.
+- Marketplace catalog projection: isolate unsupported/duplicate/protected identities, align typed metadata with hosted validation, expose bounded omission counts; ambiguous targets remain ineligible for mutations.
+- Candidate only; no release or live mutation.
+
 # 0.7.2 — isolated QA candidate, not published
 
 - Three local access presets, exact approval summaries and expanded diagnostics.

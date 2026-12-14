@@ -11,7 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, parse_qs
 from collections import Counter
 
-VERSION = "0.7.2"
+VERSION = "0.7.3"
 REMOTE_STATUS = {"status": "Starting", "endpoint": ""}
 BASE = "http://supervisor/core/api/"
 INGRESS_IP = "172.30.32.2"
@@ -134,7 +134,7 @@ def render_write_plans():
         else:
             buttons='<p>Verifică rezultatul în Home Assistant. Închiderea manuală nu înseamnă succes și nu repetă operația.</p><button name="decision" value="acknowledge">Am verificat manual — deblochează</button>'
         cards.append('<div class="panel"><strong>'+escape(row["stage"])+'</strong><p>Plan '+identifier+'</p>'+summary+'<form method="post" action="./approve"><input type="hidden" name="id" value="'+identifier+'"><input type="hidden" name="nonce" value="'+nonce+'">'+buttons+'</form></div>')
-    return '<p>'+str(len(cards))+' cereri care necesită atenție.</p>'+"".join(cards) if cards else "<p>Nu există cereri în așteptare.</p>"
+    return '<p>'+str(len(cards))+' cereri care necesită atenție. Verifică fiecare modificare exactă; nu repeta o cerere incertă.</p>'+"".join(cards) if cards else '<div class="pending-empty">Nu există cereri în așteptare.</div>'
 
 
 def render_setup():
@@ -204,15 +204,15 @@ def render_permissions():
     def checked(k):return " checked" if info[k] else ""
     choices=[("read_only","Doar citire"),("selected","Acces restricționat"),("approved","Acces complet eligibil · cu aprobare locală")]
     modes="".join('<option value="'+key+'"'+(" selected" if info["mode"]==key else "")+'>'+label+'</option>' for key,label in choices)
-    presets=[("read","Read — doar citire"),("read_write","Read/Write — citire și modificare"),("full_access","Full Access — administrare eligibilă")]
-    preset_options=('<option value="" selected disabled>Politică personalizată existentă</option>' if info["preset"]=="custom" else "")+"".join('<option value="'+key+'"'+(" selected" if info["preset"]==key else "")+'>'+label+'</option>' for key,label in presets)
-    primary=('<section class="panel"><h2>Nivel de acces</h2>'
-            '<p>Acces local. Plafonul contului ChatGPT și funcțiile disponibile pot limita accesul efectiv.</p>'
+    presets=[("read","Read","Doar citire"),("read_write","Read/Write","Citire și modificări"),("full_access","Full Access","Include administrarea sistemului")]
+    preset_options="".join('<label class="access-option"><input type="radio" name="preset" value="'+key+'" required'+(" checked" if info["preset"]==key else "")+'><span><strong>'+label+'</strong><small>'+description+'</small></span></label>' for key,label,description in presets)
+    current=next((label for key,label,_ in presets if info["preset"]==key),"Personalizat")
+    primary=('<section class="panel"><div class="section-top"><h2>Nivel de acces</h2><small>Local: <strong>'+escape(current)+'</strong></small></div>'
             '<form method="post" action="./permissions" autocomplete="off">'
             '<input type="hidden" name="nonce" value="'+escape(info["nonce"])+'">'
-            '<label for="access-preset">Acces ChatGPT</label><select required id="access-preset" name="preset">'+preset_options+'</select>'
-            '<p>Read: citire eligibilă completă. Read/Write: modificări eligibile. Full Access: include operațiuni de sistem. Fiecare scriere necesită aprobare locală. Fișierele și opțiunile sensibile păstrează autorizările existente.</p>'
-            '<p><label><input type="checkbox" name="consent" value="yes" required> Autorizez nivelul ales și repornirea exclusivă a Bridge.</label></p>'
+            '<fieldset><legend>Alege nivelul de acces ChatGPT</legend><div class="access-options">'+preset_options+'</div></fieldset>'
+            '<p class="help">Plafonul contului și autorizările pentru fișiere sensibile rămân valabile. Modificările necesită aprobare locală.</p>'
+            '<label class="consent"><input type="checkbox" name="consent" value="yes" required> Autorizez nivelul ales și repornirea exclusivă a Bridge.</label>'
             '<button type="submit">Salvează accesul</button></form>')
     return primary+('<details><summary>Politică personalizată (avansat)</summary>'
             '<p>Citire: '+escape(info["read_scope"])+' · Scriere: '+escape(info["mode"])+'</p>'

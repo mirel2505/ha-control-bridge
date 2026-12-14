@@ -206,27 +206,35 @@ def backup_info(target,ws,now):
     except (KeyError,AttributeError,TypeError,ValueError,OverflowError):fail("BACKUP_UNVERIFIED")
     return {"slug":target,"type":"full","protected":v["protected"],"date":date.astimezone(timezone.utc).isoformat()}
 
-def marketplace_catalog(ws):
-    """Fixed native Marketplace catalog; no arbitrary URL, raw metadata or custom registration."""
+def marketplace_catalog(ws,*,with_summary=False):
+    """Eligible native Marketplace projection; ambiguous IDs never writable."""
     data=ws("marketplace/repositories/list",{"categories":["integration"]})
     if not isinstance(data,list) or len(data)>20000:fail("INVALID_UPSTREAM_RESPONSE")
-    rows=[]; seen=set()
+    rows=[];counts={}
+    omitted={"unsupported_identity":0,"duplicate_identity":0,"protected":0,"unsupported_metadata":0}
     for r in data:
-        if not isinstance(r,dict):fail("INVALID_UPSTREAM_RESPONSE")
-        target=r.get("id")
-        if not isinstance(target,str) or not re.fullmatch(r"[0-9]{1,20}",target) or target in seen:fail("INVALID_UPSTREAM_RESPONSE")
-        seen.add(target)
-        name=r.get("full_name"); domain=r.get("domain")
-        if r.get("category")!="integration" or not isinstance(name,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}",name) or SECRET.search(name):continue
-        if not isinstance(domain,str) or not re.fullmatch(r"[a-z0-9_]{1,80}",domain) or SECRET.search(domain):continue
-        if any(type(r.get(k)) is not bool for k in ("installed","can_install","custom")):fail("INVALID_UPSTREAM_RESPONSE")
-        if domain in ("ha_control","ha_control_bridge","marketplace","homeassistant","hassio","websocket_api","auth") or "ha-control" in name.lower():continue
+        if isinstance(r,dict) and isinstance(r.get("id"),str):
+            counts[r["id"]]=counts.get(r["id"],0)+1
+    for r in data:
+        if not isinstance(r,dict) or not isinstance(r.get("id"),str) or not re.fullmatch(r"[0-9]{1,20}",r["id"]):
+            omitted["unsupported_identity"]+=1;continue
+        target=r["id"]
+        if counts[target]!=1:
+            omitted["duplicate_identity"]+=1;continue
+        name=r.get("full_name");domain=r.get("domain")
+        if (r.get("category")!="integration" or not store_identifier(name,re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}\Z"))
+            or not store_identifier(domain,re.compile(r"[a-z0-9_]{1,80}\Z"))
+            or any(type(r.get(k)) is not bool for k in ("installed","can_install","custom"))):
+            omitted["unsupported_metadata"]+=1;continue
+        if domain in ("ha_control","ha_control_bridge","marketplace","homeassistant","hassio","websocket_api","auth") or "ha-control" in name.lower():
+            omitted["protected"]+=1;continue
         installed,latest=r.get("installed_version"),r.get("available_version")
-        # Commit hashes/branches that cannot be presented as safe exact versions are not eligible.
-        if installed!="" and not identifier(installed,VERSION):continue
-        if latest!="" and not identifier(latest,VERSION):continue
+        if (installed!="" and not store_identifier(installed,VERSION)) or (latest!="" and not store_identifier(latest,VERSION)):
+            omitted["unsupported_metadata"]+=1;continue
         rows.append({"id":target,"full_name":name,"domain":domain,"installed":r["installed"],"can_install":r["can_install"],"custom":r["custom"],"installed_version":installed,"available_version":latest})
-    return sorted(rows,key=lambda x:x["id"])
+    rows.sort(key=lambda x:x["id"])
+    if with_summary:return rows,{"source_total":len(data),"omitted":omitted}
+    return rows
 
 def marketplace_state(target,ws):
     rows=[r for r in marketplace_catalog(ws) if r["id"]==target]

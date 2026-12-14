@@ -621,7 +621,8 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if dataset=="marketplace_repositories":
         from system_operations import marketplace_catalog
         offset,limit=page(args,("dataset",))
-        return {"dataset":dataset,**paginate(marketplace_catalog(ws),offset,limit),"filtered":True,"scope":"marketplace_integration_catalog"}
+        rows,summary=marketplace_catalog(ws,with_summary=True)
+        return {"dataset":dataset,**paginate(rows,offset,limit),**summary,"filtered":True,"scope":"marketplace_integration_catalog"}
     if dataset=="registry_search":return registry_search(args,ws)
     if dataset=="live_context":return live_context(settings,args,ws,read)
     if dataset=="action_search":return action_search(args,read)
