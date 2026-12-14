@@ -172,3 +172,51 @@ class LocalHistoryProjectionTests(unittest.TestCase):
             self.assertEqual(j.local_history(detail=True)[0]["detail"],{"action":"input_number.set_value","target":"input_number.fixture","before":5,"requested":7,"verified":7})
             self.assertNotIn("detail",j.local_history()[0])
         self.assertEqual(history_detail({"kind":"yaml","path":"secrets.yaml","action":"update","prior":"hidden","desired":"hidden"},None,"done"),{"action":"update","target":None})
+
+
+class DurableFinalizationTests(BridgeWriteTests):
+    def test_interrupted_journal_finalization_can_be_acknowledged_locally(self):
+        import tempfile
+        from unittest.mock import patch
+        from system_journal import Journal
+        with tempfile.TemporaryDirectory() as d:
+            journal=Journal(d)
+            self.plans.attach_system_journal(journal)
+            p=self.prepare();self.approve(p)
+            with patch.object(journal,"finish",side_effect=BridgeError("SYSTEM_JOURNAL_UNAVAILABLE")),patch.object(journal,"mark_uncertain",side_effect=BridgeError("SYSTEM_JOURNAL_UNAVAILABLE")):
+                with self.assertRaisesRegex(BridgeError,"SYSTEM_JOURNAL_UNAVAILABLE"):self.plans.execute(self.settings,p["id"],self.read,self.write)
+            self.assertEqual(journal.status(p["id"])["stage"],"running")
+            local=self.plans.local_pending()[0]
+            self.plans.local_decision(p["id"],local["nonce"],"acknowledge")
+            self.assertEqual(journal.status(p["id"])["stage"],"acknowledged_uncertain")
+            self.assertEqual(self.plans.status(p["id"])["stage"],"acknowledged_uncertain")
+            self.assertEqual(self.calls,1)
+
+    def test_durable_done_wins_over_stale_in_memory_uncertainty(self):
+        import tempfile
+        from unittest.mock import patch
+        from system_journal import Journal
+        with tempfile.TemporaryDirectory() as d:
+            journal=Journal(d)
+            self.plans.attach_system_journal(journal)
+            p=self.prepare();self.approve(p)
+            finish=journal.finish
+            def interrupted(*args):
+                finish(*args)
+                raise BridgeError("SYSTEM_JOURNAL_UNAVAILABLE")
+            with patch.object(journal,"finish",side_effect=interrupted):
+                with self.assertRaises(BridgeError):self.plans.execute(self.settings,p["id"],self.read,self.write)
+            self.assertEqual(self.plans.status(p["id"])["observed"],7)
+            self.assertEqual(self.plans.status(p["id"])["stage"],"done")
+            self.assertEqual(self.calls,1)
+
+    def test_done_requires_observation(self):
+        import tempfile
+        from system_journal import Journal
+        with tempfile.TemporaryDirectory() as d:
+            journal=Journal(d)
+            journal.begin_projected("a"*32,{"kind":"number"},12345)
+            with self.assertRaisesRegex(BridgeError,"INVALID_ARGUMENTS"):journal.finish("a"*32,"done",None)
+            self.assertEqual(journal.status("a"*32)["stage"],"running")
+            journal.finish("a"*32,"done",0)
+            self.assertEqual(journal.status("a"*32)["observed"],0)

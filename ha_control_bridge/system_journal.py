@@ -130,7 +130,7 @@ class Journal:
             if db.execute("SELECT count(*) FROM operations").fetchone()[0]>=MAX_RECORDS:fail("SYSTEM_JOURNAL_LIMIT")
             db.execute("INSERT INTO operations VALUES (?,?,?,'running',NULL)",(id,op,expires))
     def finish(self,id,stage,observed):
-        if stage not in ("done","uncertain"):fail("INVALID_ARGUMENTS")
+        if stage not in ("done","uncertain") or stage=="done" and observed is None:fail("INVALID_ARGUMENTS")
         # Only the fixed adapter's projected results may reach this internal method.
         with self._transaction() as db:
             row=db.execute("SELECT operation FROM operations WHERE id=? AND stage='running'",(id,)).fetchone()

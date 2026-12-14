@@ -193,19 +193,35 @@ class Plans:
             row={"id":secrets.token_hex(16),"nonce":secrets.token_urlsafe(32),"stage":"pending","expires":int(self.clock())+TTL,"operation":op}
             self.rows[row["id"]]=row
             return self._safe(row)
+    def _sync_uncertain(self,row):
+        # Caller holds the lock. Only an exited executor can have set the
+        # in-memory row to uncertain; never demote a live running executor.
+        if row["stage"]!="uncertain" or self.system_journal is None:return None
+        id=row["id"]
+        record=self.system_journal.status(id)
+        if record["id"]!=id or record["expires"]!=row["expires"] or record["operation"]!=self._safe(row)["operation"]:
+            raise BridgeError("STATE_CHANGED")
+        if record["stage"]=="running":
+            self.system_journal.mark_uncertain(id)
+            record=self.system_journal.status(id)
+            if record["id"]!=id or record["expires"]!=row["expires"] or record["operation"]!=self._safe(row)["operation"]:
+                raise BridgeError("STATE_CHANGED")
+        if record["stage"] in ("done","acknowledged_uncertain"):
+            if record["stage"]=="done" and record["observed"] is None:raise BridgeError("WRITE_UNVERIFIED")
+            row["stage"]=record["stage"]
+            row.pop("observed",None)
+            if record["observed"] is not None:row["observed"]=record["observed"]
+            row["nonce"]=secrets.token_urlsafe(32)
+        elif record["stage"]!="uncertain":raise BridgeError("STATE_CHANGED")
+        return record
     def status(self,id,settings=None):
         with self.lock:
             row=self._row(id)
+            record=self._sync_uncertain(row) if not self.scope_change_pending else None
             if settings is not None and not self.scope_change_pending and row["stage"]=="uncertain" and row["operation"].get("kind")=="system" and self.system_operation_enabled(settings,row["operation"].get("action")):
                 import system_operations
-                record=self.system_journal.status(id)
-                if record["stage"]=="running":
-                    # The in-memory row is uncertain only after its executor
-                    # has exited; recover a failed journal-finalization write.
-                    self.system_journal.mark_uncertain(id)
-                    record=self.system_journal.status(id)
                 # Only durable uncertain records can be recovered. No dispatch.
-                if record["stage"]=="uncertain":
+                if record is not None and record["stage"]=="uncertain":
                     try:observed=system_operations.reconcile(record,self.system_journal.receipt(id))
                     except BridgeError:observed=None
                     if observed is not None:
@@ -226,7 +242,10 @@ class Plans:
             elif row["stage"]=="approved" and decision=="reject":
                 row["stage"]="failed"
             elif row["stage"]=="uncertain" and decision=="acknowledge":
-                if self.system_journal is not None:self.system_journal.acknowledge(id)
+                if self.system_journal is not None:
+                    self._sync_uncertain(row)
+                    if row["stage"]!="uncertain":raise BridgeError("PLAN_CONSUMED")
+                    self.system_journal.acknowledge(id)
                 elif row["operation"].get("kind")=="system":raise BridgeError("SYSTEM_JOURNAL_UNAVAILABLE")
                 row["stage"]="acknowledged_uncertain"
             else:raise BridgeError("PLAN_CONSUMED")
