@@ -110,6 +110,9 @@ def inspect(op,ws):
         return fingerprint(rows)
     if id not in rows:fail("NOT_FOUND")
     prior=normalize(domain,rows[id])
+    if a=="helper_delete":
+        from audit_reads import helper_delete_preflight
+        helper_delete_preflight(t,ws)
     if a=="helper_update" and prior==normalize(domain,json.loads(op["configuration"])):fail("CONFIG_NO_CHANGE")
     return {"id":id,"configuration":prior}
 

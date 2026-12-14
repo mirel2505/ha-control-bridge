@@ -23,6 +23,8 @@ class HelperTests(unittest.TestCase):
             if cmd=="input_number/update":
                 rows["fixture"]={k:v for k,v in args.items() if k!="input_number_id"}
                 return {"id":"fixture",**rows["fixture"]}
+            if cmd=="search/related":return {}
+            if cmd=="lovelace/dashboards/list":return []
             if cmd=="input_number/delete":
                 del rows["fixture"];return None
             raise AssertionError(cmd)
@@ -55,3 +57,21 @@ class HelperTests(unittest.TestCase):
             with self.assertRaises(BridgeError):h.normalize("input_number",c)
         for args in ({"action":"helper_create","target":"input_text","configuration":"{}"},{"action":"helper_delete","target":"input_number../x"},{"action":"helper_create","target":"input_boolean","configuration":'{"name":"Fixture","name":"Other"}'}):
             with self.assertRaises(BridgeError):s.parse(args)
+
+    def test_delete_blocked_on_known_or_new_dependency(self):
+        row={"id":"fixture","name":"Fixture","min":0,"max":10,"step":1,"mode":"slider"}
+        op={"action":"helper_delete","target":"input_number.fixture"}
+        references={}
+        calls=[]
+        def ws(cmd,args):
+            calls.append(cmd)
+            if cmd=="input_number/list":return [row]
+            if cmd=="search/related":return references
+            if cmd=="lovelace/dashboards/list":return [{"url_path":"dashboard-home","mode":"storage"}]
+            if cmd=="lovelace/config":return {"views":[{"cards":[]}]}
+            raise AssertionError(cmd)
+        prior=s.inspect(op,ws=ws)
+        references["automation"]=["automation.demo"]
+        with self.assertRaisesRegex(BridgeError,"HELPER_DEPENDENCY_FOUND"):s.inspect(op,ws=ws)
+        with self.assertRaisesRegex(BridgeError,"HELPER_DEPENDENCY_FOUND"):s.dispatch(op,ID,ws,prior=prior)
+        self.assertNotIn("input_number/delete",calls)

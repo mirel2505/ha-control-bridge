@@ -130,6 +130,32 @@ def dashboard_references(args,ws):
     return envelope("dashboard_references",{"entity_id":target,"dashboard":dashboard,"views_scanned":len(raw["views"]),
         "total":total,"other_matches":other,"views":views,"complete":False},"explicit_dashboard_literals")
 
+def helper_delete_preflight(entity_id,ws):
+    """Refuse known dependencies before a helper deletion.
+
+    Native relationships and named storage dashboard literals are checked;
+    dynamic references, generated/default dashboards and external files are
+    not an exhaustive dependency graph. No write permission is granted here.
+    """
+    try:
+        native=entity_dependencies({"dataset":"entity_dependencies","entity_id":entity_id},ws)["result"]
+        if native["total"] or native["excluded"]:
+            fail("HELPER_DEPENDENCY_FOUND")
+        dashboards=ws("lovelace/dashboards/list",{})
+        if not isinstance(dashboards,list) or len(dashboards)>4 or any(not isinstance(d,dict) for d in dashboards):
+            fail("DEPENDENCY_UNVERIFIED")
+        seen=set()
+        for row in dashboards:
+            path=row.get("url_path")
+            if row.get("mode")!="storage" or not isinstance(path,str) or not re.fullmatch(r"[a-z0-9_-]{1,80}",path) or SECRET.search(path) or path in seen:
+                fail("DEPENDENCY_UNVERIFIED")
+            seen.add(path)
+            check=dashboard_references({"dataset":"dashboard_references","entity_id":entity_id,"dashboard":path},ws)["result"]
+            if check["total"]:fail("HELPER_DEPENDENCY_FOUND")
+    except BridgeError as error:
+        if str(error)=="HELPER_DEPENDENCY_FOUND":raise
+        fail("DEPENDENCY_UNVERIFIED")
+
 def audit_read(args,ws,read):
     if args["dataset"]=="health_audit":return health_audit(args,ws,read)
     if args["dataset"]=="entity_dependencies":return entity_dependencies(args,ws)
