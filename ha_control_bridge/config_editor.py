@@ -291,6 +291,41 @@ def paired(v,a,b):
     if (a in v)==(b in v):invalid()
     return v.get(a,v.get(b))
 
+BLUEPRINT_ENTITY=re.compile(r"(?:sensor|binary_sensor|input_boolean|switch|light|climate|fan|cover|number|input_number|select|input_select)\.[a-z0-9_]{1,60}\Z")
+BLUEPRINT_KEY=re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_-]{0,59}\Z")
+BLUEPRINT_PART=re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}\Z")
+
+def blueprint_config(domain,v):
+    from extended_read import SECRET
+    if domain not in ("automation","script"):invalid()
+    common=("alias","description","use_blueprint","mode","max","max_exceeded")
+    keys(v,common+(("initial_state",) if domain=="automation" else ("icon",)),("alias","use_blueprint"))
+    if not text(v["alias"]) or "initial_state" in v and type(v["initial_state"]) is not bool:invalid()
+    ref=v["use_blueprint"]
+    keys(ref,("path","input"),("path","input"))
+    path=ref["path"]
+    if not isinstance(path,str) or len(path)>240 or not path.endswith((".yaml",".yml")) or SECRET.search(path) or not 1<=len(path.split("/"))<=5 or not all(BLUEPRINT_PART.fullmatch(x) for x in path.split("/")):invalid()
+    inputs=ref["input"]
+    if not isinstance(inputs,dict) or len(inputs)>20:invalid()
+    def safe_entity(x):
+        return isinstance(x,str) and BLUEPRINT_ENTITY.fullmatch(x) and not SECRET.search(x)
+    for k,x in inputs.items():
+        if not isinstance(k,str) or not BLUEPRINT_KEY.fullmatch(k) or SECRET.search(k) or k in ("__proto__","constructor","prototype"):invalid()
+        if type(x) is bool or number(x) and abs(x)<=1000000 or safe_entity(x):continue
+        if not isinstance(x,list) or not 1<=len(x)<=8 or not all(safe_entity(e) for e in x) or len(set(x))!=len(x):invalid()
+
+def blueprint_evidence(domain,id,prior,desired,io):
+    a=prior is not None and "use_blueprint" in prior
+    b=desired is not None and "use_blueprint" in desired
+    if not (a or b):return None
+    if prior is not None and desired is not None and (not (a and b) or prior["use_blueprint"]["path"]!=desired["use_blueprint"]["path"]):invalid()
+    result={}
+    for k,v in (("prior",prior),("desired",desired)):
+        h=None if v is None else io(domain,id,"VALIDATE_BLUEPRINT",v)
+        if v is not None and (not isinstance(h,str) or not re.fullmatch(r"[a-f0-9]{64}",h)):raise BridgeError("BLUEPRINT_UNVERIFIED")
+        result[k]=h
+    return result
+
 def normalize(domain,id,value):
     target(domain,id)
     if domain in metadata_editor.DOMAINS:return metadata_editor.normalize(domain,id,value)
@@ -299,7 +334,9 @@ def normalize(domain,id,value):
     if "id" in v:
         if domain=="script" or v["id"]!=id:invalid()
         del v["id"]
-    if domain=="automation":
+    if "use_blueprint" in v:
+        blueprint_config(domain,v)
+    elif domain=="automation":
         keys(v,("alias","description","trigger","triggers","condition","conditions","action","actions","mode","initial_state","max","max_exceeded"),("alias",))
         array(paired(v,"trigger","triggers"),lambda x:clause(x,"trigger"),1)
         bounded_actions(paired(v,"action","actions"))
@@ -329,6 +366,16 @@ def request(domain,id,method="GET",value=None,token=None,opener=None,prior=None)
         if method=="VALIDATE_REFERENCES":return metadata_editor.validate_references(domain,value)
         if method=="POST" and prior is not None:return metadata_editor.update(domain,id,prior,value)
         invalid()
+    if method=="VALIDATE_BLUEPRINT":
+        from core_reads import _exchange
+        instance=normalize(domain,id,value)
+        if "use_blueprint" not in instance:invalid()
+        ref=instance["use_blueprint"]
+        raw=_exchange("blueprint/substitute",{"domain":domain,"path":ref["path"],"input":ref["input"]},token)
+        if not isinstance(raw,dict) or set(raw)!={"substituted_config"} or not isinstance(raw["substituted_config"],dict):raise BridgeError("BLUEPRINT_UNVERIFIED")
+        expanded={**raw["substituted_config"],**{k:v for k,v in instance.items() if k!="use_blueprint"}}
+        if "use_blueprint" in expanded:raise BridgeError("BLUEPRINT_UNVERIFIED")
+        return record_digest(normalize(domain,id,expanded))
     if method not in ("GET","POST","DELETE"):invalid()
     token=os.environ.get("SUPERVISOR_TOKEN") if token is None else token
     if not token:raise BridgeError("SUPERVISOR_TOKEN_MISSING")
@@ -379,7 +426,8 @@ def operation(settings,args,io=request):
     if prior==desired:raise BridgeError("CONFIG_NO_CHANGE")
     if domain in metadata_editor.REFERENCE_DOMAINS or domain in ("entity_registry","device_registry") and desired.get("area_id") is not None and desired.get("area_id")!=prior.get("area_id"):
         io(domain,id,"VALIDATE_REFERENCES",desired)
-    return {"kind":"configuration","domain":domain,"config_id":id,"action":a,"prior":prior,"desired":desired}
+    evidence=blueprint_evidence(domain,id,prior,desired,io)
+    return {"kind":"configuration","domain":domain,"config_id":id,"action":a,"prior":prior,"desired":desired,**({"blueprint_evidence":evidence} if evidence is not None else {})}
 
 def restore_operation(settings,args,io=request,backups=BACKUPS):
     if not enabled(settings):raise BridgeError("CONFIG_WRITES_DISABLED")
@@ -391,6 +439,9 @@ def restore_operation(settings,args,io=request,backups=BACKUPS):
         a="delete" if op["prior"] is None else "create" if op["desired"] is None else "update"
         reverse=operation(settings,{"domain":op["domain"],"config_id":op["config_id"],"operation":a,**({} if a=="delete" else {"configuration":json.dumps(op["prior"],ensure_ascii=False)})},io)
         if reverse["prior"]!=op["desired"]:raise BridgeError("STATE_CHANGED")
+        if "blueprint_evidence" in op or "blueprint_evidence" in reverse:
+            old=op.get("blueprint_evidence")
+            if not isinstance(old,dict) or set(old)!={"prior","desired"} or reverse.get("blueprint_evidence")!={"prior":old["desired"],"desired":old["prior"]}:raise BridgeError("STATE_CHANGED")
         return reverse
     except (OSError,ValueError,TypeError,KeyError):raise BridgeError("BACKUP_INVALID") from None
 
@@ -399,13 +450,17 @@ def apply(settings,op,id,io=request,backups=BACKUPS):
     args={"domain":domain,"config_id":key,"operation":a,**({} if a=="delete" else {"configuration":json.dumps(op["desired"],ensure_ascii=False)})}
     if operation(settings,args,io)!=op:raise BridgeError("STATE_CHANGED")
     save_verified_record(backups,id,op)
+    # Verify the expanded native configuration again after durable backup,
+    # before dispatch. HA does not offer an atomic template-version pin.
+    if "blueprint_evidence" in op and blueprint_evidence(domain,key,op["prior"],op["desired"],io)!=op["blueprint_evidence"]:raise BridgeError("STATE_CHANGED")
     if domain in metadata_editor.DOMAINS:io(domain,key,"POST",op["desired"],prior=op["prior"])
     else:io(domain,key,"DELETE" if a=="delete" else "POST",op["desired"])
     from system_operations import retry_read
     def verify():
         observed=read_config(settings,{"domain":domain,"config_id":key},io)["configuration"]
         if observed!=op["desired"]:raise BridgeError("WRITE_UNVERIFIED")
+        if "blueprint_evidence" in op and observed is not None and io(domain,key,"VALIDATE_BLUEPRINT",observed)!=op["blueprint_evidence"]["desired"]:raise BridgeError("WRITE_UNVERIFIED")
         return observed
     observed=retry_read(verify)
     save_verified_record(backups,id,{"operation_digest":record_digest(op),"after":observed},True)
-    return {"configuration":observed,"backup_id":id,"verified":True}
+    return {"configuration":observed,"backup_id":id,"verified":True,**({"blueprint_digest":op["blueprint_evidence"]["desired"]} if "blueprint_evidence" in op else {})}
