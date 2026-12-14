@@ -94,3 +94,21 @@ def visual_partial(value):
     if not isinstance(value,dict):return None
     result=walk(value,0)
     return result if budget[0]>=0 and result is not None and visual_value(result) else None
+
+
+def visual_yaml_parent(path):
+    if not isinstance(path,list) or len(path)%2 or len(path)>10 or path and path[-2] not in ("cards","badges"):return False
+    return all(path[i] in ("views","cards","sections","badges") and type(path[i+1]) is int and 0<=path[i+1]<=999 for i in range(0,len(path),2))
+
+def visual_yaml_path(path):
+    """A standalone card or card reached by literal YAML Lovelace array hops."""
+    if not isinstance(path,list) or not 2<=len(path)<=12:return None
+    for count in range(4,1,-1):
+        if len(path)>=count and visual_leaf_path(path[-count:]) and visual_yaml_parent(path[:-count]):
+            return path[:-count],path[-count:]
+    return None
+
+def visual_yaml_string(raw,path):
+    if visual_yaml_path(path) is None or not isinstance(raw,str) or not 2<=len(raw)<=62 or raw[0] not in ("'",'"') or raw[-1]!=raw[0]:return None
+    inner=raw[1:-1]
+    return inner if visual_leaf_value(inner) else None

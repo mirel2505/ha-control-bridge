@@ -362,3 +362,31 @@ class GenericVisualYamlTests(unittest.TestCase):
         self.assertEqual(y.compound_patch(desired,y.patch_request(receipt,True))[0],raw)
         for value in ('{"display_action":true}','{"color":"https://example.org"}','{"font_size":12,"font_size":16}'):
             self.assertFalse(y.valid_patch({"node_path":["demo","display_options"],"value":value}))
+
+
+class NestedVisualYamlTests(unittest.TestCase):
+    def test_exact_yaml_custom_leaf_preserves_opaque_bytes(self):
+        raw=b'type: custom:future-card\nappearance:\n  layout_options:\n    color: "#123456" # retain\n    token: !secret keep\n  other: "{{ opaque }}"\n'
+        path=["appearance","layout_options","color"]
+        desired,receipt=y.scalar_patch(raw,{"node_path":path,"value":'"#abcdef"'})
+        self.assertEqual(desired,raw.replace(b'"#123456"',b'"#abcdef"'))
+        self.assertTrue(y.valid_patch(receipt,True))
+        self.assertEqual(y.scalar_patch(desired,y.patch_request(receipt,True))[0],raw)
+        for value in ("'#abcdef'",'"https://example.com"','"{{ x }}"','"free text"'):
+            with self.assertRaises(BridgeError):y.scalar_patch(raw,{"node_path":path,"value":value})
+    def test_yaml_leaf_context_must_be_existing_custom_card(self):
+        path=["appearance","color"]
+        for raw in (b'type: tile\nappearance:\n  color: "red"\n',b'appearance:\n  color: "red"\n',b'type: custom:future-card\ntype: custom:other\nappearance:\n  color: "red"\n',b'type: custom:future-card\nappearance:\n  color: red\n',b'type: custom:future-card\nappearance:\n  color: !secret red\n'):
+            with self.assertRaises(BridgeError):y.scalar_patch(raw,{"node_path":path,"value":'"blue"'})
+        raw=b'views:\n- cards:\n  - type: custom:future-card\n    appearance: {color: "red", opaque: !secret keep}\n'
+        desired,receipt=y.scalar_patch(raw,{"node_path":["views",0,"cards",0,"appearance","color"],"value":'"blue"'})
+        self.assertEqual(desired,raw.replace(b'"red"',b'"blue"'))
+        self.assertEqual(y.scalar_patch(desired,y.patch_request(receipt,True))[0],raw)
+
+
+    def test_visual_yaml_new_routes_reject_ambiguous_opaque_mappings(self):
+        for suffix in (b'opaque:\n  x: 1\n  x: 2\n',b'opaque:\n  1: a\n  "1": b\n'):
+            raw=b'type: custom:future-card\nappearance:\n  color: "red"\n'+suffix
+            with self.assertRaises(BridgeError):y.scalar_patch(raw,{"node_path":["appearance","color"],"value":'"blue"'})
+            raw=b'appearance:\n  visible: true\n  width: 10\n'+suffix
+            with self.assertRaises(BridgeError):y.scalar_patch(raw,{"node_path":["appearance"],"value":"visible: false\n  width: 20"})
