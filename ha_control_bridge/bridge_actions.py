@@ -232,6 +232,37 @@ class Plans:
     def local_pending(self):
         with self.lock:
             return [copy.deepcopy(r) for id in self.rows if (r:=self._row(id))["stage"] in {"pending","approved","uncertain"}]
+    def local_approve_selected(self,selection):
+        """Approve an explicitly selected set, not a wildcard or execution."""
+        if not isinstance(selection,list) or not 2<=len(selection)<=8:raise BridgeError("INVALID_ARGUMENTS")
+        with self.lock:
+            if self.scope_change_pending:raise BridgeError("SCOPE_RESTART_REQUIRED")
+            if any(r["stage"] in ("running","uncertain") for r in self.rows.values()):raise BridgeError("PLAN_BLOCKED")
+            chosen=[];ids=set();entities=set()
+            for item in selection:
+                if not isinstance(item,str) or not re.fullmatch(r"[a-f0-9]{32}:[A-Za-z0-9_-]{43}",item):raise BridgeError("INVALID_ARGUMENTS")
+                id,nonce=item.split(":")
+                if id in ids or id not in self.rows:raise BridgeError("CONFIRMATION_REQUIRED")
+                row=self._row(id)
+                if row["stage"]!="pending" or not hmac.compare_digest(nonce,row["nonce"]) or not self.batch_eligible(row):raise BridgeError("CONFIRMATION_REQUIRED")
+                entity=row["operation"]["entity_id"]
+                if entity in entities:raise BridgeError("INVALID_ARGUMENTS")
+                chosen.append(row);ids.add(id);entities.add(entity)
+            # All validation and nonce allocation precede every state transition.
+            # Approval is atomic in memory; each existing executor still checks
+            # its own permissions, expiry and native prior state before dispatch.
+            nonces=[secrets.token_urlsafe(32) for row in chosen]
+            if any(row["expires"]<=self.clock() for row in chosen):raise BridgeError("CONFIRMATION_REQUIRED")
+            for row,nonce in zip(chosen,nonces):
+                row["stage"]="approved";row["nonce"]=nonce
+            return [self._safe(row) for row in chosen]
+    @staticmethod
+    def batch_eligible(row):
+        op=row["operation"]
+        service=op.get("service")
+        return (row["stage"]=="pending" and isinstance(service,str) and service in RULES
+                and op.get("kind")==RULES[service] and isinstance(op.get("entity_id"),str)
+                and op["entity_id"].startswith(service.split(".")[0]+"."))
     def local_decision(self,id,nonce,decision):
         with self.lock:
             row=self._row(id)

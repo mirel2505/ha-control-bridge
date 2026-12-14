@@ -101,7 +101,9 @@ def escape(value):
 def render_write_plans():
     from bridge_actions import PLANS
     cards = []
-    for row in PLANS.local_pending():
+    pending=PLANS.local_pending()
+    selectable=sum(1 for row in pending if PLANS.batch_eligible(row))
+    for row in pending:
         identifier, nonce = escape(row["id"]), escape(row["nonce"])
         operation=row["operation"]
         op = escape(json.dumps(operation, ensure_ascii=False, indent=2))
@@ -149,8 +151,12 @@ def render_write_plans():
         else:
             buttons='<p>Verifică rezultatul în Home Assistant. Închiderea manuală nu înseamnă succes și nu repetă operația.</p><button name="decision" value="acknowledge">Am verificat manual — deblochează</button>'
         stage_label={"pending":"Necesită aprobare","approved":"Aprobată · neexecutată","uncertain":"Rezultat incert"}.get(row["stage"],"Neverificată")
-        cards.append('<div class="panel"><strong>'+escape(stage_label)+'</strong><p>Plan '+identifier+'</p>'+summary+'<form method="post" action="./approve"><input type="hidden" name="id" value="'+identifier+'"><input type="hidden" name="nonce" value="'+nonce+'">'+buttons+'</form></div>')
-    return '<p>'+str(len(cards))+' cereri care necesită atenție. Verifică fiecare modificare exactă; nu repeta o cerere incertă.</p>'+"".join(cards) if cards else '<div class="pending-empty">Nu există cereri în așteptare.</div>'
+        selection=""
+        if selectable>=2 and PLANS.batch_eligible(row):
+            selection='<label class="consent"><input type="checkbox" name="selection" form="selected-approval" value="'+identifier+':'+nonce+'">Include această modificare exactă în aprobarea selectată</label>'
+        cards.append('<div class="panel"><strong>'+escape(stage_label)+'</strong><p>Plan '+identifier+'</p>'+summary+selection+'<form method="post" action="./approve"><input type="hidden" name="id" value="'+identifier+'"><input type="hidden" name="nonce" value="'+nonce+'">'+buttons+'</form></div>')
+    bulk='<form id="selected-approval" method="post" action="./approve-selected"><p class="help">Selectează explicit 2–8 modificări pentru entități diferite. Aprobarea nu execută comenzile; fiecare cerere rămâne verificată separat înainte de executare.</p><button type="submit">Aprobă modificările selectate</button></form>' if selectable>=2 else ""
+    return '<p>'+str(len(cards))+' cereri care necesită atenție. Verifică fiecare modificare exactă; nu repeta o cerere incertă.</p>'+"".join(cards)+bulk if cards else '<div class="pending-empty">Nu există cereri în așteptare.</div>'
 
 
 def render_setup():
@@ -432,6 +438,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.do_read_policy()
         if self.path == "/permissions":
             return self.do_permissions()
+        if self.path == "/approve-selected":
+            return self.do_approve_selected()
         if self.path != "/approve" or self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/x-www-form-urlencoded":
             return self.send_payload(400, "Invalid local approval")
         try:
@@ -447,6 +455,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_payload(200, '<!doctype html><meta charset="utf-8"><p>Decision recorded. <a href="./#approvals">Return to local approvals</a></p>', "text/html; charset=utf-8")
         except (ValueError,UnicodeError,BridgeError):
             return self.send_payload(400, "Invalid or expired local approval")
+
+    def do_approve_selected(self):
+        if self.client_address[0]!=INGRESS_IP or self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/x-www-form-urlencoded":
+            return self.send_payload(403,"Invalid local approval")
+        try:
+            if len(self.headers.get_all("Content-Length",[]))!=1:raise ValueError()
+            size=int(self.headers["Content-Length"])
+            if not 0<size<=2048:raise ValueError()
+            body=self.rfile.read(size)
+            if len(body)!=size:raise ValueError()
+            fields=parse_qs(body.decode("utf-8"),strict_parsing=True,keep_blank_values=True,max_num_fields=8)
+            if set(fields)!={"selection"}:raise ValueError()
+            from bridge_actions import PLANS
+            PLANS.local_approve_selected(fields["selection"])
+            return self.send_payload(200,'<!doctype html><meta charset="utf-8"><p>Aprobările selectate au fost înregistrate. Nu s-au executat comenzi. <a href="./#approvals">Înapoi la aprobări</a></p>',"text/html; charset=utf-8")
+        except (ValueError,UnicodeError,BridgeError):
+            return self.send_payload(400,"Selecție nevalidă sau expirată. Nicio aprobare nouă nu a fost înregistrată.")
 
     def do_diagnostic_settings(self):
         if self.client_address[0]!=INGRESS_IP or self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/x-www-form-urlencoded":

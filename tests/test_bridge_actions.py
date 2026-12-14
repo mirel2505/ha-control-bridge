@@ -220,3 +220,51 @@ class DurableFinalizationTests(BridgeWriteTests):
             self.assertEqual(journal.status("a"*32)["stage"],"running")
             journal.finish("a"*32,"done",0)
             self.assertEqual(journal.status("a"*32)["observed"],0)
+
+
+class SelectedApprovalTests(unittest.TestCase):
+    def setUp(self):
+        self.now=1000
+        self.plans=Plans(lambda:self.now)
+        self.settings={"writes_enabled":True,"write_scope":"approved","read_scope":"all","write_entities":[]}
+    def add(self,entity="number.a",value=7):
+        row={"entity_id":entity,"state":"5","attributes":{"min":0,"max":10,"step":1}}
+        return self.plans.prepare(self.settings,{"entity_id":entity,"service":"number.set_value","value":value},lambda path:row)
+    def selection(self):
+        return [r["id"]+":"+r["nonce"] for r in self.plans.local_pending() if r["stage"]=="pending"]
+    def test_selected_only_and_fresh_nonces(self):
+        a,b,c=[self.add("number."+x) for x in ("a","b","c")]
+        selected=self.selection()[:2]
+        out=self.plans.local_approve_selected(selected)
+        self.assertEqual([r["id"] for r in out],[a["id"],b["id"]])
+        self.assertTrue(all(r["stage"]=="approved" and "nonce" not in r for r in out))
+        self.assertEqual(self.plans.status(c["id"])["stage"],"pending")
+        with self.assertRaises(BridgeError):self.plans.local_approve_selected(selected)
+    def test_invalid_selection_leaves_every_other_plan_pending(self):
+        a,b=self.add(),self.add("number.b")
+        selected=self.selection()
+        for bad in ([selected[0]],selected+[selected[0]],[selected[0],selected[1][:-1]+"!"],[selected[0],"f"*32+":"+"a"*43]):
+            with self.assertRaises(BridgeError):self.plans.local_approve_selected(bad)
+            self.assertEqual(self.plans.status(a["id"])["stage"],"pending")
+            self.assertEqual(self.plans.status(b["id"])["stage"],"pending")
+        self.plans.scope_change_pending=True
+        with self.assertRaises(BridgeError):self.plans.local_approve_selected(selected)
+        self.assertEqual(self.plans.status(a["id"])["stage"],"pending")
+    def test_duplicate_entity_and_system_excluded(self):
+        a,b=self.add(),self.add(value=8)
+        with self.assertRaises(BridgeError):self.plans.local_approve_selected(self.selection())
+        c=self.plans._save({"kind":"system","action":"backup_full","prior":"valid"})
+        with self.assertRaises(BridgeError):self.plans.local_approve_selected([self.selection()[0],self.selection()[2]])
+        self.assertEqual(self.plans.status(c["id"])["stage"],"pending")
+    def test_expiry_and_individual_revocation(self):
+        a,b=self.add(),self.add("number.b")
+        selected=self.selection()
+        self.now+=301
+        with self.assertRaises(BridgeError):self.plans.local_approve_selected(selected)
+        self.now+=301
+        a,b=self.add(),self.add("number.b")
+        self.plans.local_approve_selected(self.selection())
+        row=next(r for r in self.plans.local_pending() if r["id"]==a["id"])
+        self.plans.local_decision(a["id"],row["nonce"],"reject")
+        self.assertEqual(self.plans.status(a["id"])["stage"],"failed")
+        self.assertEqual(self.plans.status(b["id"])["stage"],"approved")
