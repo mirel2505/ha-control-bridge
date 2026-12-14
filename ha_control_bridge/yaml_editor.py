@@ -75,7 +75,15 @@ PATCH_KEY=re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,119}\Z")
 PATCH_SCALAR=re.compile(r"-?(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,6})?\Z")
 def patch_key(k):
     return isinstance(k,str) and PATCH_KEY.fullmatch(k) and not SECRET.search(k) and not DANGEROUS.fullmatch(k) and k not in {"__proto__","constructor","prototype","<<"}
+LIST_ENTITY=re.compile(r"(?:sensor|binary_sensor|input_boolean|switch|light|climate|fan|cover|number|input_number|select|input_select)\.[a-z0-9_]{1,60}\Z")
+def entity_list_lexeme(v,path):
+    if not path or path[-1] not in ("entity_id","entities") or not isinstance(v,str) or not 3<=len(v)<=512 or not v.startswith("[") or not v.endswith("]"):return None
+    ids=[x.strip(" ") for x in v[1:-1].split(",")]
+    if not 1<=len(ids)<=8 or len(set(ids))!=len(ids) or any(not LIST_ENTITY.fullmatch(x) or SECRET.search(x) for x in ids):return None
+    return ids
+
 def patch_tag(v,path=()):
+    if entity_list_lexeme(v,path) is not None:return "tag:yaml.org,2002:seq"
     # Match the raw lexeme, including quote style, to preserve exact inverse.
     # Only time and automation/script mode keys are allowed for string patches.
     if isinstance(v,str) and len(v)>=2 and v[0] in ("'",'"') and v[-1]==v[0]:
@@ -134,12 +142,16 @@ def scalar_patch(data,p):
             else:
                 if not isinstance(node,yaml.SequenceNode) or node.tag!="tag:yaml.org,2002:seq" or k>=len(node.value):raise BridgeError("YAML_EDIT_UNSAFE")
                 node=node.value[k]
-        if not isinstance(node,yaml.ScalarNode):raise BridgeError("YAML_EDIT_UNSAFE")
+        if not isinstance(node,(yaml.ScalarNode,yaml.SequenceNode)):raise BridgeError("YAML_EDIT_UNSAFE")
         start,end=node.start_mark.index,node.end_mark.index
         prior=raw[start:end]
         path=p["node_path"]
         if patch_tag(prior,path)!=node.tag or patch_tag(p["value"],path)!=node.tag:raise BridgeError("YAML_EDIT_UNSAFE")
-        if node.tag=="tag:yaml.org,2002:str":
+        if node.tag=="tag:yaml.org,2002:seq":
+            ids=entity_list_lexeme(prior,path)
+            if not isinstance(node,yaml.SequenceNode) or node.flow_style is not True or ids is None or any(not isinstance(x,yaml.ScalarNode) or x.tag!="tag:yaml.org,2002:str" or x.style is not None for x in node.value) or [x.value for x in node.value]!=ids:raise BridgeError("YAML_EDIT_UNSAFE")
+        elif not isinstance(node,yaml.ScalarNode):raise BridgeError("YAML_EDIT_UNSAFE")
+        elif node.tag=="tag:yaml.org,2002:str":
             if node.style not in ("'",'"') or prior!=node.style+node.value+node.style or p["value"][0]!=node.style:raise BridgeError("YAML_EDIT_UNSAFE")
         elif node.style is not None or prior!=node.value:raise BridgeError("YAML_EDIT_UNSAFE")
         if prior==p["value"]:raise BridgeError("CONFIG_NO_CHANGE")
