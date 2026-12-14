@@ -77,6 +77,37 @@ def journal_consistency(db):
             "records":total,"unresolved":active,"missing_observation":missing,
             "archived_overlap":overlap,"orphan_receipt":orphan}
 
+def journal_payload_summary(db):
+    """Read bounded JSON projections; never expose or repair stored content."""
+    def unique(pairs):
+        out={}
+        for key,value in pairs:
+            if key in out:raise ValueError("duplicate key")
+            out[key]=value
+        return out
+    def finite(raw):
+        value=float(raw)
+        if not math.isfinite(value):raise ValueError("nonfinite")
+        return value
+    def constant(raw):
+        raise ValueError("nonfinite")
+    def valid(raw,limit,mapping=False):
+        if not isinstance(raw,str):return False
+        try:
+            if len(raw.encode("utf-8"))>limit:return False
+            value=json.loads(raw,object_pairs_hook=unique,parse_float=finite,parse_constant=constant)
+            return isinstance(value,dict) if mapping else True
+        except (ValueError,TypeError,UnicodeError,RecursionError):return False
+    invalid=0
+    rows=db.execute("SELECT CASE WHEN length(CAST(operation AS BLOB))<=? THEN operation ELSE '' END, CASE WHEN observed IS NULL THEN NULL WHEN length(CAST(observed AS BLOB))<=? THEN observed ELSE '' END FROM operations LIMIT ?",(MAX_JSON,MAX_JSON,MAX_RECORDS+1)).fetchall()
+    for operation,observed in rows:
+        if not valid(operation,MAX_JSON,True) or observed is not None and not valid(observed,MAX_JSON):invalid+=1
+    receipts=db.execute("SELECT CASE WHEN length(CAST(evidence AS BLOB))<=1024 THEN evidence ELSE '' END FROM receipts LIMIT ?",(MAX_RECORDS+1,)).fetchall()
+    invalid_receipts=sum(not valid(row[0],1024,True) for row in receipts)
+    complete=len(rows)<=MAX_RECORDS and len(receipts)<=MAX_RECORDS
+    return {"payloads_valid":complete and invalid==0 and invalid_receipts==0,
+            "payload_scan_complete":complete,"invalid_records":invalid,"invalid_receipts":invalid_receipts}
+
 class Journal:
     def __init__(self,directory,clock=time.time):
         self.clock=clock
@@ -199,7 +230,9 @@ class Journal:
         return [{"id":r[0],"operation":json.loads(r[1]),"expires":r[2],"stage":r[3],"observed":json.loads(r[4]) if r[4] is not None else None} for r in rows]
     def consistency_summary(self):
         with self._transaction() as db:
-            return journal_consistency(db)
+            result=journal_consistency(db)
+            payloads=journal_payload_summary(db)
+            return {**result,**payloads,"consistent":result["consistent"] and payloads["payloads_valid"]}
 
     def local_history(self,limit=30,*,detail=False):
         if type(limit) is not int or not 1<=limit<=50:fail("INVALID_ARGUMENTS")

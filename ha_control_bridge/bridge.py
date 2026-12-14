@@ -336,8 +336,10 @@ def render_local_history():
         journal=PLANS.system_journal
         if journal is None:return '<p>Persistent operation journal unavailable. No success is assumed.</p>'
         try:
-            rows=journal.local_history(detail=True)
             consistency=journal.consistency_summary()
+            if consistency.get("payloads_valid") is False:
+                return '<p>Istoric local neverificat: conținutul jurnalului este nevalid sau scanarea incompletă. Nicio reușită nu este presupusă.</p>'
+            rows=journal.local_history(detail=True)
         except BridgeError:return '<p>Persistent operation journal unavailable.</p>'
     diagnostic='<p>Consistența structurală a jurnalului: '+("fără neconcordanțe detectate" if consistency.get("consistent") is True else "neconcordanțe sau stare neverificată")+'. Nu confirmă executarea operațiilor.</p>'
     if not rows:return diagnostic+'<p>Nu există operațiuni în istoric.</p>'
