@@ -223,6 +223,34 @@ def backup_info(target,ws,now):
     except (KeyError,AttributeError,TypeError,ValueError,OverflowError):fail("BACKUP_UNVERIFIED")
     return {"slug":target,"type":"full","protected":v["protected"],"date":date.astimezone(timezone.utc).isoformat()}
 
+def restore_backup_info(target,ws,now):
+    # Supervisor metadata only: no archive download, password or integrity claim.
+    raw=supervisor_data(ws("supervisor/api",{"endpoint":"/backups/"+target+"/info","method":"get"}))
+    prior=backup_info(target,lambda *_:raw,now)
+    if prior["protected"]:fail("PROTECTED_BACKUP")
+    size=raw.get("size_bytes")
+    core=raw.get("homeassistant")
+    local=raw.get("location_attributes")
+    if (type(size) is not int or not 0<size<=9007199254740991 or not identifier(core,VERSION)
+            or raw.get("homeassistant_exclude_database") is not False
+            or "location" not in raw or raw["location"] not in (None,".local")
+            or raw.get("locations") not in ([None],[".local"])
+            or not isinstance(local,dict) or set(local)!={".local"}
+            or not isinstance(local[".local"],dict)
+            or local[".local"].get("protected") is not False
+            or type(local[".local"].get("size_bytes")) is not int
+            or local[".local"]["size_bytes"]!=size):
+        fail("BACKUP_UNVERIFIED")
+    return {**prior,"size_bytes":size,"core_version":core,"local_only":True,"database_excluded":False}
+
+def inspect_restore(op,ws,now):
+    target=restore_backup_info(op["target"],ws,now)
+    recovery=restore_backup_info(op["recovery_backup"],ws,now)
+    date=datetime.fromisoformat(recovery["date"])
+    if date>now or now-date>timedelta(hours=24) or date<=datetime.fromisoformat(target["date"]):
+        fail("RECOVERY_BACKUP_REQUIRED")
+    return {"target":target,"recovery":recovery,"metadata_version":1}
+
 def marketplace_catalog(ws,*,with_summary=False):
     """Eligible native Marketplace projection; ambiguous IDs never writable."""
     data=ws("marketplace/repositories/list",{"categories":["integration"]})
@@ -351,12 +379,7 @@ def inspect(args,ws=_exchange,send=post,now=None,read=None):
         if action=="app_restart" and prior["state"]!="started":fail("STATE_UNAVAILABLE")
         return prior
     if action=="reload_integration":return integration_state(op["target"],ws)
-    if action=="restore_full":
-        target=backup_info(op["target"],ws,now); recovery=backup_info(op["recovery_backup"],ws,now)
-        if target["protected"]:fail("PROTECTED_BACKUP")
-        d=datetime.fromisoformat(recovery["date"])
-        if now-d>timedelta(hours=24) or d<datetime.fromisoformat(target["date"]):fail("RECOVERY_BACKUP_REQUIRED")
-        return {"target":target,"recovery":recovery}
+    if action=="restore_full":return inspect_restore(op,ws,now)
     v=send("config/core/check_config",{})
     if not isinstance(v,dict) or v.get("result")!="valid":fail("INVALID_CONFIGURATION")
     return "valid"
@@ -496,6 +519,9 @@ def dispatch(args,id,ws=_exchange,send=post,now=None,receipt=lambda value:None,p
         if prior is not None and observed["domain"]!=prior["domain"]:fail("WRITE_UNVERIFIED")
         return "done",observed
     if action=="restore_full":
+        # Recheck both exact metadata snapshots after the journal intent is saved.
+        # Old pending plans without this evidence must be prepared and approved anew.
+        if prior is None or inspect_restore(op,ws,now or datetime.now(timezone.utc))!=prior:fail("STATE_CHANGED")
         send("services/hassio/restore_full",{"slug":op["target"]},timeout=90)
         receipt({"accepted":True})
         return "uncertain",{"request_accepted":True,"restore_verified":False,"recovery_backup":op["recovery_backup"]}
