@@ -89,10 +89,21 @@ def number(v):
 def duration(v):
     if isinstance(v,str) and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d",v) and v!="00:00:00":return
     if number(v) and v==int(v) and 0<v<=86400:return
+    if isinstance(v,dict) and v and set(v)<={"hours","minutes","seconds"}:
+        limits={"hours":24,"minutes":59,"seconds":59}
+        factors={"hours":3600,"minutes":60,"seconds":1}
+        if all(type(x) is int and 0<=x<=limits[k] for k,x in v.items()) and 0<sum(factors[k]*x for k,x in v.items())<=86400:return
     invalid()
+
+def step_metadata(v,fields):
+    if not isinstance(v,dict) or any(k in v and type(v[k]) is not bool for k in fields):invalid()
+    return {k:x for k,x in v.items() if k not in fields}
 
 def action(v,depth=0):
     if not isinstance(v,dict) or depth>5:invalid()
+    # Disabled steps are validated in full, so enabling one never reveals a
+    # previously unvalidated action. Metadata remains in the original config.
+    v=step_metadata(v,("enabled","continue_on_error"))
     if "repeat" in v:
         keys(v,("repeat","alias"),("repeat",))
         if "alias" in v and not text(v["alias"]):invalid()
@@ -185,8 +196,23 @@ def time_pattern(v,kind):
     if "minutes" in v and not (type(v["minutes"]) is int and 0<=v["minutes"]<=59 or v["minutes"] in ("/5","/10","/15","/20","/30")):invalid()
     if "seconds" in v and not (type(v["seconds"]) is int and 0<=v["seconds"]<=59):invalid()
 
+def clause_entities(v):
+    values=v if isinstance(v,list) else [v]
+    return 1<=len(values)<=12 and all(entity(x) for x in values) and len(set(values))==len(values)
+
+def state_values(v,allow_null=False):
+    if v is None:return allow_null
+    values=v if isinstance(v,list) else [v]
+    return 1<=len(values)<=12 and all(isinstance(x,str) and STATE.fullmatch(x) for x in values) and len(set(values))==len(values)
+
+def numeric_limit(v):
+    return number(v) or entity(v) and v.split(".")[0] in ("sensor","number","input_number","zone")
+
+NUMERIC_ATTRIBUTES={"current_temperature","temperature","humidity","current_humidity","brightness","percentage","current_position","current","voltage","power","energy","battery_level"}
+
 def clause(v,kind,depth=0):
     if not isinstance(v,dict) or depth>5:invalid()
+    v=step_metadata(v,("enabled",))
     legacy="platform" if kind=="trigger" else kind
     if kind=="trigger" and v.get(kind,v.get(legacy))=="time_pattern":
         time_pattern(v,kind)
@@ -220,24 +246,29 @@ def clause(v,kind,depth=0):
         array(v["conditions"],lambda x:clause(x,"condition",depth+1),1)
         return
     legacy="platform" if kind=="trigger" else kind
-    keys(v,(legacy,kind,"entity_id","from","to","state","above","below","at","alias","id","for"))
+    keys(v,(legacy,kind,"entity_id","from","to","not_from","not_to","state","above","below","at","alias","id","for","match","attribute"))
     if "for" in v:
-        if kind!="trigger" or v.get(kind,v.get(legacy)) not in ("state","numeric_state"):invalid()
+        t=v.get(kind,v.get(legacy))
+        if not (t=="state" or kind=="trigger" and t=="numeric_state"):invalid()
         duration(v["for"])
     if any(k in v and not text(v[k]) for k in ("alias","id")):invalid()
-    if kind=="condition" and set(v)&{"from","to","at"} or kind=="trigger" and "state" in v:invalid()
+    if kind=="condition" and set(v)&{"from","to","not_from","not_to","at"} or kind=="trigger" and set(v)&{"state","match"}:invalid()
     if kind!=legacy and kind in v and legacy in v:invalid()
     t=v.get(kind,v.get(legacy))
     if t=="time" and kind=="trigger":
-        if not isinstance(v.get("at"),str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?",v["at"]) or set(v)&{"entity_id","from","to","above","below"}:invalid()
+        if not isinstance(v.get("at"),str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?",v["at"]) or set(v)&{"entity_id","from","to","not_from","not_to","above","below","attribute","match"}:invalid()
         return
-    if t not in ("state","numeric_state") or not entity(v.get("entity_id")) or "at" in v:invalid()
+    if t not in ("state","numeric_state") or not clause_entities(v.get("entity_id")) or "at" in v:invalid()
     if t=="state":
-        fields=("from","to") if kind=="trigger" else ("state",)
-        if set(v)&{"above","below"} or not any(k in v for k in fields) or any(k in v and (not isinstance(v[k],str) or not STATE.fullmatch(v[k])) for k in fields):invalid()
+        fields=("from","to","not_from","not_to") if kind=="trigger" else ("state",)
+        if set(v)&{"above","below","attribute"} or not any(k in v for k in fields) or any(k in v and not state_values(v[k],k in ("from","to")) for k in fields):invalid()
+        if {"from","not_from"}<=set(v) or {"to","not_to"}<=set(v):invalid()
+        if "match" in v and v["match"] not in ("all","any"):invalid()
     else:
-        if set(v)&{"from","to","state"} or not set(v)&{"above","below"} or any(k in v and not number(v[k]) for k in ("above","below")):invalid()
-        if "above" in v and "below" in v and v["above"]>=v["below"]:invalid()
+        if set(v)&{"from","to","not_from","not_to","state","match"} or not set(v)&{"above","below"} or any(k in v and not numeric_limit(v[k]) for k in ("above","below")):invalid()
+        if "attribute" in v and (not isinstance(v["attribute"],str) or v["attribute"] not in NUMERIC_ATTRIBUTES):invalid()
+        if "above" in v and "below" in v:
+            if number(v["above"]) and number(v["below"]) and v["above"]>=v["below"] or v["above"]==v["below"]:invalid()
 
 def array(v,fn,minimum=0):
     if not isinstance(v,list) or not minimum<=len(v)<=30:invalid()
@@ -269,13 +300,13 @@ def normalize(domain,id,value):
         if domain=="script" or v["id"]!=id:invalid()
         del v["id"]
     if domain=="automation":
-        keys(v,("alias","description","trigger","triggers","condition","conditions","action","actions","mode","initial_state"),("alias",))
+        keys(v,("alias","description","trigger","triggers","condition","conditions","action","actions","mode","initial_state","max","max_exceeded"),("alias",))
         array(paired(v,"trigger","triggers"),lambda x:clause(x,"trigger"),1)
         bounded_actions(paired(v,"action","actions"))
         if "condition" in v or "conditions" in v:array(paired(v,"condition","conditions"),lambda x:clause(x,"condition"))
         if "initial_state" in v and type(v["initial_state"]) is not bool:invalid()
     elif domain=="script":
-        keys(v,("alias","description","sequence","mode","icon"),("alias","sequence"))
+        keys(v,("alias","description","sequence","mode","icon","max","max_exceeded"),("alias","sequence"))
         bounded_actions(v["sequence"])
     else:
         keys(v,("name","entities","icon"),("name","entities"))
@@ -286,6 +317,8 @@ def normalize(domain,id,value):
     if "description" in v and v["description"]!="" and not text(v["description"],240):invalid()
     if "icon" in v and (not isinstance(v["icon"],str) or not re.fullmatch(r"mdi:[a-z0-9-]{1,80}",v["icon"])):invalid()
     if "mode" in v and v["mode"] not in ("single","restart","queued","parallel"):invalid()
+    if "max" in v and (v.get("mode") not in ("queued","parallel") or type(v["max"]) is not int or not 2<=v["max"]<=20):invalid()
+    if "max_exceeded" in v and v["max_exceeded"] not in ("debug","info","warning","error","critical","silent"):invalid()
     if len(json.dumps(v,ensure_ascii=False,allow_nan=False).encode())>6000:invalid()
     return v
 
