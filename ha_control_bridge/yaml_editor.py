@@ -69,12 +69,23 @@ def validate_document(data):
     except (UnicodeError,yaml.YAMLError,RecursionError):raise BridgeError("YAML_EDIT_UNSAFE") from None
 
 # Opaque-file scalar patching never emits the original document. Only
-# plain decimal or true/false scalars are writable, with exact inverse bytes.
+# plain decimal, true/false and narrowly typed quoted strings are writable,
+# with exact inverse bytes and no arbitrary string disclosure.
 PATCH_KEY=re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,119}\Z")
 PATCH_SCALAR=re.compile(r"-?(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,6})?\Z")
 def patch_key(k):
     return isinstance(k,str) and PATCH_KEY.fullmatch(k) and not SECRET.search(k) and not DANGEROUS.fullmatch(k) and k not in {"__proto__","constructor","prototype","<<"}
-def patch_tag(v):
+def patch_tag(v,path=()):
+    # Match the raw lexeme, including quote style, to preserve exact inverse.
+    # Only time and automation/script mode keys are allowed for string patches.
+    if isinstance(v,str) and len(v)>=2 and v[0] in ("'",'"') and v[-1]==v[0]:
+        inner=v[1:-1]
+        field=path[-1] if path else None
+        if field in ("at","before","after") and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?",inner):
+            return "tag:yaml.org,2002:str"
+        if field=="mode" and inner in ("single","restart","queued","parallel"):
+            return "tag:yaml.org,2002:str"
+        return None
     if not isinstance(v,str):return None
     if v in ("true","false"):return "tag:yaml.org,2002:bool"
     if PATCH_SCALAR.fullmatch(v):return "tag:yaml.org,2002:float" if "." in v else "tag:yaml.org,2002:int"
@@ -84,8 +95,8 @@ def valid_patch(p,receipt=False):
     if not isinstance(p,dict) or set(p)!=({"node_path","value","prior"} if receipt else {"node_path","value"}):return False
     path=p["node_path"]
     if not isinstance(path,list) or not 1<=len(path)<=12 or not all(patch_key(k) or type(k) is int and 0<=k<=999 for k in path):return False
-    tag=patch_tag(p["value"])
-    return tag is not None and (not receipt or patch_tag(p["prior"])==tag and p["prior"]!=p["value"])
+    tag=patch_tag(p["value"],path)
+    return tag is not None and (not receipt or patch_tag(p["prior"],path)==tag and p["prior"]!=p["value"] and (tag!="tag:yaml.org,2002:str" or p["prior"][0]==p["value"][0]))
 
 def scalar_patch(data,p):
     if not valid_patch(p):raise BridgeError("INVALID_ARGUMENTS")
@@ -105,10 +116,14 @@ def scalar_patch(data,p):
             else:
                 if not isinstance(node,yaml.SequenceNode) or node.tag!="tag:yaml.org,2002:seq" or k>=len(node.value):raise BridgeError("YAML_EDIT_UNSAFE")
                 node=node.value[k]
-        if not isinstance(node,yaml.ScalarNode) or node.style is not None:raise BridgeError("YAML_EDIT_UNSAFE")
+        if not isinstance(node,yaml.ScalarNode):raise BridgeError("YAML_EDIT_UNSAFE")
         start,end=node.start_mark.index,node.end_mark.index
         prior=raw[start:end]
-        if prior!=node.value or patch_tag(prior)!=node.tag or patch_tag(p["value"])!=node.tag:raise BridgeError("YAML_EDIT_UNSAFE")
+        path=p["node_path"]
+        if patch_tag(prior,path)!=node.tag or patch_tag(p["value"],path)!=node.tag:raise BridgeError("YAML_EDIT_UNSAFE")
+        if node.tag=="tag:yaml.org,2002:str":
+            if node.style not in ("'",'"') or prior!=node.style+node.value+node.style or p["value"][0]!=node.style:raise BridgeError("YAML_EDIT_UNSAFE")
+        elif node.style is not None or prior!=node.value:raise BridgeError("YAML_EDIT_UNSAFE")
         if prior==p["value"]:raise BridgeError("CONFIG_NO_CHANGE")
         desired=(raw[:start]+p["value"]+raw[end:]).encode("utf-8")
         if len(desired)>MAX_EDIT:raise BridgeError("YAML_EDIT_SIZE")
