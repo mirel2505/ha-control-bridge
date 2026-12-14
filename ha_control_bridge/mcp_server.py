@@ -139,7 +139,7 @@ def definitions(settings=None):
             base += [tool("bridge_yaml_read_exact","Read exact explicitly authorized or managed safe YAML file",{"path":{"type":"string"}},("path",))]
         if settings.get("yaml_write_files"):
             base += [
-                     write_tool("bridge_prepare_yaml_change","Prepare exact YAML replacement or one existing numeric/boolean scalar patch with hash and local approval",{"path":{"type":"string"},"sha256":{"type":"string"},"content":{"type":"string"},"patch":{"type":"object","properties":{"node_path":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"integer"}]},"minItems":1,"maxItems":12},"value":{"type":"string","maxLength":20}},"required":["node_path","value"],"additionalProperties":False}},("path","sha256")),
+                     write_tool("bridge_prepare_yaml_change","Prepare exact YAML replacement or one existing numeric/boolean or quoted time/mode scalar patch with hash and local approval",{"path":{"type":"string"},"sha256":{"type":"string"},"content":{"type":"string"},"patch":{"type":"object","properties":{"node_path":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"integer"}]},"minItems":1,"maxItems":12},"value":{"type":"string","maxLength":20}},"required":["node_path","value"],"additionalProperties":False}},("path","sha256")),
                      write_tool("bridge_prepare_yaml_restore","Prepare restoration of an exact path-bound YAML backup",{"backup_id":{"type":"string"}},("backup_id",))]
         if config_editor.enabled(settings):
             config_target={"domain":{"type":"string","enum":list(config_editor.DOMAINS)},"config_id":{"type":"string"}}
