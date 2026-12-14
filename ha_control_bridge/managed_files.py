@@ -53,6 +53,12 @@ def initialize_workspace(uid,gid,root=ROOT,backups=BACKUPS):
 def source_enabled(settings):
     return enabled(settings) and settings.get("source_file_lifecycle") is True and settings.get("config_writes") is True and settings.get("system_writes") is True
 
+def source_files_opt_in(settings):
+    return source_enabled(settings) and any(source_kind(p) for p in set(settings.get("yaml_write_files",()))&set(settings.get("yaml_raw_read_files",())))
+
+def source_read_eligible(settings,path):
+    return source_enabled(settings) and source_kind(path) is not None and path in settings.get("yaml_write_files",()) and path in settings.get("yaml_raw_read_files",())
+
 def authorize_source(settings,action,path,destination=None):
     kind=source_kind(path)
     other=source_kind(destination) if destination is not None else None
@@ -300,7 +306,13 @@ def mutate(root,op):
             replace_file(fd,name,op["prior"],op["content"].encode("utf-8"),op["path"])
         elif a=="create_directory":os.mkdir(name,0o755,dir_fd=fd)
         elif a=="delete_file":
-            if source_kind(op["path"]) in ("automation","script"):delete_blueprint(op["path"])
+            if source_kind(op["path"]) in ("automation","script"):
+                other,_=parent(root,op["path"])
+                try:
+                    a_stat,b_stat=os.fstat(fd),os.fstat(other)
+                    if (a_stat.st_dev,a_stat.st_ino)!=(b_stat.st_dev,b_stat.st_ino) or snapshot(other,name,path=op["path"])!=op["prior"]:raise BridgeError("STATE_CHANGED")
+                    delete_blueprint(op["path"])
+                finally:os.close(other)
             else:os.unlink(name,dir_fd=fd)
         elif a=="delete_directory":os.rmdir(name,dir_fd=fd)
         elif a in ("copy_file","rename_directory"):
