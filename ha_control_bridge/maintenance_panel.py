@@ -6,8 +6,8 @@ from bridge import BridgeError
 def render_maintenance(query,reader):
     requested=query.get("maintenance")
     if requested is None:return ""
-    if not isinstance(requested,list) or len(requested)!=1 or requested[0] not in ("backups","updates","apps"):
-        return '<p role="alert">Verificare nevalidă. Alege Backupuri, Actualizări sau Aplicații.</p>'
+    if not isinstance(requested,list) or len(requested)!=1 or requested[0] not in ("backups","updates","apps","backup_retention"):
+        return '<p role="alert">Verificare nevalidă. Alege Backupuri, Retenție, Actualizări sau Aplicații.</p>'
     category=requested[0]
     try:
         raw=reader(category)
@@ -46,6 +46,20 @@ def render_maintenance(query,reader):
             details='<p>Progres neverificat: <strong>'+count(progress["unverified"])+'</strong></p>'
             note="Starea raportată de entitățile update nu confirmă instalarea unei versiuni."
             title="Actualizări"
+        elif category=="backup_retention":
+            if result["deletion_verified"] is not False or type(result["automatic_backups_configured"]) is not bool or int(total)>100:raise ValueError()
+            keys=("inherits_global","custom_limited","custom_unlimited","unverified")
+            if set(counts)!=set(keys) or sum(int(count(counts[k])) for k in keys)!=int(total):raise ValueError()
+            policy=result["global_retention"]
+            if set(policy)!={"copies","days"}:raise ValueError()
+            def bound(v):
+                if v is None:return "Fără limită"
+                if type(v) is not int or not 1<=v<=2147483647:raise ValueError()
+                return str(v)
+            output=number("Politică globală",counts["inherits_global"])+number("Limite proprii",counts["custom_limited"])+number("Fără limite proprii",counts["custom_unlimited"])+number("Neverificate",counts["unverified"])
+            details='<p>Limite globale: <strong>'+bound(policy["copies"])+'</strong> copii · <strong>'+bound(policy["days"])+'</strong> zile</p><p>Backup automat configurat: <strong>'+("Da" if result["automatic_backups_configured"] else "Nu")+'</strong></p>'
+            note="Politica este doar citită. Nu se confirmă ștergerea, integritatea sau restaurarea backupurilor."
+            title="Retenție · destinații selectate"
         else:
             if result["health_verified"] is not False or result["operation_verified"] is not False:raise ValueError()
             keys=("started","stopped","transitioning","error","unverified")
