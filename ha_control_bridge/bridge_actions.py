@@ -173,6 +173,10 @@ class Plans:
     def prepare_yaml(self,settings,args,restore=False):
         import yaml_editor
         op=(yaml_editor.restore_operation if restore else yaml_editor.operation)(settings,args)
+        if restore:
+            with self.lock:
+                yaml_editor.verify_retained_restore(args["backup_id"],op,self.system_journal)
+                return self._save(op)
         return self._save(op)
     def prepare_managed(self,settings,args,restore=False):
         import managed_files
