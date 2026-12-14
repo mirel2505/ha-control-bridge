@@ -8,7 +8,7 @@ from bridge import BridgeError
 from extended_read import safe_text, REDACTED, SECRET, ATTR_KEYS
 from helper_operations import pairs
 
-FIELDS={"title","name","heading","icon","entity","primary","secondary","icon_color","layout","fill_container","multiline_secondary","columns","square"}
+FIELDS={"title","name","heading","icon","entity","primary","secondary","icon_color","layout","fill_container","multiline_secondary","columns","square","tap_action"}
 MUSHROOM={"custom:mushroom-template-card","custom:mushroom-legacy-template-card","custom:mushroom-entity-card","custom:mushroom-light-card","custom:mushroom-climate-card","custom:mushroom-number-card","custom:mushroom-fan-card","custom:mushroom-cover-card","custom:mushroom-select-card"}
 TEMPLATE_CARDS={"custom:mushroom-template-card","custom:mushroom-legacy-template-card"}
 ENTITY=re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}\Z")
@@ -58,7 +58,11 @@ def inverse_order(order):
     for position,original in enumerate(order):inverse[original]=position
     return inverse
 
+def safe_tap(v):
+    return isinstance(v,dict) and set(v)=={"action"} and isinstance(v["action"],str) and v["action"] in ("more-info","none")
+
 def value_valid(field,v):
+    if field=="tap_action":return safe_tap(v)
     if field in ("title","name","heading"):return text(v)
     if field in ("primary","secondary"):return text(v) or template(v)
     if field=="icon":return isinstance(v,str) and re.fullmatch(r"mdi:[a-z0-9-]{1,80}",v) is not None
@@ -85,6 +89,8 @@ CARD_FIELDS={
 }
 CARD_BOOLEANS={"show_entity_picture","hide_state","vertical","state_color","fill_container","multiline_secondary","show_header_toggle","square"}
 CARD_CONTAINERS={"vertical-stack","horizontal-stack","grid"}
+TAP_CARDS={"tile","entity","sensor"}|MUSHROOM
+for kind in TAP_CARDS & CARD_FIELDS.keys():CARD_FIELDS[kind].add("tap_action")
 CARD_LISTS={"entities","glance","history-graph"}
 
 def card_plain(v):
@@ -92,8 +98,9 @@ def card_plain(v):
 
 def card_row_valid(row,kind):
     if entity(row):return True
-    allowed={"entity","name","icon"} if kind!="history-graph" else {"entity","name","color"}
+    allowed={"entity","name","icon","tap_action"} if kind!="history-graph" else {"entity","name","color"}
     if not isinstance(row,dict) or set(row)-allowed or not entity(row.get("entity")):return False
+    if "tap_action" in row and not safe_tap(row["tap_action"]):return False
     if "name" in row and not card_plain(row["name"]):return False
     if "icon" in row and not value_valid("icon",row["icon"]):return False
     if "color" in row and (not isinstance(row["color"],str) or not re.fullmatch(r"(?:#[0-9a-fA-F]{6}|[a-zA-Z]{1,24})",row["color"])):return False
@@ -118,6 +125,7 @@ def card_valid(card,depth=0):
     elif kind=="custom:mushroom-template-card":
         if "primary" not in card:return False
     elif "entity" not in card:return False
+    if "tap_action" in card and (kind not in TAP_CARDS or not entity(card.get("entity"))):return False
     for k,v in card.items():
         if k in ("type","cards","entities"):continue
         if k in ("min","max","min_y_axis","max_y_axis"):
@@ -226,6 +234,7 @@ def node(raw,path):
     if field=="entity" and card not in MUSHROOM|{"entity","sensor","tile"}:fail()
     if field in ("columns","square") and card!="grid":fail()
     if field=="heading" and card!="heading":fail()
+    if field=="tap_action" and (card not in TAP_CARDS or not entity(current.get("entity"))):fail("DASHBOARD_FIELD_UNSUPPORTED")
     return current
 def array_at(raw,path):
     current=parent_node(raw,path[:-1])
