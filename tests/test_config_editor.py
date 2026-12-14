@@ -210,3 +210,31 @@ class NativeConfigOptionsTests(ConfigEditor):
             with self.assertRaises(BridgeError):c.normalize("automation","demo",{**AUTO,"triggers":[tr]})
         for config in ({**AUTO,"mode":"single","max":2},{**AUTO,"mode":"queued","max":True},{**AUTO,"mode":"parallel","max":21},{**AUTO,"max_exceeded":"unknown"}):
             with self.assertRaises(BridgeError):c.normalize("automation","demo",config)
+
+class BlueprintInstanceTests(ConfigEditor):
+    def io(self,domain,id,method="GET",value=None):
+        if method=="VALIDATE_BLUEPRINT":
+            return c.record_digest({"instance":value,"revision":getattr(self,"template_revision",1)})
+        return super().io(domain,id,method,value)
+    def test_create_update_delete_and_restore_instance(self):
+        value={"alias":"Fixture","use_blueprint":{"path":"owner/demo.yaml","input":{"source":"sensor.a","targets":["light.a"],"threshold":2.5,"enabled":True}}}
+        first=self.execute(self.plan("automation","create",value))
+        self.assertEqual(first["configuration"],value)
+        desired={**value,"use_blueprint":{**value["use_blueprint"],"input":{**value["use_blueprint"]["input"],"threshold":3}}}
+        second=self.execute(self.plan("automation","update",desired))
+        self.assertEqual(self.restore(second["backup_id"])["configuration"],value)
+        removed=self.execute(self.plan("automation","delete"))
+        self.assertIsNone(removed["configuration"])
+        self.assertEqual(self.restore(removed["backup_id"])["configuration"],value)
+    def test_expansion_change_rejects_before_write(self):
+        value={"alias":"Fixture","use_blueprint":{"path":"owner/demo.yaml","input":{"source":"sensor.a"}}}
+        plan=self.plan("automation","create",value)
+        self.template_revision=2
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):self.execute(plan)
+        self.assertFalse(any(method=="POST" for _,_,method in self.calls))
+    def test_no_template_switch_or_untyped_input(self):
+        value={"alias":"Fixture","use_blueprint":{"path":"owner/demo.yaml","input":{"source":"sensor.a"}}}
+        self.execute(self.plan("automation","create",value))
+        with self.assertRaises(BridgeError):self.plan("automation","update",{**value,"use_blueprint":{"path":"owner/other.yaml","input":{}}})
+        for x in ("free text",{"nested":True},["sensor.a","sensor.a"]):
+            with self.assertRaises(BridgeError):c.normalize("automation","demo",{**value,"use_blueprint":{"path":"owner/demo.yaml","input":{"source":x}}})
