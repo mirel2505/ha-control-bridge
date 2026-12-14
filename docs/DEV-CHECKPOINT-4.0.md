@@ -25,3 +25,6 @@ One card insertion or deletion per plan in an existing cards array (including ne
 
 ## B7a — exact card replacement and bounded nested layouts
 Hash-bound replace_card at same index, same count, requires complete old and new supported card and stores old object for inverse. Nested vertical-stack/horizontal-stack/grid and entities string-list cards supported through exact recursive schema, max depth 3, 8 children/container, 12 unique entity references, existing 600-character ASCII serialized bound. Reject unknown child/action fields and lossy backup; preserve all opaque siblings. No arbitrary CSS/JS, no claim of native frontend validation. Python tests staged, not run.
+
+## B7b — typed Browser Mod popup content path
+Dashboard scalar/structural patch paths accept virtual popup hop after an indexed card. Only existing tap_action.action=fire-dom-event and browser_mod.service=browser_mod.popup with object data.content/type qualify. Allows bounded existing scalar edits and eligible card-array operations inside popup content, retains entire opaque action/CSS/other fields and original hash/approval/rollback. No arbitrary object traversal, service rewrites, CSS/JS editing or alternative Browser Mod syntaxes. Discovery of popup content paths through read projection still pending. Python tests staged, not run.

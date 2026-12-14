@@ -183,3 +183,26 @@ class DashboardPatchTests(unittest.TestCase):
         for card in (nested,{"type":"grid","cards":[]},{"type":"entities","entities":["sensor.demo","sensor.demo"]},{"type":"entities","entities":[{"entity":"sensor.demo","tap_action":{"action":"toggle"}}]},{"type":"vertical-stack","cards":[{"type":"custom:unknown"}]}):
             op={**self.op(),"configuration":json.dumps({"expected_sha256":"a"*64,"edits":[{"path":path,"index":0,"replace_card":card}]})}
             with self.assertRaises(BridgeError):s.parse(op)
+
+    def test_browser_mod_popup_virtual_hop_preserves_action_and_opaque_fields(self):
+        state,ws,writes=self.fixture()
+        root=state[0]["views"][0]["cards"][0]["tap_action"]["browser_mod"]["data"]
+        root["content"]={"type":"vertical-stack","cards":[{"type":"custom:mushroom-template-card","primary":"Old popup","card_mod":{"style":"synthetic-private"}}]}
+        original=copy.deepcopy(state[0])
+        path=["views",0,"cards",0,"popup","cards",0,"primary"]
+        op={**self.op(),"configuration":json.dumps({"edits":[{"path":path,"value":"New popup"}]})}
+        prior=s.inspect(op,ws=ws)
+        self.assertNotIn("synthetic-private",json.dumps(prior))
+        stage,obs=s.dispatch(op,ID,ws,prior=prior)
+        self.assertEqual(stage,"done")
+        original["views"][0]["cards"][0]["tap_action"]["browser_mod"]["data"]["content"]["cards"][0]["primary"]="New popup"
+        self.assertEqual(state[0],original)
+        root=state[0]["views"][0]["cards"][0]["tap_action"]["browser_mod"]
+        root["service"]="browser_mod.close_popup"
+        with self.assertRaisesRegex(BridgeError,"DASHBOARD_PATH_UNVERIFIED"):s.inspect(op,ws=ws)
+        self.assertEqual(len(writes),1)
+
+    def test_virtual_popup_rejects_non_card_hops_and_arbitrary_object_paths(self):
+        for path in (["views",0,"popup","title"],["views",0,"cards",0,"popup","popup","title"],["views",0,"cards",0,"tap_action","title"],["views",0,"cards",0,"popup","service"]):
+            op={**self.op(),"configuration":json.dumps({"edits":[{"path":path,"value":"No"}]})}
+            with self.assertRaises(BridgeError):s.parse(op)

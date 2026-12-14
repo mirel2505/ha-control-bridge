@@ -25,19 +25,30 @@ def template(v):
     if fn=="state_attr":return arg in ATTR_KEYS and not SECRET.search(arg)
     if fn=="is_state":return arg is not None and not SECRET.search(arg)
     return arg is None
+# "popup" is a virtual, typed hop: only an existing Browser Mod popup
+# content card, never an arbitrary object path or writable action/service.
+def parent_path_valid(path):
+    if not isinstance(path,list) or len(path)>14:return False
+    if not path:return True
+    if len(path)<2 or path[0]!="views":return False
+    i=0
+    while i<len(path):
+        token=path[i]
+        if token=="popup":
+            if i==0 or path[i-2]!="cards":return False
+            i+=1
+            continue
+        if token not in (("views",) if i==0 else ("cards","sections","badges")) or i+1>=len(path) or type(path[i+1]) is not int or not 0<=path[i+1]<=999:return False
+        i+=2
+    return True
+
 def path_valid(path):
-    if not isinstance(path,list) or not 3<=len(path)<=11 or len(path)%2!=1 or path[0]!="views" or not isinstance(path[-1],str) or path[-1] not in FIELDS:fail()
-    for i in range(0,len(path)-1,2):
-        if (i and path[i] not in ("cards","sections","badges")) or type(path[i+1]) is not int or not 0<=path[i+1]<=999:fail()
+    if not isinstance(path,list) or not 3<=len(path)<=15 or not isinstance(path[-1],str) or path[-1] not in FIELDS or not parent_path_valid(path[:-1]):fail()
     return path
-# A structural reorder moves entire existing elements without reading their
-# opaque content into the plan. No insertion, deletion or new code is allowed.
+
 def array_path_valid(path):
     if path==["views"]:return True
-    if not isinstance(path,list) or not 3<=len(path)<=11 or len(path)%2!=1 or path[0]!="views" or path[-1] not in ("cards","sections","badges"):return False
-    for i in range(0,len(path)-1,2):
-        if (i and path[i] not in ("cards","sections","badges")) or type(path[i+1]) is not int or not 0<=path[i+1]<=999:return False
-    return True
+    return isinstance(path,list) and 3<=len(path)<=15 and path[-1] in ("cards","sections","badges") and parent_path_valid(path[:-1])
 
 def order_valid(order):
     return isinstance(order,list) and 2<=len(order)<=100 and all(type(i) is int for i in order) and sorted(order)==list(range(len(order))) and order!=list(range(len(order)))
@@ -151,12 +162,33 @@ def digest(value):
     except (TypeError,ValueError,RecursionError):fail("INVALID_UPSTREAM_RESPONSE")
     if len(raw)>1000000:fail("RESPONSE_TOO_LARGE")
     return hashlib.sha256(raw).hexdigest()
-def node(raw,path):
+def popup_content(card):
+    tap=card.get("tap_action") if isinstance(card,dict) else None
+    if not isinstance(tap,dict) or tap.get("action")!="fire-dom-event":fail("DASHBOARD_PATH_UNVERIFIED")
+    browser=tap.get("browser_mod")
+    if not isinstance(browser,dict) or browser.get("service")!="browser_mod.popup":fail("DASHBOARD_PATH_UNVERIFIED")
+    data=browser.get("data")
+    content=data.get("content") if isinstance(data,dict) else None
+    if not isinstance(content,dict) or not isinstance(content.get("type"),str):fail("DASHBOARD_PATH_UNVERIFIED")
+    return content
+
+def parent_node(raw,path):
+    if not parent_path_valid(path):fail("DASHBOARD_PATH_UNVERIFIED")
     current=raw
-    for i in range(0,len(path)-1,2):
-        if not isinstance(current,dict) or not isinstance(current.get(path[i]),list) or path[i+1]>=len(current[path[i]]):fail("DASHBOARD_PATH_UNVERIFIED")
-        current=current[path[i]][path[i+1]]
+    i=0
+    while i<len(path):
+        if path[i]=="popup":
+            current=popup_content(current)
+            i+=1
+        else:
+            if not isinstance(current,dict) or not isinstance(current.get(path[i]),list) or path[i+1]>=len(current[path[i]]):fail("DASHBOARD_PATH_UNVERIFIED")
+            current=current[path[i]][path[i+1]]
+            i+=2
     if not isinstance(current,dict):fail("DASHBOARD_PATH_UNVERIFIED")
+    return current
+
+def node(raw,path):
+    current=parent_node(raw,path[:-1])
     field=path[-1];card=current.get("type")
     if not isinstance(card,str):card=None
     if field in ("primary","secondary") and card not in TEMPLATE_CARDS:fail()
@@ -166,11 +198,8 @@ def node(raw,path):
     if field=="heading" and card!="heading":fail()
     return current
 def array_at(raw,path):
-    current=raw
-    for i in range(0,len(path)-1,2):
-        if not isinstance(current,dict) or not isinstance(current.get(path[i]),list) or path[i+1]>=len(current[path[i]]):fail("DASHBOARD_PATH_UNVERIFIED")
-        current=current[path[i]][path[i+1]]
-    if not isinstance(current,dict) or not isinstance(current.get(path[-1]),list):fail("DASHBOARD_PATH_UNVERIFIED")
+    current=parent_node(raw,path[:-1])
+    if not isinstance(current.get(path[-1]),list):fail("DASHBOARD_PATH_UNVERIFIED")
     items=current[path[-1]]
     if not all(isinstance(item,dict) for item in items):fail("DASHBOARD_FIELD_UNSUPPORTED")
     return items
