@@ -330,7 +330,7 @@ def operation(settings,args,io=request):
     if (a=="create")!=(prior is None):raise BridgeError("CONFIG_CONFLICT")
     if domain=="supervisor_app_options" and (metadata_editor.app_schema(prior)!=metadata_editor.app_schema(desired)):invalid()
     if prior==desired:raise BridgeError("CONFIG_NO_CHANGE")
-    if domain in ("entity_registry","device_registry") and desired.get("area_id") is not None and desired.get("area_id")!=prior.get("area_id"):
+    if domain in metadata_editor.RELATIONSHIPS or domain in ("entity_registry","device_registry") and desired.get("area_id") is not None and desired.get("area_id")!=prior.get("area_id"):
         io(domain,id,"VALIDATE_REFERENCES",desired)
     return {"kind":"configuration","domain":domain,"config_id":id,"action":a,"prior":prior,"desired":desired}
 

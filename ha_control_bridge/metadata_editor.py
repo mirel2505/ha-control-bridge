@@ -18,6 +18,14 @@ RULES={
  "label_registry":("label_id","config/label_registry/list","config/label_registry/update",{"name":"text","icon":"nullable_icon"}),
  "integration":("entry_id","config_entries/get_single","config_entries/update",{"title":"text","pref_disable_new_entities":"bool","pref_disable_polling":"bool"}),
 }
+# Separate exact relationship adapters preserve the old metadata contracts
+# and old backups. Only these fields are changed, never registry identifiers.
+RELATIONSHIPS=("entity_links","device_links","area_links")
+RULES.update({
+ "entity_links":("entity_id","config/entity_registry/get","config/entity_registry/update",{"labels":"labels","aliases":"entity_aliases","hidden_by":"disabled"}),
+ "device_links":("device_id","config/device_registry/list","config/device_registry/update",{"labels":"labels"}),
+ "area_links":("area_id","config/area_registry/list","config/area_registry/update",{"labels":"labels","aliases":"aliases","floor_id":"nullable_id"}),
+})
 APP_FIELDS=("auto_update","boot","ingress_panel","watchdog")
 DOMAINS=("dashboard",*RULES,"supervisor_app","supervisor_app_options")
 SAFE_LEVELS=frozenset(("info","notice","warning","warn","error","critical","fatal"))
@@ -31,7 +39,7 @@ def keys(v,allowed,required=()):
     if not isinstance(v,dict) or set(v)-set(allowed) or not set(required)<=set(v):invalid()
 def target(domain,id):
     if domain not in DOMAINS or not isinstance(id,str) or SECRET.search(id):invalid()
-    if domain=="entity_registry":
+    if domain in ("entity_registry","entity_links"):
         if not entity(id):invalid()
     elif domain=="integration":
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",id):invalid()
@@ -70,7 +78,10 @@ def field(kind,v):
         return v is None or field(kind[9:],v)
     if kind=="text":return text(v)
     if kind=="icon":return icon(v)
-    if kind=="id":return isinstance(v,str) and ID.fullmatch(v) is not None
+    if kind=="id":return isinstance(v,str) and ID.fullmatch(v) is not None and not SECRET.search(v)
+    if kind=="labels":return isinstance(v,list) and len(v)<=40 and all(field("id",x) for x in v) and len(set(v))==len(v)
+    if kind in ("aliases","entity_aliases"):
+        return isinstance(v,list) and len(v)<=30 and all((x is None and kind=="entity_aliases") or (text(x) and x==x.strip()) for x in v) and len(set(v))==len(v)
     if kind=="level":return type(v) is int and -100<=v<=100
     if kind=="bool":return type(v) is bool
     if kind=="disabled":return v is None or v=="user"
@@ -141,7 +152,11 @@ def normalize(domain,id,value):
         keys(value,fields,fields)
         if any(not field(kind,value[k]) for k,kind in fields.items()):invalid()
     if len(json.dumps(value,ensure_ascii=False,allow_nan=False).encode())>6000:invalid()
-    return copy.deepcopy(value)
+    result=copy.deepcopy(value)
+    if domain in RELATIONSHIPS:
+        for k in ("labels","aliases"):
+            if k in result:result[k]=sorted(result[k],key=lambda x:(x is not None,x or ""))
+    return result
 
 def response_data(v):
     if not isinstance(v,dict) or v.get("result")=="error":raise BridgeError("ADMIN_READ_FAILED")
@@ -192,12 +207,12 @@ def inspect(domain,id,ws):
         if not raw["ingress"] and state["ingress_panel"] not in (False,None):invalid()
         return state,{"boot_config":raw["boot_config"],"ingress":raw["ingress"]}
     key,read,_,fields=RULES[domain]
-    single=domain in ("entity_registry","integration")
+    single=domain in ("entity_registry","entity_links","integration")
     raw=ws(read,{key:id} if single else {})
     if domain=="integration":raw=raw.get("config_entry") if isinstance(raw,dict) else None
     if not single:
         if not isinstance(raw,list):invalid()
-        matches=[x for x in raw if isinstance(x,dict) and x.get("id" if domain=="device_registry" else key)==id]
+        matches=[x for x in raw if isinstance(x,dict) and x.get("id" if domain in ("device_registry","device_links") else key)==id]
         if len(matches)!=1:invalid()
         raw=matches[0]
     elif not isinstance(raw,dict) or raw.get(key)!=id:invalid()
@@ -214,6 +229,14 @@ def validate_references(domain,desired,ws=_exchange):
         rows=ws("config/area_registry/list",{})
         if not isinstance(rows,list) or len(rows)>50000 or sum(isinstance(row,dict) and row.get("area_id")==area for row in rows)!=1:
             raise BridgeError("REGISTRY_ID_UNVERIFIED")
+    if domain in RELATIONSHIPS:
+        labels=desired["labels"]
+        if labels:
+            rows=ws("config/label_registry/list",{})
+            if not isinstance(rows,list) or len(rows)>50000 or any(sum(isinstance(row,dict) and row.get("label_id")==label for row in rows)!=1 for label in labels):raise BridgeError("REGISTRY_ID_UNVERIFIED")
+        if domain=="area_links" and desired["floor_id"] is not None:
+            rows=ws("config/floor_registry/list",{})
+            if not isinstance(rows,list) or len(rows)>50000 or sum(isinstance(row,dict) and row.get("floor_id")==desired["floor_id"] for row in rows)!=1:raise BridgeError("REGISTRY_ID_UNVERIFIED")
 
 def update(domain,id,prior,desired,ws=_exchange):
     old=normalize(domain,id,prior);new=normalize(domain,id,desired)
@@ -222,6 +245,7 @@ def update(domain,id,prior,desired,ws=_exchange):
     if old==new:raise BridgeError("CONFIG_NO_CHANGE")
     if domain in ("entity_registry","device_registry") and old.get("area_id")!=new.get("area_id"):
         validate_references(domain,new,ws)
+    if domain in RELATIONSHIPS:validate_references(domain,new,ws)
     if domain=="dashboard":
         ws("lovelace/config/save",{"url_path":None if id=="default" else id,"config":new})
     elif domain=="supervisor_app_options":
