@@ -189,3 +189,24 @@ class TimePatternTests(unittest.TestCase):
     def test_refuses_unbounded_or_ambiguous_time_patterns(self):
         for extra in ({"seconds":1},{"minutes":"*"},{"minutes":"/1"},{"minutes":"/2"},{"minutes":"/0"},{"hours":24},{"hours":True},{"minutes":60},{"minutes":False},{"minutes":"/5","seconds":"*"},{"minutes":"/5","platform":"time_pattern"},{"minutes":"/5","event_type":"custom"}):
             with self.assertRaises(BridgeError):c.normalize("automation","demo",{**AUTO,"triggers":[{"trigger":"time_pattern",**extra}]})
+
+class NativeConfigOptionsTests(ConfigEditor):
+    def test_exact_native_options_and_restore(self):
+        old={**AUTO,"mode":"queued","max":4,"max_exceeded":"warning",
+             "triggers":[{"trigger":"state","entity_id":["binary_sensor.a","binary_sensor.b"],"from":["off","unknown"],"to":"on","enabled":True,"for":{"minutes":2}}],
+             "conditions":[{"condition":"state","entity_id":["binary_sensor.c","binary_sensor.d"],"state":["on","unknown"],"match":"any","for":{"seconds":30},"enabled":False},
+                           {"condition":"numeric_state","entity_id":["sensor.a","sensor.b"],"above":"input_number.low","below":30,"attribute":"temperature"}],
+             "actions":[{"delay":{"seconds":5},"enabled":False},{"action":"light.turn_on","target":{"entity_id":"light.demo"},"continue_on_error":True}]}
+        new={**old,"max":5}
+        self.execute(self.plan("automation","create",old))
+        done=self.execute(self.plan("automation","update",new))
+        self.assertEqual(done["configuration"],new)
+        self.assertEqual(self.restore(done["backup_id"])["configuration"],old)
+    def test_disabled_steps_are_still_validated(self):
+        for sequence in ([{"delay":{"minutes":True}}],[{"delay":{"hours":24,"seconds":1}}],[{"delay":5,"enabled":"false"}],[{"delay":5,"continue_on_error":1}],[{"action":"shell_command.run","target":{"entity_id":"switch.fixture"},"enabled":False}]):
+            with self.assertRaises(BridgeError):c.normalize("script","demo",{"alias":"Fixture","sequence":sequence})
+    def test_clause_and_mode_bounds(self):
+        for tr in ({"trigger":"state","entity_id":["sensor.a","sensor.a"],"to":"on"},{"trigger":"state","entity_id":["sensor.a"],"from":"off","not_from":"on"},{"trigger":"state","entity_id":"sensor.a","to":["on","on"]},{"trigger":"numeric_state","entity_id":"sensor.a","above":"input_text.demo"},{"trigger":"numeric_state","entity_id":"sensor.a","above":5,"attribute":"password"},{"trigger":"time","at":"06:00","match":"any"}):
+            with self.assertRaises(BridgeError):c.normalize("automation","demo",{**AUTO,"triggers":[tr]})
+        for config in ({**AUTO,"mode":"single","max":2},{**AUTO,"mode":"queued","max":True},{**AUTO,"mode":"parallel","max":21},{**AUTO,"max_exceeded":"unknown"}):
+            with self.assertRaises(BridgeError):c.normalize("automation","demo",config)
