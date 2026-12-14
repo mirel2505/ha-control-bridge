@@ -50,7 +50,7 @@ def update_details(state,attrs):
         return "unverified","unverified","unverified"
     v=attrs.get("in_progress")
     pct=attrs.get("update_percentage")
-    valid_pct=pct is None or type(pct) in (int,float) and math.isfinite(pct) and 0<=pct<=100
+    valid_pct=pct is None or type(pct) in (int,float) and 0<=pct<=100
     if not valid_pct:progress="unverified"
     elif v is True:progress="active"
     elif v is False:progress="inactive" if pct is None else "unverified"
