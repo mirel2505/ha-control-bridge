@@ -132,7 +132,12 @@ def supervisor_system_request(parameters,token=None,opener=None):
     if endpoint=="/backups/new/partial":
         from backup_operations import config as backup_selection, PLAN
         data=parameters.get("data")
-        if parameters.get("timeout")!=90 or not isinstance(data,dict) or set(data)!={"name","homeassistant","addons","folders","background","location"} or data["background"] is not False or data["location"]!=[None] or not isinstance(data["name"],str) or not data["name"].startswith("HA Control ") or not PLAN.fullmatch(data["name"][11:]):raise BridgeError("OPERATION_NOT_ALLOWED")
+        fields={"name","homeassistant","addons","folders","background","location"}
+        if not isinstance(data,dict) or type(data.get("homeassistant")) is not bool:raise BridgeError("OPERATION_NOT_ALLOWED")
+        if data["homeassistant"]:
+            fields.add("homeassistant_exclude_database")
+            if data.get("homeassistant_exclude_database") is not False:raise BridgeError("OPERATION_NOT_ALLOWED")
+        if parameters.get("timeout")!=90 or set(data)!=fields or data["background"] is not False or data["location"]!=[None] or not isinstance(data["name"],str) or not data["name"].startswith("HA Control ") or not PLAN.fullmatch(data["name"][11:]):raise BridgeError("OPERATION_NOT_ALLOWED")
         selection=backup_selection({"configuration":json.dumps({"homeassistant":data["homeassistant"],"apps":data["addons"],"folders":data["folders"]})})
         if selection["apps"]!=data["addons"] or selection["folders"]!=data["folders"]:raise BridgeError("OPERATION_NOT_ALLOWED")
         return _supervisor_native(endpoint,"POST",token,opener,data,90)

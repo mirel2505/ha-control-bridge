@@ -806,7 +806,13 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if dataset in SUPERVISOR:
         data=response_data(ws("supervisor/api",{"endpoint":SUPERVISOR[dataset],"method":"get"}))
         if dataset!="apps":
-            return {"dataset":dataset,"result":projection(data,SUPERVISOR_FIELDS)}
+            result=projection(data,SUPERVISOR_FIELDS)
+            if dataset=="supervisor":
+                # These are native reported system flags, not a health probe.
+                for field in ("healthy","supported"):
+                    value=data.get(field)
+                    result[field]=value if type(value) is bool else None
+            return {"dataset":dataset,"result":result}
         data=data.get("addons")
     else:
         data=ws(ADMIN_COMMANDS[dataset],{})
