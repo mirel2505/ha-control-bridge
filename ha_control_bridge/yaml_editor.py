@@ -318,6 +318,45 @@ def load_backup(backups,id):
     except (OSError,ValueError,TypeError):raise BridgeError("BACKUP_INVALID") from None
     return backup
 
+def verified_yaml_observation(id,op,observed):
+    if not isinstance(id,str) or not BACKUP_ID.fullmatch(id) or not isinstance(op,dict) or op.get("kind")!="yaml":
+        return False
+    desired=op.get("desired_hash")
+    if not isinstance(desired,str) or not HASH.fullmatch(desired) or desired==op.get("prior_hash"):
+        return False
+    return (isinstance(observed,dict) and set(observed)=={"sha256","backup_id","configuration_valid","reload_required"}
+            and observed["sha256"]==desired and observed["backup_id"]==id
+            and observed["configuration_valid"] is True and observed["reload_required"] is True)
+
+def verify_retained_restore(id,inverse,journal):
+    # Older backups may outlive the journal. Missing/archived records are not
+    # positive evidence: retain the legacy hash/inverse checks and Worker owner
+    # binding, but never override contradictory retained execution evidence.
+    if journal is None:return
+    try:record=journal.status(id)
+    except BridgeError as exc:
+        if str(exc) in ("PLAN_NOT_FOUND","PLAN_ARCHIVED"):return
+        raise
+    original=record.get("operation")
+    if (record.get("id")!=id or record.get("stage")!="done"
+            or not verified_yaml_observation(id,original,record.get("observed"))
+            or original.get("path")!=inverse.get("path")
+            or original.get("prior_hash")!=inverse.get("desired_hash")
+            or original.get("desired_hash")!=inverse.get("prior_hash")
+            or ("patch" in original)!=("patch" in inverse)):
+        raise BridgeError("BACKUP_INVALID")
+    if "patch" in original:
+        patch=original["patch"]
+        if not valid_patch(patch,True) or inverse.get("patch")!={"node_path":patch["node_path"],"prior":patch["value"],"value":patch["prior"]}:
+            raise BridgeError("BACKUP_INVALID")
+
+def final_backup_check(backups,id,op):
+    try:
+        if load_backup(backups,id)!=backup_record(op):raise BridgeError("BACKUP_INVALID")
+    except (OSError,ValueError,TypeError,BridgeError):
+        # The file may already be changed. Do not retry or report success.
+        raise BridgeError("WRITE_UNVERIFIED") from None
+
 def restore_operation(settings,args,root=ROOT,backups=BACKUPS):
     if not isinstance(args,dict) or set(args)!={"backup_id"}:raise BridgeError("INVALID_ARGUMENTS")
     backup=load_backup(backups,args["backup_id"])
@@ -377,6 +416,7 @@ def apply_patch(settings,op,id,root,backups,check):
             restored=check() is True and digest(open_yaml(root,op["path"]))==op["prior_hash"]
         except (OSError,BridgeError):restored=False
         raise BridgeError("YAML_ROLLED_BACK" if restored else "YAML_ROLLBACK_UNVERIFIED")
+    final_backup_check(backups,id,op)
     if digest(open_yaml(root,op["path"]))!=op["desired_hash"]:raise BridgeError("WRITE_UNVERIFIED")
     return {"sha256":op["desired_hash"],"backup_id":id,"configuration_valid":True,"reload_required":True}
 
@@ -403,5 +443,6 @@ def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
             restored=check() is True and digest(open_yaml(root,op["path"]))==op["prior_hash"]
         except (OSError,BridgeError):restored=False
         raise BridgeError("YAML_ROLLED_BACK" if restored else "YAML_ROLLBACK_UNVERIFIED")
+    final_backup_check(backups,id,op)
     if digest(open_yaml(root,op["path"]))!=op["desired_hash"]:raise BridgeError("WRITE_UNVERIFIED")
     return {"sha256":op["desired_hash"],"backup_id":id,"configuration_valid":True,"reload_required":True}
