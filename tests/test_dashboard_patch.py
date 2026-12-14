@@ -316,3 +316,15 @@ class ExtendedCardModTests(unittest.TestCase):
         inverse={**op,"configuration":json.dumps({"expected_sha256":p.digest(wanted),"result_sha256":prior["sha256"],"edits":[{"path":path,"remove":True}]})}
         self.assertEqual(p.prior_and_desired(inverse,wanted)[1],raw)
         self.assertFalse(p.safe_card_mod({"style":"ha-card { color:#123456; } ha-card { color:#654321; }"}))
+
+class ExistingCustomCardModTests(unittest.TestCase):
+    def test_existing_unknown_custom_card_cosmetic_only(self):
+        raw={"views":[{"cards":[{"type":"custom:custom-display","arbitrary_config":{"keep":True}}]}]}
+        path=["views",0,"cards",0,"card_mod"]
+        style={"style":"ha-card { border-radius: 12px; }"}
+        op={"action":"dashboard_patch","target":"dashboard-acasa","configuration":json.dumps({"expected_sha256":p.digest(raw),"edits":[{"path":path,"value":style}]})}
+        prior,wanted=p.prior_and_desired(op,raw)
+        self.assertEqual(wanted["views"][0]["cards"][0]["arbitrary_config"],{"keep":True})
+        inverse={**op,"configuration":json.dumps({"expected_sha256":p.digest(wanted),"result_sha256":prior["sha256"],"edits":[{"path":path,"remove":True}]})}
+        self.assertEqual(p.prior_and_desired(inverse,wanted)[1],raw)
+        self.assertFalse(p.card_valid({"type":"custom:custom-display","card_mod":style}))
