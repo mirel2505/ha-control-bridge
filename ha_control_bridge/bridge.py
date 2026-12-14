@@ -146,6 +146,7 @@ def render_write_plans():
             labels={"helper_create":"Creare","helper_update":"Modificare","helper_delete":"Ștergere"}
             label=labels[operation["action"]]
             warning="<p>ID-ul nou este atribuit de Home Assistant.</p>" if operation["action"]=="helper_create" else "<p>Referințele native și dashboardurile storage listate sunt reverificate înainte de executare. Referințele dinamice, dashboardul implicit și fișierele externe pot rămâne nedetectate. Ștergerea nu este garantat reversibilă.</p>" if operation["action"]=="helper_delete" else ""
+            if operation["target"].split(".")[0]=="schedule":warning+="<p>Intervalele și atributele active pot influența automatizările care folosesc acest Schedule.</p>"
             summary='<p><strong>'+label+' helper: '+escape(operation["target"])+'</strong></p>'+warning+'<pre>'+op+'</pre>'
         else:
             summary='<pre>'+op+'</pre>'
