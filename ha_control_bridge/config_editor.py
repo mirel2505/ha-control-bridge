@@ -62,6 +62,14 @@ def invalid():
 def enabled(settings):
     return settings.get("writes_enabled") is True and settings.get("read_scope")=="all" and settings.get("write_scope")=="approved" and settings.get("config_writes") is True
 
+def read_enabled(settings):
+    return enabled(settings) or (settings.get("extended_read") is True and settings.get("core_reads") is True and settings.get("read_scope")=="all")
+
+def read_domains(settings):
+    if not read_enabled(settings):return ()
+    # The previously explicit app-options scope is not expanded by Read.
+    return DOMAINS if enabled(settings) else tuple(d for d in DOMAINS if d!="supervisor_app_options")
+
 def target(domain,id):
     if domain in metadata_editor.DOMAINS:return metadata_editor.target(domain,id)
     if domain not in DOMAINS or not isinstance(id,str) or not ID.fullmatch(id) or safe_text(id)==REDACTED:invalid()
@@ -294,10 +302,11 @@ def request(domain,id,method="GET",value=None,token=None,opener=None,prior=None)
         raise BridgeError("CONFIG_READ_FAILED" if method=="GET" else "WRITE_UNVERIFIED") from None
 
 def read_config(settings,args,io=request):
-    if not enabled(settings):raise BridgeError("CONFIG_WRITES_DISABLED")
+    if not read_enabled(settings):raise BridgeError("CONFIG_WRITES_DISABLED")
     keys(args,("domain","config_id"),("domain","config_id"))
     domain,id=args["domain"],args["config_id"]
     target(domain,id)
+    if domain not in read_domains(settings):raise BridgeError("OPERATION_NOT_ALLOWED")
     if domain=="supervisor_app_options" and id not in settings.get("app_option_slugs",()):raise BridgeError("OPERATION_NOT_ALLOWED")
     result=io(domain,id)
     return {"domain":domain,"config_id":id,"configuration":None if result is None else normalize(domain,id,result),"scope":"validated_subset"}

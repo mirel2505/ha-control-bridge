@@ -62,6 +62,23 @@ class BrokerTests(unittest.TestCase):
         with self.assertRaisesRegex(BridgeError,"YAML_EDIT_UNSAFE"):
             b.handle(self.root,self.scope,self.request(expected=y.digest(old)))
         self.assertEqual(self.file.read_bytes(),old)
+    def test_broker_derives_patch_under_scope_and_result_hash(self):
+        raw=b"# original\nvalue: 1.00\nreference: !secret hidden_name\n"
+        self.file.write_bytes(raw)
+        expected=y.digest(raw)
+        patch={"node_path":["value"],"value":"2.50"}
+        result=y.digest(raw.replace(b"1.00",b"2.50"))
+        req={"op":"patch_preflight","path":"test.yaml","expected":expected,"patch":patch,"result":result}
+        self.assertEqual(b.handle(self.root,self.scope,req),{"ok":True})
+        self.assertEqual(self.file.read_bytes(),raw)
+        for changes in ({"path":"other.yaml"},{"expected":"0"*64},{"result":"0"*64},{"patch":{"node_path":["reference"],"value":"2"}},{"content":"injected"}):
+            with self.assertRaises(BridgeError):b.handle(self.root,self.scope,{**req,**changes})
+        self.assertEqual(self.file.read_bytes(),raw)
+        b.handle(self.root,self.scope,{**req,"op":"patch_replace"})
+        self.assertEqual(y.digest(self.file.read_bytes()),result)
+        b.handle(self.root,self.scope,{**req,"op":"patch_replace","expected":result,"result":expected,"patch":{"node_path":["value"],"value":"1.00"}})
+        self.assertEqual(self.file.read_bytes(),raw)
+
     def test_extended_metadata_is_not_silently_discarded(self):
         try:os.setxattr(self.file,"user.ha_test",b"preserve")
         except OSError:self.skipTest("filesystem does not support user xattrs")

@@ -139,6 +139,21 @@ class ConfigEditor(unittest.TestCase):
             c.apply(SETTINGS,op,"a"*32,io,self.backups)
         with self.assertRaisesRegex(BridgeError,"BACKUP_INVALID"):
             c.restore_operation(SETTINGS,{"backup_id":"a"*32},self.io,self.backups)
+    def test_full_read_exact_config_does_not_authorize_mutations(self):
+        read={"extended_read":True,"core_reads":True,"read_scope":"all","writes_enabled":False,"config_writes":False}
+        self.rows[("script","demo")]=SCRIPT
+        self.assertEqual(c.read_config(read,{"domain":"script","config_id":"demo"},self.io)["configuration"],SCRIPT)
+        catalog={x["name"]:x for x in definitions(read)}
+        self.assertIn("bridge_read_editable_config",catalog)
+        self.assertTrue(catalog["bridge_read_editable_config"]["annotations"]["readOnlyHint"])
+        self.assertNotIn("supervisor_app_options",catalog["bridge_read_editable_config"]["inputSchema"]["properties"]["domain"]["enum"])
+        self.assertNotIn("bridge_prepare_config_change",catalog)
+        self.assertNotIn("bridge_execute_change",catalog)
+        with self.assertRaises(BridgeError):c.read_config(read,{"domain":"supervisor_app_options","config_id":"demo"},self.io)
+        with self.assertRaises(BridgeError):c.read_config({**read,"read_scope":"selected"},{"domain":"script","config_id":"demo"},self.io)
+        with self.assertRaises(BridgeError):c.operation(read,{"domain":"script","config_id":"demo","operation":"delete"},self.io)
+        self.assertEqual(self.calls,[("script","demo","GET")])
+
     def test_local_approval_and_scope(self):
         op=self.plan("script","create",SCRIPT)
         plans=Plans()

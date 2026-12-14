@@ -123,6 +123,9 @@ def definitions(settings=None):
     if (settings or {}).get("core_reads") and (settings or {}).get("read_scope")=="all":
         base += [tool("bridge_read_admin","Read filtered registry, dashboard, Supervisor and backup metadata",
             {**paging,"dataset":{"type":"string","enum":list(ADMIN_DATASETS)},"dashboard":{"type":"string"},"helper_type":{"type":"string"},"entity_id":{"type":"string"},"registry_id":{"type":"string"},"domains":{"type":"array","items":{"type":"string"},"maxItems":30},"status":{"type":"string"},"severity":{"type":"string"},"include_ignored":{"type":"boolean"},"query":{"type":"string"},"unit_class":{"type":"string"},"statistic_type":{"type":"string"},"domain":{"type":"string"},"trace_id":{"type":"string"},"level":{"type":"string"},"logger":{"type":"string"},"include_traceback":{"type":"boolean"},"path":{"type":"string"},"category":{"type":"string"},"search_type":{"type":"string"},"include_disabled":{"type":"boolean"},"name":{"type":"string"},"area":{"type":"string"},"source":{"type":"array","items":{"type":"string"},"maxItems":1},"start_time":{"type":"string"},"end_time":{"type":"string"}},("dataset",))]
+    if config_editor.read_enabled(settings or {}) and not config_editor.enabled(settings or {}):
+        config_read_target={"domain":{"type":"string","enum":list(config_editor.read_domains(settings))},"config_id":{"type":"string"}}
+        base += [tool("bridge_read_editable_config","Read only the exact validated editable configuration subset; does not authorize writes",config_read_target,("domain","config_id"))]
     if (settings or {}).get("writes_enabled"):
         plan_id={"id":{"type":"string","pattern":"^[a-f0-9]{32}$"}}
         def write_tool(name,description,props,required,destructive=False):
@@ -227,7 +230,7 @@ def dispatch(message, settings, state_reader=entity_state, status_reader=connect
                 result=tool_result(managed_files.read_exact(settings,args) if managed_files.enabled(settings) and args["path"].startswith(managed_files.PREFIX) else read_exact(settings,args["path"]))
             elif settings.get("writes_enabled") and settings.get("yaml_write_files") and name in {"bridge_prepare_yaml_change","bridge_prepare_yaml_restore"}:
                 result=tool_result(PLANS.prepare_yaml(settings,args,name=="bridge_prepare_yaml_restore"))
-            elif config_editor.enabled(settings) and name=="bridge_read_editable_config":
+            elif config_editor.read_enabled(settings) and name=="bridge_read_editable_config":
                 result=tool_result(config_editor.read_config(settings,args))
             elif config_editor.enabled(settings) and name in {"bridge_prepare_config_change","bridge_prepare_config_restore"}:
                 result=tool_result(PLANS.prepare_config(settings,args,name=="bridge_prepare_config_restore"))

@@ -118,6 +118,9 @@ def render_write_plans():
             label="Instalare add-on" if install else "Dezinstalare add-on"
             warning="Se instalează ultima versiune disponibilă; versiunea afișată este cea așteptată, nu garantată." if install else "Se păstrează folderul public app_config. Datele private ale aplicației pot fi pierdute."
             summary='<p><strong>'+label+': '+escape(operation["target"])+'</strong><br>Versiune: '+escape(operation["version"])+'</p><p>'+warning+'</p><details><summary>Detalii exacte</summary><pre>'+op+'</pre></details>'
+        elif operation.get("kind")=="yaml" and "patch" in operation:
+            patch=operation["patch"]
+            summary='<p><strong>Editare punctuală YAML: '+escape(operation["path"])+'</strong><br>'+escape(json.dumps(patch["node_path"],ensure_ascii=False))+'<br>Anterior: '+escape(patch["prior"])+' → Solicitat: '+escape(patch["value"])+'</p><p>Restul fișierului rămâne identic. Configurația Home Assistant este verificată înainte și după scriere; revenirea este condiționată de amprenta exactă.</p><details><summary>Amprente exacte</summary><pre>'+op+'</pre></details>'
         elif operation.get("kind")=="system" and operation.get("action")=="dashboard_patch":
             summary='<p><strong>Modificare punctuală dashboard: '+escape(operation["target"])+'</strong></p><p>Câmpurile neatinse sunt păstrate și verificate prin amprenta configurației integrale.</p><pre>'+op+'</pre>'
         elif operation.get("kind")=="system" and operation.get("action") in ("helper_create","helper_update","helper_delete"):
