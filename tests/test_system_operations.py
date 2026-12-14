@@ -423,3 +423,46 @@ class DurableRecoveryRegressionTests(unittest.TestCase):
             j.mark_uncertain(OTHER)
             with self.assertRaisesRegex(BridgeError,"INVALID_ARGUMENTS"):j.reconcile(OTHER,{"bad":"x"*5000})
             self.assertEqual(j.status(OTHER)["stage"],"uncertain")
+
+class UpdateMarkerTests(unittest.TestCase):
+    fixtures=ExactUpdateTests.fixtures
+    def test_skip_and_clear_exact_readback(self):
+        ws,read,row=self.fixtures()
+        row["attributes"].update(skipped_version=None,auto_update=False)
+        op={"action":"skip_update","target":"update.fixture","version":"2.0"}
+        for action,state,marker,service in (("skip_update","off","2.0","skip"),("clear_skipped_update","on",None,"clear_skipped")):
+            op["action"]=action
+            prior=s.inspect(op,ws=ws,read=read)
+            def mutate(*a,**kw):
+                row["state"]=state
+                row["attributes"]["skipped_version"]=marker
+            send=Mock(side_effect=mutate);receipt=Mock()
+            stage,observed=s.dispatch(op,ID,ws,send,NOW,receipt,prior,read)
+            self.assertEqual(stage,"done")
+            self.assertEqual(observed["skipped_version"],marker)
+            self.assertEqual(observed["installed_version"],prior["installed_version"])
+            send.assert_called_once_with("services/update/"+service,{"entity_id":op["target"]})
+            receipt.assert_called_once_with({"accepted":True})
+            record={"id":ID,"operation":{**op,"prior":prior}}
+            self.assertEqual(s.reconcile(record,{"accepted":True},ws,NOW,read),observed)
+            self.assertIsNone(s.reconcile(record,None,ws,NOW,read))
+
+    def test_marker_missing_auto_update_and_drift(self):
+        op={"action":"skip_update","target":"update.fixture","version":"2.0"}
+        ws,read,row=self.fixtures()
+        with self.assertRaisesRegex(BridgeError,"UPDATE_FEATURE_UNSUPPORTED"):s.inspect(op,ws=ws,read=read)
+        row["attributes"].update(skipped_version=None,auto_update=True)
+        with self.assertRaisesRegex(BridgeError,"UPDATE_FEATURE_UNSUPPORTED"):s.inspect(op,ws=ws,read=read)
+        row["attributes"]["auto_update"]=False
+        prior=s.inspect(op,ws=ws,read=read)
+        row["attributes"]["latest_version"]="3.0"
+        send=Mock()
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):s.dispatch(op,ID,ws,send,NOW,prior=prior,read=read)
+        send.assert_not_called()
+        row["attributes"]["latest_version"]="2.0"
+        from unittest.mock import patch
+        with patch("system_operations.time.sleep"),self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):
+            s.dispatch(op,ID,ws,send,NOW,prior=prior,read=read)
+        send.assert_called_once()
+        for bad in ({**op,"backup":False},{**op,"target":"update.ha_control_bridge"},{**op,"version":"../main"}):
+            with self.assertRaises(BridgeError):s.parse(bad)
