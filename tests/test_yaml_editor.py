@@ -71,6 +71,41 @@ class YamlEditorTests(unittest.TestCase):
         restore=y.restore_operation(self.settings,{"backup_id":id},self.root,self.backups)
         y.apply(self.settings,restore,"b"*32,self.root,self.backups,lambda:True)
         self.assertEqual(self.file.read_text(),op["prior"])
+    def test_backup_changed_after_native_validation_is_uncertain(self):
+        op=self.op(); id="a"*32; calls=0
+        def check():
+            nonlocal calls
+            calls+=1
+            if calls==2:(self.backups/(id+".json")).unlink()
+            return True
+        with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):
+            y.apply(self.settings,op,id,self.root,self.backups,check)
+        self.assertEqual(self.file.read_text(),op["desired"])
+
+    def test_retained_yaml_provenance_and_journal_receipt(self):
+        from system_journal import Journal
+        journal=Journal(self.backups)
+        op=self.op(); id="a"*32
+        projected={k:v for k,v in op.items() if k not in ("prior","desired")}
+        journal.begin_projected(id,projected,1300)
+        receipt=y.apply(self.settings,op,id,self.root,self.backups,lambda:True)
+        inverse=y.restore_operation(self.settings,{"backup_id":id},self.root,self.backups)
+        with self.assertRaisesRegex(BridgeError,"BACKUP_INVALID"):
+            y.verify_retained_restore(id,inverse,journal)
+        for bad in ({**receipt,"backup_id":"b"*32},{**receipt,"sha256":"0"*64},{**receipt,"configuration_valid":1},{**receipt,"reload_required":False},{**receipt,"extra":True}):
+            with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):
+                journal.finish(id,"done",bad)
+            self.assertEqual(journal.status(id)["stage"],"running")
+        journal.mark_uncertain(id)
+        with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):
+            journal.reconcile(id,{**receipt,"sha256":"0"*64})
+        journal.reconcile(id,receipt)
+        y.verify_retained_restore(id,inverse,journal)
+        with self.assertRaisesRegex(BridgeError,"BACKUP_INVALID"):
+            y.verify_retained_restore(id,{**inverse,"path":"other.yaml"},journal)
+        # Missing historical journal entries retain the preexisting legacy path.
+        y.verify_retained_restore("b"*32,inverse,journal)
+
     def test_legacy_backup_schema_and_duplicate_keys(self):
         import json
         op=self.op()
