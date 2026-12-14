@@ -127,7 +127,8 @@ def render_write_plans():
             patch=operation["patch"]
             edits=patch.get("edits",[patch])
             lines="".join('<li>'+escape(json.dumps(e["node_path"],ensure_ascii=False))+'<br>Anterior: '+escape(e["prior"])+' → Solicitat: '+escape(e["value"])+'</li>' for e in edits)
-            summary='<p><strong>Editare punctuală YAML: '+escape(operation["path"])+'</strong></p><ul>'+lines+'</ul><p>Toate modificările din acest fișier sunt aplicate împreună. Restul fișierului rămâne identic. Configurația Home Assistant este verificată înainte și după scriere; revenirea este condiționată de amprenta exactă.</p><details><summary>Amprente exacte</summary><pre>'+op+'</pre></details>'
+            blueprint_notice='<p>Intrările Blueprint existente pot schimba comportamentul automatizării. Fișierul Blueprint nu este rescris; validarea configurației nu garantează comportamentul la rulare.</p>' if any(len(e["node_path"])>=3 and e["node_path"][-3:-1]==["use_blueprint","input"] for e in edits) else ""
+            summary='<p><strong>Editare punctuală YAML: '+escape(operation["path"])+'</strong></p><ul>'+lines+'</ul>'+blueprint_notice+'<p>Toate modificările din acest fișier sunt aplicate împreună. Restul fișierului rămâne identic. Configurația Home Assistant este verificată înainte și după scriere; revenirea este condiționată de amprenta exactă.</p><details><summary>Amprente exacte</summary><pre>'+op+'</pre></details>'
         elif operation.get("kind")=="system" and operation.get("action")=="dashboard_patch":
             summary='<p><strong>Modificare punctuală dashboard: '+escape(operation["target"])+'</strong></p><p>Câmpurile neatinse sunt păstrate și verificate prin amprenta configurației integrale. Eliminarea unei pagini sau secțiuni poate afecta legăturile existente; referințele externe nu sunt verificate exhaustiv.</p><pre>'+op+'</pre>'
         elif operation.get("kind")=="system" and operation.get("action")=="restore_full":
