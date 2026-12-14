@@ -42,12 +42,17 @@ class SystemTests(unittest.TestCase):
         args={"action":"restore_full","target":"old","recovery_backup":"new"}
         def ws(cmd,p):
             slug=p["endpoint"].split("/")[2]
-            return {"slug":slug,"type":"full","protected":False,"date":"2026-01-01T11:00:00Z" if slug=="new" else "2025-12-01T11:00:00Z"}
-        self.assertEqual(s.inspect(args,ws=ws,now=NOW)["recovery"]["slug"],"new")
+            return {"slug":slug,"type":"full","protected":False,"date":"2026-01-01T11:00:00Z" if slug=="new" else "2025-12-01T11:00:00Z","size_bytes":100,"homeassistant":"2026.1.0","homeassistant_exclude_database":False,"location":None,"locations":[None],"location_attributes":{".local":{"size_bytes":100,"protected":False}}}
+        prior=s.inspect(args,ws=ws,now=NOW)
+        self.assertEqual(prior["recovery"]["slug"],"new")
+        self.assertEqual(prior["metadata_version"],1)
         with self.assertRaisesRegex(BridgeError,"RECOVERY_BACKUP_REQUIRED"):s.inspect(args,ws=ws,now=datetime(2026,1,3,tzinfo=timezone.utc))
         send=Mock()
-        self.assertEqual(s.dispatch(args,ID,ws,send,NOW)[0],"uncertain")
+        self.assertEqual(s.dispatch(args,ID,ws,send,NOW,prior=prior)[0],"uncertain")
         send.assert_called_once_with("services/hassio/restore_full",{"slug":"old"},timeout=90)
+        send.reset_mock()
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):s.dispatch(args,ID,ws,send,NOW,prior=None)
+        send.assert_not_called()
     def test_app_and_reload_readback(self):
         ws=Mock(return_value={"slug":"demo","state":"stopped","version":"1.0","system_managed":False})
         args={"action":"app_start","target":"demo"}
@@ -466,3 +471,23 @@ class UpdateMarkerTests(unittest.TestCase):
         send.assert_called_once()
         for bad in ({**op,"backup":False},{**op,"target":"update.ha_control_bridge"},{**op,"version":"../main"}):
             with self.assertRaises(BridgeError):s.parse(bad)
+
+class RestoreMetadataTests(unittest.TestCase):
+    def fixture(self):
+        def row(slug,date):
+            return {"slug":slug,"type":"full","protected":False,"date":date,"size_bytes":100,"homeassistant":"2026.1.0","homeassistant_exclude_database":False,"location":None,"locations":[None],"location_attributes":{".local":{"size_bytes":100,"protected":False}},"extra":{"password":"private"}}
+        rows={"old":row("old","2025-12-01T11:00:00Z"),"new":row("new","2026-01-01T11:00:00Z")}
+        return rows,lambda cmd,p:rows[p["endpoint"].split("/")[2]]
+    def test_refuses_unusable_recovery_metadata(self):
+        args={"action":"restore_full","target":"old","recovery_backup":"new"}
+        for patch in ({"protected":True},{"size_bytes":0},{"homeassistant_exclude_database":True},{"homeassistant":None},{"locations":[None,"remote"]},{"location_attributes":{".local":{"size_bytes":99,"protected":False}}},{"date":"2026-01-01T12:00:30Z"}):
+            rows,ws=self.fixture();rows["new"].update(patch)
+            with self.subTest(patch=patch),self.assertRaises(BridgeError):s.inspect(args,ws=ws,now=NOW)
+    def test_drift_after_preparation_never_dispatches(self):
+        args={"action":"restore_full","target":"old","recovery_backup":"new"}
+        rows,ws=self.fixture();prior=s.inspect(args,ws=ws,now=NOW)
+        self.assertNotIn("private",str(prior))
+        rows["new"]["size_bytes"]=200;rows["new"]["location_attributes"][".local"]["size_bytes"]=200
+        send=Mock()
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):s.dispatch(args,ID,ws,send,NOW,prior=prior)
+        send.assert_not_called()
