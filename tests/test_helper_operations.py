@@ -88,3 +88,27 @@ class HelperTests(unittest.TestCase):
         with self.assertRaisesRegex(BridgeError,"HELPER_DEPENDENCY_FOUND"):s.inspect(op,ws=ws)
         with self.assertRaisesRegex(BridgeError,"HELPER_DEPENDENCY_FOUND"):s.dispatch(op,ID,ws,prior=prior)
         self.assertNotIn("input_number/delete",calls)
+
+class ScheduleDataTests(unittest.TestCase):
+    def test_typed_slot_data_preserved_and_rechecked(self):
+        slot={"from":"08:00:00","to":"12:00:00","data":{"temperature":22.5,"enabled":True,"brightness":128}}
+        config={"name":"Fixture","monday":[slot]}
+        normalized=h.normalize("schedule",config)
+        self.assertEqual(normalized["monday"],[slot])
+        self.assertEqual(h.normalize("schedule",normalized),normalized)
+        for data in ({},{"password":1},{"temperature":"22"},{"temperature":101},{"enabled":1},{"brightness":1.5},{"value":float("inf")},{"percentage":-1},{"x":1},{"temperature":{"value":22}}):
+            with self.assertRaises(BridgeError):h.normalize("schedule",{"name":"Fixture","monday":[{**slot,"data":data}]})
+        rows={}
+        def ws(cmd,args):
+            if cmd=="schedule/list":return [{"id":k,**v} for k,v in rows.items()]
+            if cmd=="schedule/create":rows["fixture"]=dict(args);return {"id":"fixture"}
+            if cmd=="schedule/update":rows["fixture"]={k:v for k,v in args.items() if k!="schedule_id"};return {"id":"fixture"}
+            raise AssertionError(cmd)
+        for action,target,c in (("helper_create","schedule",config),("helper_update","schedule.fixture",{"name":"Fixture","monday":[{**slot,"data":{"temperature":23,"enabled":False}}]})):
+            op={"action":action,"target":target,"configuration":json.dumps(c)}
+            prior=s.inspect(op,ws=ws)
+            evidence=Mock()
+            stage,obs=s.dispatch(op,ID,ws,receipt=evidence,prior=prior)
+            self.assertEqual(stage,"done")
+            self.assertEqual(obs["configuration"],h.normalize("schedule",c))
+            self.assertEqual(s.reconcile({"id":ID,"operation":{**op,"prior":prior}},evidence.call_args.args[0],ws),obs)
