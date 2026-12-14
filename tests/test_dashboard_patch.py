@@ -246,3 +246,9 @@ class MoreInfoPatchTests(unittest.TestCase):
         raw["views"][0]["cards"][0]["tap_action"]={"action":"fire-dom-event","browser_mod":{}}
         op["configuration"]=json.dumps({"edits":[{"path":path,"value":{"action":"more-info"}}]})
         with self.assertRaises(BridgeError):p.prior_and_desired(op,raw)
+
+class TapCardNativeSupportTests(unittest.TestCase):
+    def test_sensor_card_does_not_claim_configurable_tap_handler(self):
+        self.assertFalse(p.card_valid({"type":"sensor","entity":"sensor.x","tap_action":{"action":"none"}}))
+        raw={"views":[{"cards":[{"type":"sensor","entity":"sensor.x"}]}]}
+        with self.assertRaises(BridgeError):p.node(raw,["views",0,"cards",0,"tap_action"])
