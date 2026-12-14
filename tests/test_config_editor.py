@@ -46,6 +46,24 @@ class ConfigEditor(unittest.TestCase):
             with self.assertRaisesRegex(BridgeError,"INVALID_CONFIGURATION"):
                 c.normalize("script","fixture",{"alias":"Fixture","sequence":sequence})
 
+    def test_repeat_parallel_condition_and_time_windows_with_exact_restore(self):
+        on={"action":"switch.turn_on","target":{"entity_id":"switch.fixture"}}
+        time={"condition":"time","after":"22:00","before":"06:00","weekday":["mon","fri"]}
+        trigger={"condition":"trigger","id":["night","manual"]}
+        value={"alias":"Fixture","sequence":[time,{"if":[trigger],"then":[{"repeat":{"count":3,"sequence":[{"parallel":[on,{"sequence":[{"delay":5},on]}]}]}}]}]}
+        created=self.execute(self.plan("script","create",value))
+        self.assertEqual(created["configuration"],value)
+        edited={**value,"alias":"Changed"}
+        receipt=self.execute(self.plan("script","update",edited))
+        self.restore(receipt["backup_id"])
+        self.assertEqual(self.rows[("script","demo")],value)
+    def test_repeat_expansion_and_invalid_condition_rejected(self):
+        on={"action":"switch.turn_on","target":{"entity_id":"switch.fixture"}}
+        def repeat(count,steps):return {"repeat":{"count":count,"sequence":steps}}
+        for step in (repeat(21,[on]),repeat(True,[on]),repeat(20,[repeat(20,[on,on])]),{"repeat":{"while":[],"sequence":[on]}},{"parallel":[{"action":"shell_command.run","target":{"entity_id":"shell_command.run"}}]},{"condition":"time","weekday":["mon","mon"]},{"condition":"time","before":"24:00"},{"condition":"trigger","id":["x","x"]}):
+            with self.assertRaisesRegex(BridgeError,"INVALID_CONFIGURATION"):
+                c.normalize("script","demo",{"alias":"Fixture","sequence":[step]})
+
     def test_create_update_delete_restore(self):
         for domain,value in (("automation",AUTO),("script",SCRIPT),("scene",SCENE)):
             with self.subTest(domain=domain):

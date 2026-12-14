@@ -31,3 +31,6 @@ Dashboard scalar/structural patch paths accept virtual popup hop after an indexe
 
 ## B7c — typed popup discovery on dashboard reads
 Optional popup_layouts projection with explicit typed_tap_action_popup scope, path plus same filtered content projection, max 16 items, 1500 projection nodes, 3000 visited nodes, explicit truncated indicator. Only supported Browser Mod tap_action syntax, no raw action/CSS/secret data. Old dashboard result and full-config hash retained. Python tests staged, not run; no deployment.
+
+## B8a — bounded complex automation/script flows
+Structured adapter accepts finite repeat count 1–20, parallel and sequence blocks, standalone condition actions, time windows/weekdays and trigger-ID conditions. Existing recursive action/service allowlist, depth and size guards remain; aggregate expanded action-node budget 500 (conservative all branches). No unbounded repeat while/until, arbitrary services or templates. Exact full supported object backup/readback/restore reused. Python integration fixtures staged, not run; native HA runtime semantics still need isolated verification.

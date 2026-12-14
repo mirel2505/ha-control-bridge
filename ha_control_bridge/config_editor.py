@@ -49,6 +49,23 @@ def duration(v):
 
 def action(v,depth=0):
     if not isinstance(v,dict) or depth>5:invalid()
+    if "repeat" in v:
+        keys(v,("repeat","alias"),("repeat",))
+        if "alias" in v and not text(v["alias"]):invalid()
+        r=v["repeat"]
+        keys(r,("count","sequence"),("count","sequence"))
+        if type(r["count"]) is not int or not 1<=r["count"]<=20:invalid()
+        array(r["sequence"],lambda x:action(x,depth+1),1)
+        return
+    if "parallel" in v or "sequence" in v:
+        k="parallel" if "parallel" in v else "sequence"
+        keys(v,(k,"alias"),(k,))
+        if "alias" in v and not text(v["alias"]):invalid()
+        array(v[k],lambda x:action(x,depth+1),1)
+        return
+    if "condition" in v:
+        clause(v,"condition",depth+1)
+        return
     if "delay" in v:
         keys(v,("delay","alias"),("delay",))
         duration(v["delay"])
@@ -85,8 +102,27 @@ def action(v,depth=0):
     elif "data" in v:invalid()
     if "alias" in v and not text(v["alias"]):invalid()
 
+WEEKDAYS=("mon","tue","wed","thu","fri","sat","sun")
+def clock(v):
+    return isinstance(v,str) and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?",v) is not None
+
 def clause(v,kind,depth=0):
     if not isinstance(v,dict) or depth>5:invalid()
+    if kind=="condition" and v.get("condition")=="time":
+        keys(v,("condition","before","after","weekday","alias"),("condition",))
+        if "alias" in v and not text(v["alias"]):invalid()
+        if not set(v)&{"before","after","weekday"}:invalid()
+        if any(k in v and not clock(v[k]) for k in ("before","after")):invalid()
+        if "weekday" in v:
+            days=v["weekday"]
+            if not isinstance(days,list) or not 1<=len(days)<=7 or any(d not in WEEKDAYS for d in days) or len(set(days))!=len(days):invalid()
+        return
+    if kind=="condition" and v.get("condition")=="trigger":
+        keys(v,("condition","id","alias"),("condition","id"))
+        if "alias" in v and not text(v["alias"]):invalid()
+        ids=v["id"] if isinstance(v["id"],list) else [v["id"]]
+        if not 1<=len(ids)<=20 or any(not text(i) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}",i) for i in ids) or len(set(ids))!=len(ids):invalid()
+        return
     if kind=="condition" and v.get("condition") in ("and","or","not"):
         keys(v,("condition","conditions","alias"),("condition","conditions"))
         if "alias" in v and not text(v["alias"]):invalid()
@@ -116,6 +152,19 @@ def array(v,fn,minimum=0):
     if not isinstance(v,list) or not minimum<=len(v)<=30:invalid()
     for x in v:fn(x)
 
+# Upper bound on expanded action nodes, including every branch, so even
+# nested count repeats cannot create an unbounded execution schedule.
+def action_cost(v):
+    if "repeat" in v:return 1+v["repeat"]["count"]*sum(action_cost(x) for x in v["repeat"]["sequence"])
+    if "parallel" in v or "sequence" in v:return 1+sum(action_cost(x) for x in v.get("parallel",v.get("sequence")))
+    if "choose" in v:return 1+sum(action_cost(x) for c in v["choose"] for x in c["sequence"])+sum(action_cost(x) for x in v.get("default",[]))
+    if "if" in v:return 1+sum(action_cost(x) for k in ("then","else") for x in v.get(k,[]))
+    return 1
+
+def bounded_actions(v):
+    array(v,action,1)
+    if sum(action_cost(x) for x in v)>500:invalid()
+
 def paired(v,a,b):
     if (a in v)==(b in v):invalid()
     return v.get(a,v.get(b))
@@ -131,12 +180,12 @@ def normalize(domain,id,value):
     if domain=="automation":
         keys(v,("alias","description","trigger","triggers","condition","conditions","action","actions","mode","initial_state"),("alias",))
         array(paired(v,"trigger","triggers"),lambda x:clause(x,"trigger"),1)
-        array(paired(v,"action","actions"),action,1)
+        bounded_actions(paired(v,"action","actions"))
         if "condition" in v or "conditions" in v:array(paired(v,"condition","conditions"),lambda x:clause(x,"condition"))
         if "initial_state" in v and type(v["initial_state"]) is not bool:invalid()
     elif domain=="script":
         keys(v,("alias","description","sequence","mode","icon"),("alias","sequence"))
-        array(v["sequence"],action,1)
+        bounded_actions(v["sequence"])
     else:
         keys(v,("name","entities","icon"),("name","entities"))
         if not isinstance(v["entities"],dict) or not 1<=len(v["entities"])<=30:invalid()
