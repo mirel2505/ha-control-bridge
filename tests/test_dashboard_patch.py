@@ -229,3 +229,20 @@ class AdditionalNativeCardsTests(DashboardPatchTests):
             self.assertEqual(state[0],original)
         for card in ({"type":"gauge","entity":"sensor.x","min":10,"max":10},{"type":"history-graph","entities":["sensor.x",{"entity":"sensor.x"}]},{"type":"glance","entities":[{"entity":"sensor.x","tap_action":{"action":"toggle"}}]},{"type":"sensor","entity":"sensor.x","hours_to_show":721}):
             self.assertFalse(p.card_valid(card))
+
+class MoreInfoPatchTests(unittest.TestCase):
+    def test_existing_card_preserves_unrelated_configuration(self):
+        raw={"views":[{"cards":[{"type":"custom:mushroom-template-card","entity":"sensor.living","primary":"Living","card_mod":{"style":"opaque"}},{"type":"tile","entity":"sensor.other"}]}]}
+        original=copy.deepcopy(raw)
+        path=["views",0,"cards",0,"tap_action"]
+        op={"action":"dashboard_patch","target":"dashboard-acasa","configuration":json.dumps({"expected_sha256":p.digest(raw),"edits":[{"path":path,"value":{"action":"more-info"}}]})}
+        prior,wanted=p.prior_and_desired(op,raw)
+        self.assertEqual(raw,original)
+        self.assertEqual(wanted["views"][0]["cards"][0]["card_mod"],{"style":"opaque"})
+        inverse={**op,"configuration":json.dumps({"expected_sha256":p.digest(wanted),"result_sha256":prior["sha256"],"edits":[{"path":path,"remove":True}]})}
+        self.assertEqual(p.prior_and_desired(inverse,wanted)[1],original)
+        for action in ({"action":"call-service"},{"action":"navigate"},{"action":"more-info","entity":"sensor.other"}):
+            self.assertFalse(p.safe_tap(action))
+        raw["views"][0]["cards"][0]["tap_action"]={"action":"fire-dom-event","browser_mod":{}}
+        op["configuration"]=json.dumps({"edits":[{"path":path,"value":{"action":"more-info"}}]})
+        with self.assertRaises(BridgeError):p.prior_and_desired(op,raw)
