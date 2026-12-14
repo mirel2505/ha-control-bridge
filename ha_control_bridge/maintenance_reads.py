@@ -65,9 +65,40 @@ def updates(raw):
         else:kind="unverified"
         progress[kind]+=1
     return {"total":len(seen),"counts":counts,"progress":progress,"installation_verified":False}
+def apps(raw):
+    # Supervisor v1 /addons returns installed entries, not the store catalog.
+    # The native transport already unwraps the envelope; also accept an
+    # explicit successful legacy envelope, never a failed or ambiguous one.
+    if not isinstance(raw,dict):fail()
+    if "result" in raw:
+        if raw["result"]!="ok" or not isinstance(raw.get("data"),dict):fail()
+        raw=raw["data"]
+    entries=rows(raw.get("addons"))
+    counts={k:0 for k in ("started","stopped","transitioning","error","unverified")}
+    updates={k:0 for k in ("available","not_available","unverified")}
+    management={k:0 for k in ("system_managed","user_managed","unverified")}
+    seen=set()
+    for row in entries:
+        slug=row.get("slug")
+        if not isinstance(slug,str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}",slug) or slug in seen:fail()
+        seen.add(slug)
+        state=row.get("state")
+        if state in ("started","stopped","error"):kind=state
+        elif state in ("startup","stopping"):kind="transitioning"
+        else:kind="unverified"
+        counts[kind]+=1
+        value=row.get("update_available")
+        updates["available" if value is True else "not_available" if value is False else "unverified"]+=1
+        value=row.get("system_managed")
+        management["system_managed" if value is True else "user_managed" if value is False else "unverified"]+=1
+    return {"total":len(entries),"counts":counts,"updates":updates,"management":management,
+            "health_verified":False,"operation_verified":False}
+
 def maintenance_read(args,ws,read):
-    if set(args)!={"dataset","category"} or args["dataset"]!="maintenance_audit" or args["category"] not in ("backups","updates"):
+    if set(args)!={"dataset","category"} or args["dataset"]!="maintenance_audit" or args["category"] not in ("backups","updates","apps"):
         raise BridgeError("INVALID_ARGUMENTS")
     category=args["category"]
-    result=backups(ws("backup/info",{})) if category=="backups" else updates(read("states"))
+    if category=="backups":result=backups(ws("backup/info",{}))
+    elif category=="updates":result=updates(read("states"))
+    else:result=apps(ws("supervisor/api",{"endpoint":"/addons","method":"get"}))
     return {"dataset":"maintenance_audit","result":{"category":category,**result},"filtered":True,"scope":"native_maintenance_metadata"}
