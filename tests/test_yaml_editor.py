@@ -290,3 +290,20 @@ class BlueprintInputPatchTests(unittest.TestCase):
         with self.assertRaises(BridgeError):y.compound_patch(raw,{"node_path":[0,"use_blueprint","input","source"],"value":"'switch.b'"})
         with self.assertRaises(BridgeError):y.compound_patch(raw,{"node_path":[0,"use_blueprint","path"],"value":"'owner/other.yaml'"})
         with self.assertRaises(BridgeError):y.compound_patch(raw.replace(b"owner/example.yaml",b"../outside.yaml"),patch)
+
+class InlinePackageTests(unittest.TestCase):
+    def test_create_rename_remove_inline_package_and_reverse(self):
+        old=b"homeassistant:\n  packages: {} # preserve\nother: !include opaque.yaml\n"
+        values=['{"demo":{"input_boolean":{"active":{"name":"Fixture"}}}}','{"renamed":{"input_number":{"target":{"name":"Target","min":0,"max":40,"step":1,"mode":"box"}}}}','{}']
+        data=old
+        for value in values:
+            patch={"node_path":["homeassistant","packages"],"value":value}
+            changed,receipt=y.compound_patch(data,patch)
+            self.assertEqual(y.compound_patch(changed,y.patch_request(receipt,True))[0],data)
+            self.assertIn(b"# preserve\nother: !include opaque.yaml",changed)
+            data=changed
+        self.assertEqual(data,old)
+    def test_refuse_unsupported_package_map(self):
+        for v in ('{"demo":{}}','{"demo":{"input_boolean":{"active":{"name":"Fixture","initial":true}}}}','{"demo":{"input_number":{"target":{"name":"Target","min":40,"max":0,"step":1}}}}','{"demo":{"input_boolean":{"active":{"name":"Fixture"}}},"demo":{}}','{"demo":{"automation":[]}}'):
+            self.assertFalse(y.valid_patch({"node_path":["homeassistant","packages"],"value":v}))
+        with self.assertRaises(BridgeError):y.compound_patch(b"homeassistant:\n  packages: !include_dir_named packages\n",{"node_path":["homeassistant","packages"],"value":"{}"})
