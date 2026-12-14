@@ -98,11 +98,15 @@ def dashboard_projection(value,depth=0,budget=None):
         result={k:dashboard_projection(v,depth+1,budget) for k,v in value.items() if k in DASH_FIELDS}
         # Only the exact read-only card action is disclosed. Never expose
         # service data, navigation paths or custom event payloads.
-        from dashboard_patch import safe_tap
+        from dashboard_patch import safe_tap,safe_card_mod
         if safe_tap(value.get("tap_action")):
             budget[0]-=2
             if budget[0]<0 or depth+2>18:raise BridgeError("RESPONSE_TOO_LARGE")
             result["tap_action"]={"action":value["tap_action"]["action"]}
+        if safe_card_mod(value.get("card_mod")):
+            budget[0]-=2
+            if budget[0]<0 or depth+2>18:raise BridgeError("RESPONSE_TOO_LARGE")
+            result["card_mod"]={"style":value["card_mod"]["style"]}
         return result
     return scalar(value)
 
@@ -180,7 +184,14 @@ def entity_configuration(dataset,entity,ws,read):
     data=read("config/"+domain+"/config/"+identifier)
     if not isinstance(data,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
     if domain in {"automation","scene"} and data.get("id")!=identifier:raise BridgeError("CONFIG_ID_UNVERIFIED")
-    return {"dataset":dataset,"entity_id":entity,"config_id":identifier,"result":filtered_tree(data,CONFIG_FIELDS),"filtered":True,"editable":False}
+    result=filtered_tree(data,CONFIG_FIELDS)
+    if domain in ("automation","script"):
+        ref=data.get("use_blueprint")
+        if isinstance(ref,dict) and blueprint_path(ref.get("path")):
+            inputs=ref.get("input")
+            if isinstance(inputs,dict) and len(inputs)<=100:
+                result["blueprint_reference"]={"path":ref["path"],"input_count":len(inputs)}
+    return {"dataset":dataset,"entity_id":entity,"config_id":identifier,"result":result,"filtered":True,"editable":False}
 
 def response_data(value):
     if not isinstance(value,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
