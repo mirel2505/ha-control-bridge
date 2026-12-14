@@ -1,4 +1,4 @@
-"""Fixed native group config flow: light, switch and binary_sensor only.
+"""Fixed native group config flow for explicitly supported group types.
 No generic flow routing, credentials, preview commands, or member hiding.
 """
 import json
@@ -8,7 +8,8 @@ from extended_read import SECRET
 from lifecycle_operations import name, entry_id, pairs, digest
 
 ACTION="group_create"
-KINDS=("light","switch","binary_sensor")
+ALL_KINDS=("light","switch","binary_sensor")
+KINDS=ALL_KINDS+("fan","cover","button")
 FLOW=re.compile(r"[A-Za-z0-9_-]{1,120}\Z")
 ENTITY=re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}\Z")
 def fail(code="INVALID_CONFIGURATION"):raise BridgeError(code)
@@ -16,7 +17,8 @@ def entity(v):return isinstance(v,str) and ENTITY.fullmatch(v) and not SECRET.se
 def config(op):
     try:v=json.loads(op["configuration"],object_pairs_hook=pairs)
     except (ValueError,TypeError,RecursionError):fail()
-    if not isinstance(v,dict) or set(v)!={"name","entities","all"} or not name(v["name"]) or type(v["all"]) is not bool:fail()
+    keys={"name","entities"}|({"all"} if op["target"] in ALL_KINDS else set())
+    if not isinstance(v,dict) or set(v)!=keys or not name(v["name"]) or ("all" in keys and type(v["all"]) is not bool):fail()
     entities=v["entities"]
     if not isinstance(entities,list) or not 2<=len(entities)<=20 or any(not entity(e) or not e.startswith(op["target"]+".") for e in entities) or len(set(entities))!=len(entities):fail()
     return v
@@ -78,7 +80,8 @@ def dispatch(op,prior,ws,send,read,receipt,retry):
     path=base+"/"+menu["flow_id"]
     form=send(path,{"next_step_id":op["target"]})
     schema=form.get("data_schema") if isinstance(form,dict) else None
-    if not isinstance(form,dict) or form.get("flow_id")!=menu["flow_id"] or form.get("handler")!="group" or form.get("type")!="form" or form.get("step_id")!=op["target"] or form.get("errors") not in ({},None) or not isinstance(schema,list) or len(schema)!=4 or any(not isinstance(v,dict) for v in schema) or {v.get("name") for v in schema}!={"name","entities","hide_members","all"}:fail("GROUP_FLOW_UNSUPPORTED")
+    fields=set(desired)|{"hide_members"}
+    if not isinstance(form,dict) or form.get("flow_id")!=menu["flow_id"] or form.get("handler")!="group" or form.get("type")!="form" or form.get("step_id")!=op["target"] or form.get("errors") not in ({},None) or not isinstance(schema,list) or len(schema)!=len(fields) or any(not isinstance(v,dict) for v in schema) or {v.get("name") for v in schema}!=fields:fail("GROUP_FLOW_UNSUPPORTED")
     # Recheck original identity immediately before the final form submission.
     if inspect(op,ws)!=prior:fail("STATE_CHANGED")
     result=send(path,{**desired,"hide_members":False})
