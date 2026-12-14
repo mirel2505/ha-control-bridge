@@ -723,6 +723,13 @@ def admin_read(settings,args,ws=local_ws,read=request):
             if kind=="input_select" and isinstance(row.get("options"),list):
                 if len(row["options"])>1000:raise BridgeError("RESPONSE_TOO_LARGE")
                 projected["options"]=[scalar(x) for x in row["options"]]
+            if kind=="schedule":
+                from helper_operations import normalize, WEEKDAYS
+                try: schedule=normalize("schedule",{k:v for k,v in row.items() if k!="id"})
+                except BridgeError: projected["schedule_editable"]=False
+                else:
+                    projected["schedule_editable"]=True
+                    projected["schedule"]={day:schedule[day] for day in WEEKDAYS}
             safe.append(projected)
         safe.sort(key=lambda row:row["id"])
         if len({row["id"] for row in safe})!=len(safe):raise BridgeError("INVALID_UPSTREAM_RESPONSE")

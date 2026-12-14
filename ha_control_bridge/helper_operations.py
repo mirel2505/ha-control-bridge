@@ -7,7 +7,8 @@ from datetime import date, time
 from bridge import BridgeError
 from extended_read import safe_text, REDACTED, SECRET
 
-DOMAINS=("input_number","input_boolean","input_button","input_select","input_datetime","timer","counter")
+WEEKDAYS=("monday","tuesday","wednesday","thursday","friday","saturday","sunday")
+DOMAINS=("input_number","input_boolean","input_button","input_select","input_datetime","timer","counter","input_text","schedule")
 ACTIONS=("helper_create","helper_update","helper_delete")
 ID=re.compile(r"[a-z0-9_]{1,120}\Z")
 FIELDS={
@@ -18,6 +19,8 @@ FIELDS={
     "input_datetime":("has_date","has_time","initial"),
     "timer":("duration","restore"),
     "counter":("minimum","maximum","initial","step","restore"),
+    "input_text":("min","max","mode","initial","unit_of_measurement"),
+    "schedule":WEEKDAYS,
 }
 def fail(code="INVALID_CONFIGURATION"):raise BridgeError(code)
 def text(v,limit=120):return isinstance(v,str) and 0<len(v)<=limit and safe_text(v)!=REDACTED
@@ -57,6 +60,27 @@ def normalize(domain,value):
                     if not re.fullmatch(r"\d\d:\d\d:\d\d",s):fail()
                     time.fromisoformat(s)
             except ValueError:fail()
+    elif domain=="input_text":
+        # Never read or replace a stored nonempty initial value or password mode.
+        for k,d in (("min",0),("max",100),("mode","text"),("initial","")):v.setdefault(k,d)
+        if type(v["min"]) is not int or v["min"]!=0 or type(v["max"]) is not int or not 1<=v["max"]<=255 or v["mode"]!="text" or v["initial"]!="" or ("unit_of_measurement" in v and not text(v["unit_of_measurement"],40)):fail()
+    elif domain=="schedule":
+        count=0
+        for day in WEEKDAYS:
+            v.setdefault(day,[])
+            slots=v[day]
+            if not isinstance(slots,list) or len(slots)>12:fail()
+            normalized=[]
+            for slot in slots:
+                if not isinstance(slot,dict) or set(slot)!={"from","to"}:fail()
+                a,b=slot["from"],slot["to"]
+                if not isinstance(a,str) or not isinstance(b,str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d",a) or not re.fullmatch(r"(?:(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d|24:00:00)",b) or a>=b:fail()
+                normalized.append({"from":a,"to":b})
+            normalized.sort(key=lambda slot:slot["from"])
+            if any(x["to"]>y["from"] for x,y in zip(normalized,normalized[1:])):fail()
+            v[day]=normalized
+            count+=len(slots)
+        if count>24:fail()
     elif domain=="timer":
         v.setdefault("duration","0:00:00");v.setdefault("restore",False)
         duration=v["duration"]

@@ -59,6 +59,15 @@ class HelperTests(unittest.TestCase):
         for args in ({"action":"helper_create","target":"input_text","configuration":"{}"},{"action":"helper_delete","target":"input_number../x"},{"action":"helper_create","target":"input_boolean","configuration":'{"name":"Fixture","name":"Other"}'}):
             with self.assertRaises(BridgeError):s.parse(args)
 
+    def test_text_metadata_and_weekly_schedule(self):
+        self.assertEqual(h.normalize("input_text",{"name":"Fixture"}),{"name":"Fixture","min":0,"max":100,"mode":"text","initial":""})
+        slots=[{"from":"08:00:00","to":"12:00:00"},{"from":"12:00:00","to":"24:00:00"}]
+        v=h.normalize("schedule",{"name":"Fixture","monday":list(reversed(slots))})
+        self.assertEqual(v["monday"],slots)
+        self.assertEqual(v["sunday"],[])
+        for domain,value in (("input_text",{"name":"Fixture","mode":"password"}),("input_text",{"name":"Fixture","initial":"private"}),("input_text",{"name":"Fixture","pattern":".*"}),("schedule",{"name":"Fixture","monday":[{"from":"08:00:00","to":"07:00:00"}]}),("schedule",{"name":"Fixture","monday":[{"from":"08:00:00","to":"12:00:00"},{"from":"11:00:00","to":"13:00:00"}]}),("schedule",{"name":"Fixture","monday":[{"from":"08:00:00","to":"12:00:00","data":{"x":1}}]})):
+            with self.assertRaises(BridgeError):h.normalize(domain,value)
+
     def test_delete_blocked_on_known_or_new_dependency(self):
         row={"id":"fixture","name":"Fixture","min":0,"max":10,"step":1,"mode":"slider"}
         op={"action":"helper_delete","target":"input_number.fixture"}

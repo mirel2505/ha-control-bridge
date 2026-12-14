@@ -174,7 +174,7 @@ def yaml_list(settings,args,root=ROOT):
         files=sorted(files)
     return paginate(files,offset,limit)
 
-def project_yaml(node):
+def project_yaml(node,scope=(),source="configuration.yaml"):
     budget=[2500]
     def walk(n,key="",depth=0,anc=frozenset()):
         budget[0]-=1
@@ -184,7 +184,9 @@ def project_yaml(node):
         anc=anc|{id(n)}
         if isinstance(n,yaml.ScalarNode):
             if n.tag.startswith("!"):
-                return {"tag":n.tag,"value":safe_text(n.value) if n.tag.startswith("!include") and valid_path(n.value) else REDACTED}
+                resolved=(PurePosixPath(source).parent/n.value).as_posix() if n.tag in INCLUDE_TAGS and reference_path(n.value,n.tag) else None
+                visible=resolved is not None and reference_path(resolved,n.tag) and (scope==("*",) or n.tag=="!include" and resolved in scope)
+                return {"tag":n.tag if n.tag in INCLUDE_TAGS else "[filtered]","value":safe_text(resolved) if visible else REDACTED}
             if n.tag=="tag:yaml.org,2002:null":return None
             if n.tag=="tag:yaml.org,2002:bool":return n.value.lower() in {"true","yes","on"}
             if n.tag in {"tag:yaml.org,2002:int","tag:yaml.org,2002:float"}:
@@ -204,6 +206,41 @@ def project_yaml(node):
         return REDACTED
     return walk(node)
 
+INCLUDE_TAGS={"!include","!include_dir_list","!include_dir_named","!include_dir_merge_list","!include_dir_merge_named"}
+def reference_path(value,kind):
+    if kind=="!include":return valid_path(value)
+    if not isinstance(value,str) or not value or len(value)>512 or "\\" in value:return False
+    return valid_path(value+"/placeholder.yaml")
+
+def yaml_references(node,scope,source):
+    # No filesystem traversal, no tag evaluation and no secret names.
+    items=[];visited=0;truncated=False
+    def walk(n,anc=frozenset(),depth=0):
+        nonlocal visited,truncated
+        if n is None:return
+        if visited>=2500 or depth>16 or id(n) in anc:
+            truncated=True;return
+        visited+=1
+        if isinstance(n,yaml.ScalarNode) and n.tag in INCLUDE_TAGS:
+            if len(items)>=100:truncated=True;return
+            v=n.value
+            safe=reference_path(v,n.tag)
+            # Includes are relative to the containing file. Never disclose a
+            # target outside the read scope or claim that a reference exists.
+            resolved=(PurePosixPath(source).parent/v).as_posix() if safe else None
+            if resolved is not None and not reference_path(resolved,n.tag):resolved=None
+            visible=resolved is not None and (scope==("*",) or (n.tag=="!include" and resolved in scope))
+            item={"kind":n.tag,"target":resolved if visible else None}
+            if item not in items:items.append(item)
+        elif isinstance(n,yaml.MappingNode):
+            for k,v in n.value:
+                if isinstance(k,yaml.ScalarNode) and not SECRET.search(k.value) and not re.fullmatch(r"pin|code|key|auth|ssid|username|password",k.value,re.I):
+                    walk(v,anc|{id(n)},depth+1)
+        elif isinstance(n,yaml.SequenceNode):
+            for v in n.value:walk(v,anc|{id(n)},depth+1)
+    walk(node)
+    return {"scope":"literal_includes_only","items":items,"truncated":truncated}
+
 def yaml_read(settings,args,root=ROOT):
     if set(args)!={"path"} or not valid_path(args["path"]):
         raise BridgeError("YAML_PATH_NOT_ALLOWED")
@@ -212,7 +249,7 @@ def yaml_read(settings,args,root=ROOT):
     try:
         data=open_yaml(root,name)
         node=yaml.compose(data.decode("utf-8"),Loader=yaml.SafeLoader)
-        projection=project_yaml(node)
-        return {"path":name,"sha256":hashlib.sha256(data).hexdigest(),"projection":projection,"filtered":True,"raw_content":False}
+        projection=project_yaml(node,scope,name)
+        return {"path":name,"sha256":hashlib.sha256(data).hexdigest(),"projection":projection,"filtered":True,"raw_content":False,"references":yaml_references(node,scope,name)}
     except (OSError,UnicodeError,yaml.YAMLError,RecursionError) as e:
         raise BridgeError("YAML_READ_FAILED") from None
