@@ -38,18 +38,28 @@ def value_valid(field,v):
     if field=="layout":return v in ("horizontal","vertical") if isinstance(v,str) else False
     if field=="columns":return type(v) is int and 1<=v<=12
     return type(v) is bool
-def edits(op):
+HASH=re.compile(r"[a-f0-9]{64}\Z")
+
+def patch_request(op):
     try:v=json.loads(op["configuration"],object_pairs_hook=pairs)
     except (ValueError,TypeError,RecursionError):fail()
-    if not isinstance(v,dict) or set(v)!={"edits"} or not isinstance(v["edits"],list) or not 1<=len(v["edits"])<=6:fail()
+    if not isinstance(v,dict) or set(v)-{"edits","expected_sha256","result_sha256"} or "edits" not in v or not isinstance(v["edits"],list) or not 1<=len(v["edits"])<=6:fail()
+    for field in ("expected_sha256","result_sha256"):
+        if field in v and (not isinstance(v[field],str) or not HASH.fullmatch(v[field])):fail()
+    if "result_sha256" in v and ("expected_sha256" not in v or v["result_sha256"]==v["expected_sha256"]):fail()
     seen=set()
     for edit in v["edits"]:
-        if not isinstance(edit,dict) or set(edit)!={"path","value"}:fail()
+        if not isinstance(edit,dict) or set(edit) not in ({"path","value"},{"path","remove"}):fail()
         path=path_valid(edit["path"])
         k=tuple(path)
-        if k in seen or not value_valid(path[-1],edit["value"]):fail()
+        if k in seen:fail()
+        if "remove" in edit:
+            if edit["remove"] is not True or "expected_sha256" not in v or "result_sha256" not in v:fail()
+        elif not value_valid(path[-1],edit["value"]):fail()
         seen.add(k)
-    return v["edits"]
+    return v
+
+def edits(op):return patch_request(op)["edits"]
 def parse(op):
     if set(op)!={"action","target","configuration"} or not isinstance(op["target"],str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,79}",op["target"]) or "-" not in op["target"] or SECRET.search(op["target"]) or not isinstance(op["configuration"],str) or len(op["configuration"])>1500:fail("INVALID_ARGUMENTS")
     edits(op)
@@ -83,27 +93,39 @@ def node(raw,path):
     return current
 def prior_and_desired(op,raw):
     prior={"sha256":digest(raw),"values":[]}
+    request=patch_request(op)
+    if "expected_sha256" in request and request["expected_sha256"]!=prior["sha256"]:fail("STATE_CHANGED")
     wanted=copy.deepcopy(raw)
-    for edit in edits(op):
+    for edit in request["edits"]:
         path=edit["path"];field=path[-1];original=node(raw,path)
         present=field in original
         if present and not value_valid(field,original[field]):fail("DASHBOARD_FIELD_UNSUPPORTED")
         prior["values"].append({"path":path,"present":present,**({"value":original[field]} if present else {})})
-        node(wanted,path)[field]=edit["value"]
+        if "remove" in edit:
+            if not present:fail("STATE_CHANGED")
+            del node(wanted,path)[field]
+        else:node(wanted,path)[field]=edit["value"]
     if len(json.dumps(prior,ensure_ascii=True,separators=(",",":")))>2000:fail()
-    if digest(wanted)==prior["sha256"]:fail("CONFIG_NO_CHANGE")
+    wanted_hash=digest(wanted)
+    if wanted_hash==prior["sha256"]:fail("CONFIG_NO_CHANGE")
+    if "result_sha256" in request and wanted_hash!=request["result_sha256"]:fail("STATE_CHANGED")
     return prior,wanted
 def inspect(op,ws):
     prior,_=prior_and_desired(op,load(op["target"],ws));return prior
 def verify(op,evidence,ws):
     expected=evidence.get("sha256")
     raw=load(op["target"],ws)
-    if not isinstance(expected,str) or digest(raw)!=expected:fail("WRITE_UNVERIFIED")
+    request=patch_request(op)
+    if not isinstance(expected,str) or digest(raw)!=expected or ("result_sha256" in request and expected!=request["result_sha256"]):fail("WRITE_UNVERIFIED")
     values=[]
     for edit in edits(op):
         path=edit["path"];n=node(raw,path)
-        if path[-1] not in n or n[path[-1]]!=edit["value"]:fail("WRITE_UNVERIFIED")
-        values.append({"path":path,"value":n[path[-1]]})
+        if "remove" in edit:
+            if path[-1] in n:fail("WRITE_UNVERIFIED")
+            values.append({"path":path,"present":False})
+        else:
+            if path[-1] not in n or n[path[-1]]!=edit["value"]:fail("WRITE_UNVERIFIED")
+            values.append({"path":path,"value":n[path[-1]]})
     return {"sha256":expected,"values":values}
 def dispatch(op,prior,ws,receipt,retry):
     fresh,wanted=prior_and_desired(op,load(op["target"],ws))

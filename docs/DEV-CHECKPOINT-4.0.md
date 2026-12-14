@@ -10,3 +10,6 @@ Registry protocol v2. New internal bridge_prepare_config_action exposes only das
 
 ## A3 — capability inventory and Supervisor configuration policy
 The existing read capability response includes a versioned projection of six enum groups derived from actual registered MCP definitions. No provider data or credentials. Supervisor app settings/options mutations (including restore/apply through operation) now require both configuration permission and Full Access; normal integration metadata remains Read/Write, integration lifecycle Full Access. Existing exact per-app scope remains. Tests staged; no HAOS or CI. Legacy direct transport policy remains Worker migration work.
+
+## B1 — hash-bound dashboard patch and inverse
+Storage dashboard point edits accept optional expected_sha256 and result_sha256, checked before dispatch. Removal of eligible scalar fields requires both hashes and prior presence, verified absence after save. Inverse restores eligible old values or removes previously absent fields only if entire resulting configuration matches expected original hash. Existing edit envelope and readback retained, no raw config exposed; no journal migration. Full-fidelity nested edits, native validation, persistent dedicated backup/restore and YAML remain open. Tests staged, not run; no deployment.
