@@ -48,14 +48,26 @@ def inspect(op,ws):
         if row.get("slug")!=slug or row.get("state") not in ("started","stopped") or not valid_version(row.get("version")):fail("BACKUP_UNVERIFIED")
         apps.append({"slug":slug,"version":row["version"]})
     return {"core_version":core,"apps":apps}
+def local_metadata(raw,homeassistant):
+    """Match native local location metadata; no archive integrity claim."""
+    size=raw.get("size_bytes")
+    protected=raw.get("protected")
+    if type(size) is not int or not 0<size<=9007199254740991 or type(protected) is not bool:fail("BACKUP_UNVERIFIED")
+    if "location" not in raw or raw["location"] not in (None,".local") or raw.get("locations") not in ([None],[".local"]):fail("BACKUP_UNVERIFIED")
+    attrs=raw.get("location_attributes")
+    if not isinstance(attrs,dict) or set(attrs)!={".local"} or not isinstance(attrs[".local"],dict):fail("BACKUP_UNVERIFIED")
+    local=attrs[".local"]
+    if type(local.get("size_bytes")) is not int or local["size_bytes"]!=size or local.get("protected") is not protected:fail("BACKUP_UNVERIFIED")
+    if "homeassistant_exclude_database" not in raw or raw["homeassistant_exclude_database"] is not (False if homeassistant else None):fail("BACKUP_UNVERIFIED")
+    return {"local_only":True,"database_excluded":False if homeassistant else None}
+
 def verify(op,prior,id,receipt,ws,earliest,latest):
     slug=receipt.get("backup")
     if not valid_slug(slug):fail("BACKUP_UNVERIFIED")
     raw=data(ws,"/backups/"+slug+"/info")
     desired=config(op)
     if raw.get("slug")!=slug or raw.get("type")!="partial" or raw.get("name")!="HA Control "+id or type(raw.get("protected")) is not bool or type(raw.get("size_bytes")) is not int or raw["size_bytes"]<=0:fail("BACKUP_UNVERIFIED")
-    if "location" not in raw or raw["location"] not in (None,"local"):fail("BACKUP_UNVERIFIED")
-    if "locations" in raw and raw["locations"] not in ([None],["local"]):fail("BACKUP_UNVERIFIED")
+    metadata=local_metadata(raw,desired["homeassistant"])
     try:
         date=datetime.fromisoformat(raw["date"].replace("Z","+00:00"))
         if date.tzinfo is None or not earliest<=date<=latest:fail("BACKUP_UNVERIFIED")
@@ -66,11 +78,12 @@ def verify(op,prior,id,receipt,ws,earliest,latest):
     actual=sorted(({"slug":a["slug"],"version":a["version"]} for a in apps),key=lambda a:a["slug"])
     core=raw.get("homeassistant")
     if "homeassistant" not in raw or (core not in (None,"") and not valid_version(core)) or actual!=prior["apps"] or not isinstance(folders,list) or any(f not in FOLDERS for f in folders) or sorted(folders)!=desired["folders"] or (core or None)!=prior["core_version"]:fail("BACKUP_UNVERIFIED")
-    return {"backup":slug,"name":raw["name"],"type":"partial","date":date.astimezone(timezone.utc).isoformat(),"size_bytes":raw["size_bytes"],"protected":raw["protected"],"core_version":prior["core_version"],"apps":actual,"folders":desired["folders"],"verification":"native_partial_inventory"}
+    return {"backup":slug,"name":raw["name"],"type":"partial","date":date.astimezone(timezone.utc).isoformat(),"size_bytes":raw["size_bytes"],"protected":raw["protected"],"core_version":prior["core_version"],"apps":actual,"folders":desired["folders"],"verification":"native_partial_inventory_v2",**metadata}
 def dispatch(op,prior,id,ws,receipt,retry,now):
     if prior is None or inspect(op,ws)!=prior:fail("STATE_CHANGED")
     desired=config(op)
     payload={"name":"HA Control "+id,"homeassistant":desired["homeassistant"],"addons":desired["apps"],"folders":desired["folders"],"background":False,"location":[None]}
+    if desired["homeassistant"]:payload["homeassistant_exclude_database"]=False
     result=data(ws,"/backups/new/partial","post",payload)
     slug=result.get("slug")
     if not valid_slug(slug):fail("BACKUP_UNVERIFIED")
