@@ -38,7 +38,7 @@ def history_detail(op,observed,stage):
         return value if isinstance(value,str) and len(value)<=180 and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:/-]*",value) and safe_text(value)!=REDACTED else None
     def scalar(value):
         if type(value) is bool:return value
-        if type(value) in (int,float) and math.isfinite(value) and abs(value)<=1e12:return value
+        if type(value) in (int,float) and abs(value)<=1e12 and math.isfinite(value):return value
         if isinstance(value,str) and len(value)<=120 and safe_text(value)!=REDACTED:return value
         return None
     kind=op.get("kind")
@@ -49,12 +49,15 @@ def history_detail(op,observed,stage):
             if isinstance(prior,dict):detail["before"]=scalar(prior.get("installed_version"))
             detail["requested"]=scalar(op.get("version"))
             # Do not infer the installed version from the requested value.
-            if stage=="done" and isinstance(observed,dict):detail["verified"]=scalar(observed.get("installed_version"))
+            if stage=="done" and isinstance(observed,dict) and observed.get("installed_version")==op.get("version") and isinstance(op.get("version"),str):
+                detail["verified"]=scalar(observed["installed_version"])
         if kind=="system" and op.get("action") in ("skip_update","clear_skipped_update"):
             detail["requested"]=scalar(op.get("version"))
             # Never infer a marker or a cleared marker from an absent receipt.
             if stage=="done" and isinstance(observed,dict) and "skipped_version" in observed:
-                detail["verified"]="Marcaj eliminat" if observed["skipped_version"] is None else scalar(observed["skipped_version"])
+                marker=observed["skipped_version"]
+                if op["action"]=="clear_skipped_update" and marker is None:detail["verified"]="Marcaj eliminat"
+                elif op["action"]=="skip_update" and isinstance(marker,str) and marker==op.get("version"):detail["verified"]=scalar(marker)
         if kind=="system" and op.get("action") in ("backup_full","backup_partial") and stage=="done" and isinstance(observed,dict):
             detail["backup"]=identifier(observed.get("backup"))
             detail["verification"]=scalar(observed.get("verification"))
