@@ -123,6 +123,11 @@ def render_write_plans():
             summary='<p><strong>Editare punctuală YAML: '+escape(operation["path"])+'</strong><br>'+escape(json.dumps(patch["node_path"],ensure_ascii=False))+'<br>Anterior: '+escape(patch["prior"])+' → Solicitat: '+escape(patch["value"])+'</p><p>Restul fișierului rămâne identic. Configurația Home Assistant este verificată înainte și după scriere; revenirea este condiționată de amprenta exactă.</p><details><summary>Amprente exacte</summary><pre>'+op+'</pre></details>'
         elif operation.get("kind")=="system" and operation.get("action")=="dashboard_patch":
             summary='<p><strong>Modificare punctuală dashboard: '+escape(operation["target"])+'</strong></p><p>Câmpurile neatinse sunt păstrate și verificate prin amprenta configurației integrale.</p><pre>'+op+'</pre>'
+        elif operation.get("kind")=="system" and operation.get("action") in ("registry_create","registry_delete","integration_enable","integration_disable"):
+            action=operation["action"]
+            labels={"registry_create":"Creare registru","registry_delete":"Ștergere registru","integration_enable":"Activare integrare","integration_disable":"Dezactivare integrare"}
+            warning="<p>Ștergere ireversibilă: ID-ul și referințele dinamice/YAML nu sunt garantat recuperabile. Sunt verificate doar asocierile native.</p>" if action=="registry_delete" else "<p>Poate întrerupe funcționarea dispozitivelor și automatizărilor. Nu se repornește automat Home Assistant.</p>" if action.startswith("integration_") else "<p>ID-ul nou este atribuit de Home Assistant.</p>"
+            summary='<p><strong>'+labels[action]+': '+escape(operation["target"])+'</strong></p>'+warning+'<pre>'+op+'</pre>'
         elif operation.get("kind")=="system" and operation.get("action") in ("helper_create","helper_update","helper_delete"):
             labels={"helper_create":"Creare","helper_update":"Modificare","helper_delete":"Ștergere"}
             label=labels[operation["action"]]

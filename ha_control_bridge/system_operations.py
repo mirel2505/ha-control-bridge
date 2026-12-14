@@ -5,6 +5,7 @@ No HA operations are invoked by importing this module.
 from datetime import datetime, timezone, timedelta
 import hashlib
 import helper_operations
+import lifecycle_operations
 import dashboard_patch
 import json
 import os
@@ -56,6 +57,7 @@ def _parse_adapter(args):
     if not isinstance(args,dict) or not isinstance(args.get("action"),str) or args["action"] not in ACTIONS:
         fail("INVALID_ARGUMENTS")
     action=args["action"]
+    if action in lifecycle_operations.ACTIONS:return lifecycle_operations.parse(args)
     if action in helper_operations.ACTIONS:return helper_operations.parse(args)
     if action=="dashboard_patch":return dashboard_patch.parse(args)
     if action in ("app_install","app_uninstall"):
@@ -277,6 +279,7 @@ def verify_update(op,prior,ws,read):
 
 def inspect(args,ws=_exchange,send=post,now=None,read=None):
     op=parse(args); action=op["action"]; now=now or datetime.now(timezone.utc)
+    if action in lifecycle_operations.ACTIONS:return lifecycle_operations.inspect(op,ws)
     if action in helper_operations.ACTIONS:return helper_operations.inspect(op,ws)
     if action=="dashboard_patch":return dashboard_patch.inspect(op,ws)
     if action in ("app_install","app_uninstall"):return inspect_app_lifecycle(op,ws)
@@ -357,6 +360,7 @@ def reconcile(record,receipt,ws=None,now=None,read=None):
         expected=receipt.get("backup") if isinstance(receipt,dict) else None
         return named_backup(id,ws,expiry-timedelta(seconds=360),min(now+timedelta(seconds=60),expiry+timedelta(minutes=10)),expected)
     if not isinstance(receipt,dict) or receipt.get("accepted") is not True:return None
+    if action in lifecycle_operations.ACTIONS:return lifecycle_operations.verify(op,op["prior"],receipt,ws)
     if action in helper_operations.ACTIONS:return helper_operations.verify(op,op["prior"],receipt,ws)
     if action=="dashboard_patch":return dashboard_patch.verify(op,receipt,ws)
     if action in ("app_install","app_uninstall"):return verify_app_lifecycle(op,op["prior"],ws)
@@ -379,6 +383,7 @@ def dispatch(args,id,ws=_exchange,send=post,now=None,receipt=lambda value:None,p
     """Call only after durable intent and approval. Never retry transport failures."""
     op=parse(args); action=op["action"]; started=now or datetime.now(timezone.utc)
     if not identifier(id,PLAN):fail("INVALID_ARGUMENTS")
+    if action in lifecycle_operations.ACTIONS:return lifecycle_operations.dispatch(op,prior,ws,receipt,retry_read)
     if action in helper_operations.ACTIONS:return helper_operations.dispatch(op,prior,ws,receipt,retry_read)
     if action=="dashboard_patch":return dashboard_patch.dispatch(op,prior,ws,receipt,retry_read)
     if action in ("app_install","app_uninstall"):
