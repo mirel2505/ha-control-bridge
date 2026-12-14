@@ -50,6 +50,11 @@ def history_detail(op,observed,stage):
             detail["requested"]=scalar(op.get("version"))
             # Do not infer the installed version from the requested value.
             if stage=="done" and isinstance(observed,dict):detail["verified"]=scalar(observed.get("installed_version"))
+        if kind=="system" and op.get("action") in ("backup_full","backup_partial") and stage=="done" and isinstance(observed,dict):
+            detail["backup"]=identifier(observed.get("backup"))
+            detail["verification"]=scalar(observed.get("verification"))
+            size=observed.get("size_bytes")
+            if type(size) is int and 0<size<=10**12:detail["size_bytes"]=size
         return detail
     if isinstance(op.get("service"),str) and isinstance(op.get("entity_id"),str):
         return {"action":identifier(op["service"]),"target":identifier(op["entity_id"]),"before":scalar(op.get("prior")),"requested":scalar(op.get("desired")),"verified":scalar(observed) if stage=="done" else None}
@@ -132,6 +137,10 @@ class Journal:
             if row is None:fail("PLAN_CONSUMED")
             value=encoded(observed,4096 if json.loads(row[0]).get("kind")=="system" else MAX_JSON)
             if db.execute("UPDATE operations SET stage=?, observed=? WHERE id=? AND stage='running'",(stage,value,id)).rowcount!=1:fail("PLAN_CONSUMED")
+    def mark_uncertain(self,id):
+        """Finalize only an interrupted running intent. Never replace terminal evidence."""
+        with self._transaction() as db:
+            return db.execute("UPDATE operations SET stage='uncertain' WHERE id=? AND stage='running'",(id,)).rowcount==1
     def record_receipt(self,id,evidence):
         value=encoded(evidence,1024)
         with self._transaction() as db:
@@ -142,8 +151,12 @@ class Journal:
             row=db.execute("SELECT evidence FROM receipts WHERE id=?",(id,)).fetchone()
             return json.loads(row[0]) if row else None
     def reconcile(self,id,observed):
-        value=encoded(observed,4096)
+        # Same bound as finish; do not convert absent evidence into success.
+        if observed is None:fail("INVALID_ARGUMENTS")
         with self._transaction() as db:
+            row=db.execute("SELECT operation FROM operations WHERE id=? AND stage='uncertain'",(id,)).fetchone()
+            if row is None:fail("PLAN_CONSUMED")
+            value=encoded(observed,4096 if json.loads(row[0]).get("kind")=="system" else MAX_JSON)
             if db.execute("UPDATE operations SET stage='done', observed=? WHERE id=? AND stage='uncertain'",(value,id)).rowcount!=1:fail("PLAN_CONSUMED")
     def recover(self):
         # Startup only, before serving requests; not while an executor is alive.

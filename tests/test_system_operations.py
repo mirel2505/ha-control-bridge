@@ -372,3 +372,54 @@ class LatestUpdateTests(unittest.TestCase):
         for provider,features in (("marketplace",29),("hassio",15)):
             ws,read,_=self.fixtures(provider,features)
             with self.assertRaisesRegex(BridgeError,"UPDATE_FEATURE_UNSUPPORTED"):s.inspect(op,ws=ws,read=read)
+
+
+class DurableRecoveryRegressionTests(unittest.TestCase):
+    def test_interrupted_finalization_never_overwrites_evidence(self):
+        with tempfile.TemporaryDirectory() as d:
+            j=Journal(d)
+            j.begin(ID,{"action":"backup_full"},"valid",12345)
+            j.record_receipt(ID,{"accepted":True,"backup":"fixture"})
+            self.assertTrue(j.mark_uncertain(ID))
+            self.assertFalse(j.mark_uncertain(ID))
+            self.assertEqual(j.receipt(ID),{"accepted":True,"backup":"fixture"})
+            with self.assertRaisesRegex(BridgeError,"INVALID_ARGUMENTS"):j.reconcile(ID,None)
+            self.assertEqual(j.status(ID)["stage"],"uncertain")
+            j.reconcile(ID,{"backup":"fixture"})
+            self.assertFalse(j.mark_uncertain(ID))
+            self.assertEqual(j.status(ID)["observed"],{"backup":"fixture"})
+
+    def test_unexpected_adapter_exception_records_uncertainty_without_replay(self):
+        from bridge_actions import Plans
+        from unittest.mock import patch
+        settings={"extended_read":True,"read_scope":"all","writes_enabled":True,"write_scope":"approved","system_writes":True}
+        with tempfile.TemporaryDirectory() as d:
+            j=Journal(d);p=Plans();p.attach_system_journal(j)
+            def interrupted(*args,**kwargs):
+                kwargs["receipt"]({"accepted":True,"backup":"fixture"})
+                raise ValueError("synthetic adapter interruption")
+            with patch.object(s,"inspect",return_value="valid"),patch.object(s,"dispatch",side_effect=interrupted) as send:
+                row=p.prepare_system(settings,{"action":"backup_full"})
+                id=row["id"]
+                p.local_decision(id,p.local_pending()[0]["nonce"],"approve")
+                with self.assertRaises(ValueError):p.execute(settings,id)
+                self.assertEqual(j.status(id)["stage"],"uncertain")
+                self.assertEqual(j.receipt(id),{"accepted":True,"backup":"fixture"})
+                with self.assertRaisesRegex(BridgeError,"CONFIRMATION_REQUIRED"):p.execute(settings,id)
+                restarted=Plans();restarted.attach_system_journal(Journal(d))
+                self.assertEqual(restarted.status(id)["stage"],"uncertain")
+                self.assertNotIn("observed",restarted.status(id))
+                send.assert_called_once()
+
+    def test_reconciled_result_limit_matches_original_kind(self):
+        with tempfile.TemporaryDirectory() as d:
+            j=Journal(d)
+            j.begin_projected(ID,{"kind":"configuration","domain":"script","config_id":"fixture"},12345)
+            j.mark_uncertain(ID)
+            observed={"configuration":{"description":"x"*5000}}
+            j.reconcile(ID,observed)
+            self.assertEqual(j.status(ID)["observed"],observed)
+            j.begin(OTHER,{"action":"backup_full"},"valid",12345)
+            j.mark_uncertain(OTHER)
+            with self.assertRaisesRegex(BridgeError,"INVALID_ARGUMENTS"):j.reconcile(OTHER,{"bad":"x"*5000})
+            self.assertEqual(j.status(OTHER)["stage"],"uncertain")

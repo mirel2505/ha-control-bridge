@@ -119,7 +119,7 @@ class Plans:
         self.clock=clock; self.lock=threading.RLock(); self.rows={}; self.system_journal=None; self.scope_change_pending=False
     def _system_row(self,record):
         return {"id":record["id"],"nonce":secrets.token_urlsafe(32),"stage":record["stage"],"expires":record["expires"],
-                "operation":record["operation"],"observed":record["observed"],"_projected":True}
+                "operation":record["operation"],**({"observed":record["observed"]} if record["observed"] is not None else {}),"_projected":True}
     def attach_system_journal(self,journal):
         # Startup only: local approvals are never persisted or replayed.
         with self.lock:
@@ -196,9 +196,14 @@ class Plans:
     def status(self,id,settings=None):
         with self.lock:
             row=self._row(id)
-            if settings is not None and row["stage"]=="uncertain" and row["operation"].get("kind")=="system" and self.system_operation_enabled(settings,row["operation"].get("action")):
+            if settings is not None and not self.scope_change_pending and row["stage"]=="uncertain" and row["operation"].get("kind")=="system" and self.system_operation_enabled(settings,row["operation"].get("action")):
                 import system_operations
                 record=self.system_journal.status(id)
+                if record["stage"]=="running":
+                    # The in-memory row is uncertain only after its executor
+                    # has exited; recover a failed journal-finalization write.
+                    self.system_journal.mark_uncertain(id)
+                    record=self.system_journal.status(id)
                 # Only durable uncertain records can be recovered. No dispatch.
                 if record["stage"]=="uncertain":
                     try:observed=system_operations.reconcile(record,self.system_journal.receipt(id))
@@ -253,13 +258,10 @@ class Plans:
                 if system_operations.inspect(args)!=op["prior"]:raise BridgeError("STATE_CHANGED")
                 if row["expires"]<=self.clock():raise BridgeError("PLAN_EXPIRED")
                 self.system_journal.begin(id,args,op['prior'],row['expires'])
+                recorded=True
                 stage="uncertain"
-                try:
-                    if row["expires"]<=self.clock():raise BridgeError("PLAN_EXPIRED")
-                    final_stage,observed=system_operations.dispatch(args,id,receipt=lambda value:self.system_journal.record_receipt(id,value),prior=op["prior"])
-                except BridgeError:
-                    self.system_journal.finish(id,"uncertain",None)
-                    raise
+                if row["expires"]<=self.clock():raise BridgeError("PLAN_EXPIRED")
+                final_stage,observed=system_operations.dispatch(args,id,receipt=lambda value:self.system_journal.record_receipt(id,value),prior=op["prior"])
                 self.system_journal.finish(id,final_stage,observed)
                 stage=final_stage
                 with self.lock:row["observed"]=observed
@@ -302,7 +304,7 @@ class Plans:
                 if recorded and stage=="uncertain":
                     # If the durable state cannot be updated, the running intent
                     # still survives restart and blocks further writes.
-                    try:self.system_journal.finish(id,"uncertain",None)
+                    try:self.system_journal.mark_uncertain(id)
                     except BridgeError:pass
 
 PLANS=Plans()
