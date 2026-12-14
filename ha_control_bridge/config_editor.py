@@ -304,7 +304,7 @@ def blueprint_config(domain,v):
     ref=v["use_blueprint"]
     keys(ref,("path","input"),("path","input"))
     path=ref["path"]
-    if not isinstance(path,str) or len(path)>240 or not path.endswith((".yaml",".yml")) or SECRET.search(path) or not 1<=len(path.split("/"))<=5 or not all(BLUEPRINT_PART.fullmatch(x) for x in path.split("/")):invalid()
+    if not isinstance(path,str) or len(path)>240 or not path.endswith(".yaml") or SECRET.search(path) or not 1<=len(path.split("/"))<=5 or not all(BLUEPRINT_PART.fullmatch(x) for x in path.split("/")):invalid()
     inputs=ref["input"]
     if not isinstance(inputs,dict) or len(inputs)>20:invalid()
     def safe_entity(x):
