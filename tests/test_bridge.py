@@ -165,3 +165,15 @@ class DeferredDiagnosticTests(unittest.TestCase):
             page=bridge.render_local_diagnostics(True)
             probe.assert_called_once()
             self.assertIn("Verificat",page)
+
+class UpdateMarkerPanelTests(unittest.TestCase):
+    def test_exact_local_approval_is_not_an_installation(self):
+        from bridge_actions import PLANS
+        for action,label in (("skip_update","Ignoră actualizarea"),("clear_skipped_update","Reactivează actualizarea ignorată")):
+            row={"id":"a"*32,"nonce":"x"*43,"stage":"pending","operation":{"kind":"system","action":action,"target":"update.fixture","version":"2.0","prior":{"installed_version":"1.0"}}}
+            with patch.object(PLANS,"local_pending",return_value=[row]):
+                page=bridge.render_write_plans()
+            self.assertIn(label,page)
+            self.assertIn("Versiune: 2.0",page)
+            self.assertIn("Nu instalează actualizări",page)
+            self.assertIn('value="approve"',page)
