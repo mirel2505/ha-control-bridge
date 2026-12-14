@@ -62,6 +62,7 @@ def history_row(row,entity,broad=False):
 # This internal allowlist is not a remote MCP argument.
 ADMIN_COMMANDS={
     "marketplace_repositories":"marketplace/repositories/list",
+    "entity_dependencies":"search/related",
     "entities":"config/entity_registry/list","entity_detail":"config/entity_registry/get","devices":"config/device_registry/list",
     "areas":"config/area_registry/list","floors":"config/floor_registry/list",
     "labels":"config/label_registry/list","integrations":"config_entries/get",
@@ -155,6 +156,8 @@ def local_ws(command,parameters,token=None,connect=None):
     if command in ADMIN_COMMANDS.values():
         if command=="marketplace/repositories/list":
             if parameters!={"categories":["integration"]}:raise BridgeError("INVALID_ARGUMENTS")
+        elif command=="search/related":
+            if set(parameters)!={"item_type","item_id","include_disabled_entities"} or parameters["item_type"]!="entity" or parameters["include_disabled_entities"] is not True or not isinstance(parameters["item_id"],str) or not re.fullmatch(r"[a-z][a-z0-9_]*\.[a-z0-9_]{1,150}",parameters["item_id"]) or SECRET.search(parameters["item_id"]):raise BridgeError("INVALID_ARGUMENTS")
         elif command=="config/entity_registry/get":
             if set(parameters)!={"entity_id"} or not isinstance(parameters["entity_id"],str) or not re.fullmatch(r"(automation|script|scene)\.[a-z0-9_]{1,150}",parameters["entity_id"]) or SECRET.search(parameters["entity_id"]):
                 raise BridgeError("INVALID_ARGUMENTS")
