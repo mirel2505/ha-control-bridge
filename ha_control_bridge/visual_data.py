@@ -1,0 +1,40 @@
+"""Data-only presentation options, independent of custom card implementation.
+No executable options, raw templates, arbitrary text, URLs or sensitive fields.
+A valid data shape is not proof of a third-party plugin's semantics.
+"""
+import json
+import re
+
+VISUAL = re.compile(r"(?:appearance|visual_options|display_options|layout_options|chart_options|font_options|label_options|show_[a-z0-9_]+|hide_[a-z0-9_]+|(?:display|visual|font|chart|axis|label|grid|margin|padding|color|border|legend|spacing|alignment)_[a-z0-9_]+)\Z")
+BLOCKED = re.compile(r"passw|token|secret|credential|cookie|authorization|webhook|key|pin|auth|cipher|mnemonic|session|code|script|command|action|service|resource|url|uri|http|html|template|payload|header|endpoint|network|permission|admin|user|account|host|path|file|image|camera|link|source|target|entity|event|data|eval|exec|plugin|install|debug|log",re.I)
+INNER = frozenset(("enabled","visible","size","width","height","rows","columns","left","right","top","bottom","min","max","step","color","background","radius","padding","margin","opacity","align","position","orientation","weight","gap","spacing","labels","legend","values","ticks","scale","format","style","line","points","outline","shadow","bold","italic"))
+ENUM = frozenset(("none","auto","normal","small","medium","large","horizontal","vertical","left","right","top","bottom","center","start","end","solid","dashed","dotted","linear","logarithmic","light","dark","compact","comfortable","red","green","blue","orange","yellow","purple","white","black","gray","grey","transparent"))
+
+def visual_field(k):
+    return isinstance(k,str) and 1<=len(k)<=60 and VISUAL.fullmatch(k) is not None and not BLOCKED.search(k)
+
+def visual_value(value):
+    budget=[48]
+    def walk(v,depth):
+        budget[0]-=1
+        if budget[0]<0 or depth>3:return False
+        if type(v) is bool:return True
+        if type(v) is int:return -1000000<=v<=1000000
+        if isinstance(v,str):
+            return v in ENUM or re.fullmatch(r"#[0-9a-fA-F]{6}|(?:0|[1-9][0-9]{0,2})(?:px|%)",v) is not None
+        if isinstance(v,list):return len(v)<=8 and all(walk(x,depth+1) for x in v)
+        if isinstance(v,dict):
+            return len(v)<=12 and all(isinstance(k,str) and (k in INNER or visual_field(k)) and not BLOCKED.search(k) and walk(x,depth+1) for k,x in v.items())
+        return False
+    return walk(value,0) and len(json.dumps(value,ensure_ascii=True,separators=(",",":")))<=512
+
+def custom_kind(kind):
+    return isinstance(kind,str) and re.fullmatch(r"custom:[a-z0-9][a-z0-9_-]{0,99}",kind) is not None and not BLOCKED.search(kind[7:])
+
+def visual_collection(raw,path):
+    if not path or not visual_field(path[-1]) or not isinstance(raw,str) or not 2<=len(raw)<=512 or raw[0] not in "[{":return None
+    try:
+        value=json.loads(raw)
+        if isinstance(value,(dict,list)) and visual_value(value) and json.dumps(value,ensure_ascii=True,separators=(",",":"))==raw:return value
+    except (ValueError,TypeError,RecursionError):pass
+    return None
