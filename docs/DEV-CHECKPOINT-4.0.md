@@ -60,3 +60,5 @@ Registry protocol v3 adds registry_create (Read/Write), registry_delete and inte
 
 ## C5a — bounded native Group creation
 Adds group_create (Read/Write) to unreleased v3 registry; fixed Group config flow for light/switch/binary_sensor, 2–20 distinct same-domain registered enabled members, exact name/all setting, hide_members hardcoded false. Menu/form schema checked before final submission; member stable identity and group inventory rechecked; no automatic retry or generic flow API. Native entry receipt and exact runtime membership readback; all semantics not independently evaluated. Existing group editing/deletion and Template flows remain pending. Python tests staged, no native live test. Integration entry IDs accept upper-case native slugs. No deployment.
+
+C5a refinement: member identities compressed into one order-bound SHA-256 (no raw IDs), rechecked after creation too; keeps bounded system-journal payload compatible with existing 4096-byte limit. No live validation.

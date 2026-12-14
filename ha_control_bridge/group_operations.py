@@ -36,19 +36,20 @@ def entities(ws):
     result={r["entity_id"]:r for r in rows}
     if len(result)!=len(rows):fail("INVALID_UPSTREAM_RESPONSE")
     return result
+def member_digest(desired,registry):
+    members=[]
+    for e in desired["entities"]:
+        row=registry.get(e)
+        if not isinstance(row,dict) or "disabled_by" not in row or row["disabled_by"] is not None or not isinstance(row.get("unique_id"),str) or not isinstance(row.get("platform"),str):fail("REGISTRY_ID_UNVERIFIED")
+        members.append({"entity_id":e,"identity":digest([row["platform"],row["unique_id"],row.get("config_entry_id")])})
+    return digest(members)
 def inspect(op,ws):
     desired=config(op)
     all_entries=entries(ws)
     groups={k:v for k,v in all_entries.items() if v["domain"]=="group"}
     if any(not isinstance(r.get("title"),str) for r in groups.values()):fail("INVALID_UPSTREAM_RESPONSE")
     if any(r["title"].casefold()==desired["name"].casefold() for r in groups.values()):fail("REGISTRY_NAME_EXISTS")
-    registry=entities(ws)
-    members=[]
-    for e in desired["entities"]:
-        row=registry.get(e)
-        if not isinstance(row,dict) or "disabled_by" not in row or row["disabled_by"] is not None or not isinstance(row.get("unique_id"),str) or not isinstance(row.get("platform"),str):fail("REGISTRY_ID_UNVERIFIED")
-        members.append({"entity_id":e,"identity":digest([row["platform"],row["unique_id"],row.get("config_entry_id")])})
-    return {"count":len(groups),"identity":digest(sorted(groups)),"members":members}
+    return {"count":len(groups),"identity":digest(sorted(groups)),"members_sha256":member_digest(desired,entities(ws))}
 def verify(op,prior,receipt,ws,read):
     id=receipt.get("entry_id")
     if not entry_id(id):fail("WRITE_UNVERIFIED")
@@ -58,6 +59,7 @@ def verify(op,prior,receipt,ws,read):
     groups={k:v for k,v in all_entries.items() if v["domain"]=="group" and k!=id}
     if not isinstance(row,dict) or row["domain"]!="group" or row.get("title")!=desired["name"] or row.get("state")!="loaded" or len(groups)!=prior["count"] or digest(sorted(groups))!=prior["identity"]:fail("WRITE_UNVERIFIED")
     registry=entities(ws)
+    if member_digest(desired,registry)!=prior["members_sha256"]:fail("WRITE_UNVERIFIED")
     candidates=[r for r in registry.values() if r.get("config_entry_id")==id and r.get("platform")=="group" and entity(r.get("entity_id")) and r["entity_id"].startswith(op["target"]+".")]
     if len(candidates)!=1:fail("WRITE_UNVERIFIED")
     e=candidates[0]["entity_id"]
