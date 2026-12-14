@@ -95,7 +95,15 @@ def dashboard_projection(value,depth=0,budget=None):
         if len(value)>1000:raise BridgeError("RESPONSE_TOO_LARGE")
         return [dashboard_projection(v,depth+1,budget) for v in value]
     if isinstance(value,dict):
-        return {k:dashboard_projection(v,depth+1,budget) for k,v in value.items() if k in DASH_FIELDS}
+        result={k:dashboard_projection(v,depth+1,budget) for k,v in value.items() if k in DASH_FIELDS}
+        # Only the exact read-only card action is disclosed. Never expose
+        # service data, navigation paths or custom event payloads.
+        from dashboard_patch import safe_tap
+        if safe_tap(value.get("tap_action")):
+            budget[0]-=2
+            if budget[0]<0 or depth+2>18:raise BridgeError("RESPONSE_TOO_LARGE")
+            result["tap_action"]={"action":value["tap_action"]["action"]}
+        return result
     return scalar(value)
 
 def dashboard_popup_layouts(raw):
