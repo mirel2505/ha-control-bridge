@@ -71,6 +71,21 @@ class YamlEditorTests(unittest.TestCase):
         restore=y.restore_operation(self.settings,{"backup_id":id},self.root,self.backups)
         y.apply(self.settings,restore,"b"*32,self.root,self.backups,lambda:True)
         self.assertEqual(self.file.read_text(),op["prior"])
+    def test_legacy_backup_schema_and_duplicate_keys(self):
+        import json
+        op=self.op()
+        record=y.backup_record(op)
+        self.assertEqual(y.backup_json(json.dumps(record).encode()),record)
+        for bad in ({**record,"path":"../configuration.yaml"},{**record,"desired_hash":"bad"},{**record,"desired_hash":record["prior_hash"]},{**record,"prior":123},{**record,"prior":"changed"},{**record,"extra":True}):
+            with self.assertRaises(BridgeError):y.backup_json(json.dumps(bad).encode())
+        id="a"*32
+        path=self.backups/(id+".json")
+        path.write_text(json.dumps(record)[:-1]+',"path":"configuration.yaml"}')
+        path.chmod(0o600)
+        with self.assertRaisesRegex(BridgeError,"BACKUP_INVALID"):y.load_backup(self.backups,id)
+        self.assertTrue(path.exists())
+        self.assertEqual(self.file.read_text(),op["prior"])
+
     def test_backup_readback_failure_prevents_yaml_replacement(self):
         op=self.op()
         with patch("yaml_editor.load_backup",return_value={"corrupted":True}):

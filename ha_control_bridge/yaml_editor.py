@@ -275,6 +275,32 @@ def save_backup(root,id,op):
         os.fsync(fd)
     finally:os.close(fd)
 
+def validate_backup_record(backup):
+    if not isinstance(backup,dict):raise BridgeError("BACKUP_INVALID")
+    fields={"path","prior_hash","desired_hash"}
+    if set(backup) not in (fields|{"prior"},fields|{"patch"}):raise BridgeError("BACKUP_INVALID")
+    if not isinstance(backup["path"],str) or not valid_path(backup["path"]) or not all(isinstance(backup[k],str) and HASH.fullmatch(backup[k]) for k in ("prior_hash","desired_hash")) or backup["prior_hash"]==backup["desired_hash"]:raise BridgeError("BACKUP_INVALID")
+    if "patch" in backup:
+        if not valid_patch(backup["patch"],True):raise BridgeError("BACKUP_INVALID")
+    else:
+        try:
+            if not isinstance(backup["prior"],str):raise ValueError()
+            data=backup["prior"].encode("utf-8")
+            if digest(data)!=backup["prior_hash"]:raise ValueError()
+            validate_document(data)
+        except (ValueError,TypeError,BridgeError):raise BridgeError("BACKUP_INVALID") from None
+    return backup
+
+def backup_json(data):
+    def unique(pairs):
+        out={}
+        for key,value in pairs:
+            if key in out:raise ValueError("Duplicate backup key")
+            out[key]=value
+        return out
+    if len(data)>65536:raise ValueError()
+    return validate_backup_record(json.loads(data,object_pairs_hook=unique))
+
 def load_backup(backups,id):
     if not isinstance(id,str) or not BACKUP_ID.fullmatch(id):raise BridgeError("INVALID_ARGUMENTS")
     try:
@@ -286,15 +312,10 @@ def load_backup(backups,id):
             try:
                 meta=os.fstat(src)
                 if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or meta.st_uid!=os.geteuid() or meta.st_mode&0o077 or meta.st_size>65536:raise BridgeError("BACKUP_INVALID")
-                with os.fdopen(src,"rb",closefd=False) as stream:backup=json_load(stream.read(65537))
+                with os.fdopen(src,"rb",closefd=False) as stream:backup=backup_json(stream.read(65537))
             finally:os.close(src)
         finally:os.close(fd)
     except (OSError,ValueError,TypeError):raise BridgeError("BACKUP_INVALID") from None
-    if "patch" in backup:
-        if set(backup)!={"path","patch","prior_hash","desired_hash"} or not valid_path(backup["path"]) or not all(isinstance(backup[k],str) and HASH.fullmatch(backup[k]) for k in ("prior_hash","desired_hash")) or backup["prior_hash"]==backup["desired_hash"] or not valid_patch(backup["patch"],True):raise BridgeError("BACKUP_INVALID")
-        return backup
-    if set(backup)!={"path","prior","prior_hash","desired_hash"} or not isinstance(backup["prior"],str) or digest(backup["prior"].encode("utf-8"))!=backup["prior_hash"]:
-        raise BridgeError("BACKUP_INVALID")
     return backup
 
 def restore_operation(settings,args,root=ROOT,backups=BACKUPS):
@@ -305,7 +326,9 @@ def restore_operation(settings,args,root=ROOT,backups=BACKUPS):
         reverse=patch_operation(settings,{"path":backup["path"],"sha256":backup["desired_hash"],"patch":{"node_path":p["node_path"],"value":p["prior"]}},root)
         if reverse["desired_hash"]!=backup["prior_hash"] or reverse["patch"]["prior"]!=p["value"]:raise BridgeError("STATE_CHANGED")
         return reverse
-    return operation(settings,{"path":backup["path"],"sha256":backup["desired_hash"],"content":backup["prior"]},root)
+    reverse=operation(settings,{"path":backup["path"],"sha256":backup["desired_hash"],"content":backup["prior"]},root)
+    if reverse["desired_hash"]!=backup["prior_hash"]:raise BridgeError("STATE_CHANGED")
+    return reverse
 
 def check_config(token=None,opener=None):
     token=os.environ.get("SUPERVISOR_TOKEN") if token is None else token
