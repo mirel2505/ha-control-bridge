@@ -47,6 +47,7 @@ UPDATE_PLATFORMS={"hassio","marketplace"}
 UPDATE_INSTALL=1
 UPDATE_SPECIFIC_VERSION=2
 UPDATE_BACKUP=8
+UPDATE_MARKER_ACTIONS=("skip_update","clear_skipped_update")
 
 def fail(code):raise BridgeError(code)
 
@@ -73,6 +74,11 @@ def _parse_adapter(args):
     if action in ("marketplace_install","marketplace_uninstall"):
         if set(args)!={"action","target","version"} or not isinstance(args["target"],str) or not re.fullmatch(r"[0-9]{1,20}",args["target"]) or not identifier(args["version"],VERSION):
             fail("INVALID_ARGUMENTS")
+        return dict(args)
+    if action in UPDATE_MARKER_ACTIONS:
+        if set(args)!={"action","target","version"} or not identifier(args["target"],UPDATE_ENTITY) or not identifier(args["version"],VERSION):
+            fail("INVALID_ARGUMENTS")
+        if "ha_control_bridge" in args["target"]:fail("OPERATION_NOT_ALLOWED")
         return dict(args)
     if action in ("install_update","install_latest_update"):
         if set(args)!={"action","target","version","backup"} or not identifier(args["target"],UPDATE_ENTITY) or not identifier(args["version"],VERSION) or type(args["backup"]) is not bool:
@@ -260,7 +266,7 @@ def verify_marketplace(op,prior,ws):
     elif observed["installed"]:fail("WRITE_UNVERIFIED")
     return observed
 
-def update_state(target,ws,read):
+def update_state(target,ws,read,marker=False):
     registry=ws("config/entity_registry/get",{"entity_id":target})
     if not isinstance(registry,dict) or registry.get("entity_id")!=target or registry.get("platform") not in UPDATE_PLATFORMS or registry.get("disabled_by") is not None:
         fail("UPDATE_PROVIDER_UNSUPPORTED")
@@ -275,12 +281,39 @@ def update_state(target,ws,read):
     if not identifier(installed,VERSION) or not identifier(latest,VERSION) or type(features) is not int or not 0<=features<=65535 or a.get("in_progress") is not False:
         fail("STATE_UNAVAILABLE")
     fingerprint=hashlib.sha256((registry["platform"]+"\0"+uid).encode()).hexdigest()
-    return {"entity_id":target,"provider":registry["platform"],"identity":fingerprint,"installed_version":installed,"latest_version":latest,"supported_features":features,"state":row["state"]}
+    result={"entity_id":target,"provider":registry["platform"],"identity":fingerprint,"installed_version":installed,"latest_version":latest,"supported_features":features,"state":row["state"]}
+    if marker:
+        # A missing marker is not a null marker. Automatic updates or unknown
+        # attributes are not eligible for this narrowly scoped operation.
+        if "skipped_version" not in a or a.get("auto_update") is not False:
+            fail("UPDATE_FEATURE_UNSUPPORTED")
+        skipped=a["skipped_version"]
+        if skipped is not None and (not identifier(skipped,VERSION) or skipped!=latest or skipped==installed):
+            fail("STATE_UNAVAILABLE")
+        result.update(skipped_version=skipped,auto_update=False)
+    return result
 
 def verify_update(op,prior,ws,read):
     observed=update_state(op["target"],ws,read)
     if observed["identity"]!=prior["identity"] or observed["provider"]!=prior["provider"] or observed["installed_version"]!=op["version"]:
         fail("WRITE_UNVERIFIED")
+    return observed
+
+def inspect_update_marker(op,ws,read):
+    prior=update_state(op["target"],ws,read,marker=True)
+    if prior["latest_version"]!=op["version"] or prior["installed_version"]==op["version"]:
+        fail("STATE_CHANGED")
+    if op["action"]=="skip_update":
+        if prior["state"]!="on" or prior["skipped_version"] is not None:fail("STATE_CHANGED")
+    elif prior["state"]!="off" or prior["skipped_version"]!=op["version"]:fail("STATE_CHANGED")
+    return prior
+
+def verify_update_marker(op,prior,ws,read):
+    if not isinstance(prior,dict):fail("WRITE_UNVERIFIED")
+    observed=update_state(op["target"],ws,read,marker=True)
+    expected={**prior,"state":"off" if op["action"]=="skip_update" else "on",
+              "skipped_version":op["version"] if op["action"]=="skip_update" else None}
+    if observed!=expected:fail("WRITE_UNVERIFIED")
     return observed
 
 def inspect(args,ws=_exchange,send=post,now=None,read=None):
@@ -302,6 +335,7 @@ def inspect(args,ws=_exchange,send=post,now=None,read=None):
             if not isinstance(entries,list) or any(not isinstance(e,dict) or not isinstance(e.get("domain"),str) for e in entries):fail("INVALID_UPSTREAM_RESPONSE")
             if any(e["domain"]==prior["domain"] for e in entries):fail("MARKETPLACE_REPOSITORY_IN_USE")
         return prior
+    if action in UPDATE_MARKER_ACTIONS:return inspect_update_marker(op,ws,read or read_core)
     if action in ("install_update","install_latest_update"):
         prior=update_state(op["target"],ws,read or read_core)
         if prior["state"]!="on" or prior["installed_version"]==op["version"] or prior["latest_version"]!=op["version"]:fail("STATE_CHANGED")
@@ -380,6 +414,7 @@ def reconcile(record,receipt,ws=None,now=None,read=None):
     if action in ("app_install","app_uninstall"):return verify_app_lifecycle(op,op["prior"],ws)
     if action in ("marketplace_install","marketplace_uninstall"):
         return verify_marketplace(op,op["prior"],ws)
+    if action in UPDATE_MARKER_ACTIONS:return verify_update_marker(op,op["prior"],ws,read or read_core)
     if action in ("install_update","install_latest_update"):
         return verify_update(op,op["prior"],ws,read or read_core)
     if action in ("app_start","app_stop"):
@@ -422,6 +457,14 @@ def dispatch(args,id,ws=_exchange,send=post,now=None,receipt=lambda value:None,p
             ws("marketplace/repository/uninstall",{"repository":op["target"]})
         receipt({"accepted":True})
         return "done",retry_read(lambda:verify_marketplace(op,prior,ws))
+    if action in UPDATE_MARKER_ACTIONS:
+        if prior is None or inspect_update_marker(op,ws,read or read_core)!=prior:fail("STATE_CHANGED")
+        # Native services do not accept a version pin. Recheck immediately
+        # before dispatch and verify exact identity/versions/marker afterward.
+        service="skip" if action=="skip_update" else "clear_skipped"
+        send("services/update/"+service,{"entity_id":op["target"]})
+        receipt({"accepted":True})
+        return "done",retry_read(lambda:verify_update_marker(op,prior,ws,read or read_core))
     if action in ("install_update","install_latest_update"):
         # Latest-only mode is a separate explicitly approved operation, not
         # an automatic fallback. The version is an expectation, not a pin.
