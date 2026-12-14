@@ -16,7 +16,7 @@ MAX_FRAME=65536
 ERRORS=frozenset(("YAML_WRITE_NOT_ALLOWED","INVALID_ARGUMENTS","YAML_PERMISSION_OR_FILE_TYPE",
     "YAML_DIRECTORY_NOT_WRITABLE","YAML_METADATA_UNSUPPORTED","YAML_EDIT_UNSAFE",
     "YAML_EDIT_SIZE","STATE_CHANGED","YAML_WRITE_FAILED","YAML_PATH_NOT_ALLOWED",
-    "YAML_FILE_NOT_ALLOWED","YAML_FILE_TOO_LARGE"))
+    "YAML_FILE_NOT_ALLOWED","YAML_FILE_TOO_LARGE","CONFIG_NO_CHANGE"))
 
 def recv_exact(sock,n):
     chunks=bytearray()
@@ -39,7 +39,8 @@ def send_frame(sock,value):
 def handle(root,scope,request,pins=None):
     if not isinstance(request,dict):raise BridgeError("INVALID_ARGUMENTS")
     op=request.get("op")
-    if op not in ("preflight","replace") or set(request)!=({"op","path","expected"} if op=="preflight" else {"op","path","expected","content"}):
+    fields={"preflight":{"op","path","expected"},"replace":{"op","path","expected","content"},"patch_preflight":{"op","path","expected","patch","result"},"patch_replace":{"op","path","expected","patch","result"}}
+    if not isinstance(op,str) or op not in fields or set(request)!=fields[op]:
         raise BridgeError("INVALID_ARGUMENTS")
     path,expected=request["path"],request["expected"]
     if not isinstance(path,str) or not y.valid_path(path) or path not in scope:
@@ -48,7 +49,12 @@ def handle(root,scope,request,pins=None):
         raise BridgeError("INVALID_ARGUMENTS")
     if pins is not None and path not in pins:raise BridgeError("YAML_WRITE_NOT_ALLOWED")
     pinned=None if pins is None else pins[path]
-    if op=="preflight":
+    if op in ("patch_preflight","patch_replace"):
+        if not isinstance(request["result"],str) or not y.HASH.fullmatch(request["result"]) or not y.valid_patch(request["patch"]):raise BridgeError("INVALID_ARGUMENTS")
+        desired,_=y.patch_bytes(root,path,expected,request["patch"],request["result"])
+        if op=="patch_preflight":y.preflight(root,path,expected,preserve_owner=True,pinned_parent=pinned,validated_patch=True)
+        else:y.atomic_replace(root,path,expected,desired,preserve_owner=True,pinned_parent=pinned,validated_patch=True)
+    elif op=="preflight":
         y.preflight(root,path,expected,preserve_owner=True,pinned_parent=pinned)
     else:
         if not isinstance(request["content"],str):raise BridgeError("INVALID_ARGUMENTS")
@@ -88,6 +94,10 @@ class Broker:
         self.call({"op":"preflight","path":path,"expected":expected})
     def replace(self,path,expected,data):
         self.call({"op":"replace","path":path,"expected":expected,"content":data.decode("utf-8")})
+    def patch_preflight(self,path,expected,patch,result):
+        self.call({"op":"patch_preflight","path":path,"expected":expected,"patch":patch,"result":result})
+    def patch_replace(self,path,expected,patch,result):
+        self.call({"op":"patch_replace","path":path,"expected":expected,"patch":patch,"result":result})
     def close(self):
         self.sock.close()
         try:os.waitpid(self.pid,0)

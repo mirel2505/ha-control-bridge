@@ -99,6 +99,36 @@ class YamlEditorTests(unittest.TestCase):
         self.assertEqual(len(definitions(self.settings)),15)
         self.assertIn("bridge_read_core",[t["name"] for t in definitions(self.settings)])
         self.assertNotIn("bridge_approve_change",[t["name"] for t in definitions(self.settings)])
+    def test_scalar_patch_preserves_opaque_bytes_and_exact_inverse(self):
+        raw="# original comment\npackages: !include_dir_named packages\ndemo:\n  value: 1.00 # preserve\n  reference: !secret hidden_name\n  template: \"{{ states('sensor.demo') }}\"\n"
+        self.file.write_bytes(raw.encode())
+        args={"path":"configuration.yaml","sha256":y.digest(raw.encode()),"patch":{"node_path":["demo","value"],"value":"2.50"}}
+        op=y.operation(self.settings,args,self.root)
+        self.assertNotIn("prior",op)
+        self.assertNotIn("desired",op)
+        self.assertEqual(op["patch"]["prior"],"1.00")
+        out=y.apply(self.settings,op,"1"*32,self.root,self.backups,lambda:True)
+        self.assertEqual(self.file.read_bytes(),raw.replace("1.00","2.50").encode())
+        self.assertTrue(out["configuration_valid"])
+        self.assertNotIn("hidden_name",(self.backups/("1"*32+".json")).read_text())
+        inverse=y.restore_operation(self.settings,{"backup_id":"1"*32},self.root,self.backups)
+        y.apply(self.settings,inverse,"2"*32,self.root,self.backups,lambda:True)
+        self.assertEqual(self.file.read_bytes(),raw.encode())
+
+    def test_scalar_patch_invalid_native_config_rolls_back(self):
+        raw="# original\ndemo: {value: 1, ref: !secret hidden_name}\n"
+        self.file.write_bytes(raw.encode())
+        op=y.operation(self.settings,{"path":"configuration.yaml","sha256":y.digest(raw.encode()),"patch":{"node_path":["demo","value"],"value":"2"}},self.root)
+        sequence=iter([True,False,True])
+        with self.assertRaisesRegex(BridgeError,"YAML_ROLLED_BACK"):y.apply(self.settings,op,"3"*32,self.root,self.backups,lambda:next(sequence))
+        self.assertEqual(self.file.read_bytes(),raw.encode())
+
+    def test_scalar_patch_rejects_unsafe_paths_aliases_type_changes_and_stale_state(self):
+        for raw,path,value in (("demo: &a {value: 1}\ncopy: *a\n",["demo","value"],"2"),("demo: {value: 1, value: 2}\n",["demo","value"],"3"),("demo: {value: !secret hidden_name}\n",["demo","value"],"2"),("demo: {value: 1}\n",["demo","value"],"2.0"),("password: 123\n",["password"],"456"),("demo: {value: 1}\n",["demo","value"],"1\nnew: 2")):
+            with self.assertRaises(BridgeError):y.scalar_patch(raw.encode(),{"node_path":path,"value":value})
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):y.operation(self.settings,{"path":"configuration.yaml","sha256":"0"*64,"patch":{"node_path":["demo","value"],"value":"2"}},self.root)
+        with self.assertRaisesRegex(BridgeError,"YAML_WRITE_NOT_ALLOWED"):y.operation({**self.settings,"writes_enabled":False},{"path":"configuration.yaml","sha256":y.digest(self.file.read_bytes()),"patch":{"node_path":["demo","value"],"value":"2"}},self.root)
+
     def test_local_yaml_plan_keeps_raw_only_in_ingress_review(self):
         op=self.op()
         plans=Plans()

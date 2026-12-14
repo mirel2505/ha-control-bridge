@@ -68,6 +68,74 @@ def validate_document(data):
         return raw
     except (UnicodeError,yaml.YAMLError,RecursionError):raise BridgeError("YAML_EDIT_UNSAFE") from None
 
+# Opaque-file scalar patching never emits the original document. Only
+# plain decimal or true/false scalars are writable, with exact inverse bytes.
+PATCH_KEY=re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,119}\Z")
+PATCH_SCALAR=re.compile(r"-?(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,6})?\Z")
+def patch_key(k):
+    return isinstance(k,str) and PATCH_KEY.fullmatch(k) and not SECRET.search(k) and not DANGEROUS.fullmatch(k) and k not in {"__proto__","constructor","prototype","<<"}
+def patch_tag(v):
+    if not isinstance(v,str):return None
+    if v in ("true","false"):return "tag:yaml.org,2002:bool"
+    if PATCH_SCALAR.fullmatch(v):return "tag:yaml.org,2002:float" if "." in v else "tag:yaml.org,2002:int"
+    return None
+
+def valid_patch(p,receipt=False):
+    if not isinstance(p,dict) or set(p)!=({"node_path","value","prior"} if receipt else {"node_path","value"}):return False
+    path=p["node_path"]
+    if not isinstance(path,list) or not 1<=len(path)<=12 or not all(patch_key(k) or type(k) is int and 0<=k<=999 for k in path):return False
+    tag=patch_tag(p["value"])
+    return tag is not None and (not receipt or patch_tag(p["prior"])==tag and p["prior"]!=p["value"])
+
+def scalar_patch(data,p):
+    if not valid_patch(p):raise BridgeError("INVALID_ARGUMENTS")
+    if not isinstance(data,bytes) or not 0<len(data)<=MAX_EDIT:raise BridgeError("YAML_EDIT_SIZE")
+    try:
+        raw=data.decode("utf-8")
+        if "\x00" in raw:raise BridgeError("YAML_EDIT_UNSAFE")
+        for i,t in enumerate(yaml.scan(raw,Loader=yaml.SafeLoader)):
+            if i>=10000 or isinstance(t,(yaml.tokens.AnchorToken,yaml.tokens.AliasToken)):raise BridgeError("YAML_EDIT_UNSAFE")
+        node=yaml.compose(raw,Loader=yaml.SafeLoader)
+        for k in p["node_path"]:
+            if isinstance(k,str):
+                if not isinstance(node,yaml.MappingNode) or node.tag!="tag:yaml.org,2002:map":raise BridgeError("YAML_EDIT_UNSAFE")
+                matches=[v for key,v in node.value if isinstance(key,yaml.ScalarNode) and key.tag=="tag:yaml.org,2002:str" and key.value==k]
+                if len(matches)!=1:raise BridgeError("YAML_EDIT_UNSAFE")
+                node=matches[0]
+            else:
+                if not isinstance(node,yaml.SequenceNode) or node.tag!="tag:yaml.org,2002:seq" or k>=len(node.value):raise BridgeError("YAML_EDIT_UNSAFE")
+                node=node.value[k]
+        if not isinstance(node,yaml.ScalarNode) or node.style is not None:raise BridgeError("YAML_EDIT_UNSAFE")
+        start,end=node.start_mark.index,node.end_mark.index
+        prior=raw[start:end]
+        if prior!=node.value or patch_tag(prior)!=node.tag or patch_tag(p["value"])!=node.tag:raise BridgeError("YAML_EDIT_UNSAFE")
+        if prior==p["value"]:raise BridgeError("CONFIG_NO_CHANGE")
+        desired=(raw[:start]+p["value"]+raw[end:]).encode("utf-8")
+        if len(desired)>MAX_EDIT:raise BridgeError("YAML_EDIT_SIZE")
+        return desired,{"node_path":p["node_path"],"prior":prior,"value":p["value"]}
+    except (UnicodeError,yaml.YAMLError,RecursionError):raise BridgeError("YAML_EDIT_UNSAFE") from None
+
+def patch_bytes(root,path,expected,p,result=None):
+    data=open_yaml(root,path)
+    if digest(data)!=expected:raise BridgeError("STATE_CHANGED")
+    desired,receipt=scalar_patch(data,p)
+    inverse={"node_path":receipt["node_path"],"value":receipt["prior"]}
+    restored,_=scalar_patch(desired,inverse)
+    if restored!=data or result is not None and digest(desired)!=result:raise BridgeError("STATE_CHANGED")
+    return desired,receipt
+
+def patch_operation(settings,args,root=ROOT):
+    if not isinstance(args,dict) or set(args)!={"path","sha256","patch"} or not valid_path(args["path"]) or not isinstance(args["sha256"],str) or not HASH.fullmatch(args["sha256"]) or not valid_patch(args["patch"]):raise BridgeError("INVALID_ARGUMENTS")
+    path=args["path"];expected=args["sha256"]
+    if not settings.get("writes_enabled") or path not in settings.get("yaml_write_files",()):raise BridgeError("YAML_WRITE_NOT_ALLOWED")
+    try:
+        desired,receipt=patch_bytes(root,path,expected,args["patch"])
+        result=digest(desired)
+        if FILESYSTEM_BROKER is not None and root==ROOT:FILESYSTEM_BROKER.patch_preflight(path,expected,args["patch"],result)
+        else:preflight(root,path,expected)
+    except OSError:raise BridgeError("YAML_WRITE_FAILED") from None
+    return {"kind":"yaml","path":path,"prior_hash":expected,"desired_hash":result,"patch":receipt}
+
 def file_scope(value):
     if not isinstance(value,list) or len(value)>30 or any(not valid_path(v) for v in value) or len(set(value))!=len(value):
         raise BridgeError("INVALID_YAML_WRITE_SCOPE")
@@ -84,6 +152,7 @@ def read_exact(settings,path,root=ROOT):
     return {"path":path,"sha256":digest(data),"content":raw,"raw_content":True,"scope":"explicit_safe_subset"}
 
 def operation(settings,args,root=ROOT):
+    if isinstance(args,dict) and "patch" in args:return patch_operation(settings,args,root)
     if not isinstance(args,dict) or set(args)!={"path","sha256","content"} or not isinstance(args["path"],str) or not isinstance(args["sha256"],str) or not HASH.fullmatch(args["sha256"]) or not isinstance(args["content"],str):
         raise BridgeError("INVALID_ARGUMENTS")
     if not settings.get("writes_enabled") or args["path"] not in settings.get("yaml_write_files",()):
@@ -124,7 +193,7 @@ def assert_parent(root,path,fd,pinned=None):
         if parent_identity(other)!=parent_identity(fd):raise BridgeError("STATE_CHANGED")
     finally:os.close(other)
 
-def preflight(root,path,expected,*,preserve_owner=False,pinned_parent=None):
+def preflight(root,path,expected,*,preserve_owner=False,pinned_parent=None,validated_patch=False):
     """Check permissions and identity without creating or changing any file."""
     fd,name=_parent(root,path)
     try:
@@ -139,15 +208,15 @@ def preflight(root,path,expected,*,preserve_owner=False,pinned_parent=None):
                 old=stream.read(MAX_EDIT+1)
         finally:os.close(src)
         if digest(old)!=expected:raise BridgeError("STATE_CHANGED")
-        if preserve_owner:validate_document(old)
+        if preserve_owner and not validated_patch:validate_document(old)
         assert_parent(root,path,fd,pinned_parent)
         if not os.access(".",os.W_OK|os.X_OK,dir_fd=fd,effective_ids=True):
             raise BridgeError("YAML_DIRECTORY_NOT_WRITABLE")
     finally:os.close(fd)
 
 
-def atomic_replace(root,path,expected,data,*,preserve_owner=False,pinned_parent=None):
-    if preserve_owner:validate_document(data)
+def atomic_replace(root,path,expected,data,*,preserve_owner=False,pinned_parent=None,validated_patch=False):
+    if preserve_owner and not validated_patch:validate_document(data)
     fd,name=_parent(root,path)
     temp=".ha-control-"+secrets.token_hex(16)+".tmp"
     created=False
@@ -162,7 +231,7 @@ def atomic_replace(root,path,expected,data,*,preserve_owner=False,pinned_parent=
             with os.fdopen(src,"rb",closefd=False) as stream:old=stream.read(MAX_EDIT+1)
         finally:os.close(src)
         if digest(old)!=expected:raise BridgeError("STATE_CHANGED")
-        if preserve_owner:validate_document(old)
+        if preserve_owner and not validated_patch:validate_document(old)
         out=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd);created=True
         try:
             with os.fdopen(out,"wb",closefd=False) as stream:
@@ -188,13 +257,16 @@ def atomic_replace(root,path,expected,data,*,preserve_owner=False,pinned_parent=
             except OSError:pass
         os.close(fd)
 
+def backup_record(op):
+    return {k:op[k] for k in ("path","prior_hash","desired_hash",("patch" if "patch" in op else "prior"))}
+
 def save_backup(root,id,op):
     if not BACKUP_ID.fullmatch(id):raise BridgeError("INVALID_ARGUMENTS")
     fd=os.open(root,os.O_RDONLY|os.O_NOFOLLOW|os.O_DIRECTORY)
     try:
         meta=os.fstat(fd)
         if meta.st_uid!=os.geteuid() or meta.st_mode&0o077:raise BridgeError("UNSAFE_BACKUP_DIRECTORY")
-        data=json.dumps({"path":op["path"],"prior":op["prior"],"prior_hash":op["prior_hash"],"desired_hash":op["desired_hash"]},ensure_ascii=False).encode("utf-8")
+        data=json.dumps(backup_record(op),ensure_ascii=False).encode("utf-8")
         out=os.open(id+".json",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=fd)
         try:
             with os.fdopen(out,"wb",closefd=False) as stream:
@@ -218,6 +290,9 @@ def load_backup(backups,id):
             finally:os.close(src)
         finally:os.close(fd)
     except (OSError,ValueError,TypeError):raise BridgeError("BACKUP_INVALID") from None
+    if "patch" in backup:
+        if set(backup)!={"path","patch","prior_hash","desired_hash"} or not valid_path(backup["path"]) or not all(isinstance(backup[k],str) and HASH.fullmatch(backup[k]) for k in ("prior_hash","desired_hash")) or backup["prior_hash"]==backup["desired_hash"] or not valid_patch(backup["patch"],True):raise BridgeError("BACKUP_INVALID")
+        return backup
     if set(backup)!={"path","prior","prior_hash","desired_hash"} or not isinstance(backup["prior"],str) or digest(backup["prior"].encode("utf-8"))!=backup["prior_hash"]:
         raise BridgeError("BACKUP_INVALID")
     return backup
@@ -225,6 +300,11 @@ def load_backup(backups,id):
 def restore_operation(settings,args,root=ROOT,backups=BACKUPS):
     if not isinstance(args,dict) or set(args)!={"backup_id"}:raise BridgeError("INVALID_ARGUMENTS")
     backup=load_backup(backups,args["backup_id"])
+    if "patch" in backup:
+        p=backup["patch"]
+        reverse=patch_operation(settings,{"path":backup["path"],"sha256":backup["desired_hash"],"patch":{"node_path":p["node_path"],"value":p["prior"]}},root)
+        if reverse["desired_hash"]!=backup["prior_hash"] or reverse["patch"]["prior"]!=p["value"]:raise BridgeError("STATE_CHANGED")
+        return reverse
     return operation(settings,{"path":backup["path"],"sha256":backup["desired_hash"],"content":backup["prior"]},root)
 
 def check_config(token=None,opener=None):
@@ -250,7 +330,35 @@ def replace_authorized(root,path,expected,data):
     return atomic_replace(root,path,expected,data)
 
 
+def replace_patch(root,path,expected,p,result):
+    if FILESYSTEM_BROKER is not None and root==ROOT:return FILESYSTEM_BROKER.patch_replace(path,expected,p,result)
+    desired,_=patch_bytes(root,path,expected,p,result)
+    return atomic_replace(root,path,expected,desired)
+
+def apply_patch(settings,op,id,root,backups,check):
+    p=op["patch"];request={"node_path":p["node_path"],"value":p["value"]}
+    current=patch_operation(settings,{"path":op["path"],"sha256":op["prior_hash"],"patch":request},root)
+    if current!=op:raise BridgeError("STATE_CHANGED")
+    if check() is not True:raise BridgeError("INVALID_CONFIGURATION")
+    try:
+        save_backup(backups,id,op)
+        if load_backup(backups,id)!=backup_record(op):raise BridgeError("BACKUP_FAILED")
+    except (OSError,ValueError,TypeError,BridgeError):raise BridgeError("BACKUP_FAILED") from None
+    try:replace_patch(root,op["path"],op["prior_hash"],request,op["desired_hash"])
+    except OSError:raise BridgeError("YAML_WRITE_FAILED") from None
+    try:valid=check() is True
+    except BridgeError:valid=False
+    if not valid:
+        try:
+            replace_patch(root,op["path"],op["desired_hash"],{"node_path":p["node_path"],"value":p["prior"]},op["prior_hash"])
+            restored=check() is True and digest(open_yaml(root,op["path"]))==op["prior_hash"]
+        except (OSError,BridgeError):restored=False
+        raise BridgeError("YAML_ROLLED_BACK" if restored else "YAML_ROLLBACK_UNVERIFIED")
+    if digest(open_yaml(root,op["path"]))!=op["desired_hash"]:raise BridgeError("WRITE_UNVERIFIED")
+    return {"sha256":op["desired_hash"],"backup_id":id,"configuration_valid":True,"reload_required":True}
+
 def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
+    if "patch" in op:return apply_patch(settings,op,id,root,backups,check)
     current=operation(settings,{"path":op["path"],"sha256":op["prior_hash"],"content":op["desired"]},root)
     if current!=op:raise BridgeError("STATE_CHANGED")
     old=op["prior"].encode("utf-8");new=op["desired"].encode("utf-8")
