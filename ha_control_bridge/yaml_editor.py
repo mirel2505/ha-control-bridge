@@ -91,15 +91,33 @@ def patch_tag(v,path=()):
     if PATCH_SCALAR.fullmatch(v):return "tag:yaml.org,2002:float" if "." in v else "tag:yaml.org,2002:int"
     return None
 
-def valid_patch(p,receipt=False):
+def valid_scalar_patch(p,receipt=False):
     if not isinstance(p,dict) or set(p)!=({"node_path","value","prior"} if receipt else {"node_path","value"}):return False
     path=p["node_path"]
     if not isinstance(path,list) or not 1<=len(path)<=12 or not all(patch_key(k) or type(k) is int and 0<=k<=999 for k in path):return False
     tag=patch_tag(p["value"],path)
     return tag is not None and (not receipt or patch_tag(p["prior"],path)==tag and p["prior"]!=p["value"] and (tag!="tag:yaml.org,2002:str" or p["prior"][0]==p["value"][0]))
 
+def valid_patch(p,receipt=False):
+    if not isinstance(p,dict):return False
+    if "edits" not in p:return valid_scalar_patch(p,receipt)
+    edits=p["edits"]
+    if set(p)!={"edits"} or not isinstance(edits,list) or not 2<=len(edits)<=6 or not all(valid_scalar_patch(e,receipt) for e in edits):return False
+    paths=[tuple(e["node_path"]) for e in edits]
+    return all(a[:len(b)]!=b for i,a in enumerate(paths) for j,b in enumerate(paths) if i!=j)
+
+def patch_request(p,reverse=False):
+    if not valid_patch(p,True):raise BridgeError("BACKUP_INVALID")
+    def one(e):return {"node_path":e["node_path"],"value":e["prior" if reverse else "value"]}
+    return {"edits":[one(e) for e in p["edits"]]} if "edits" in p else one(p)
+
+def inverse_receipt(p):
+    if not valid_patch(p,True):raise BridgeError("BACKUP_INVALID")
+    def one(e):return {"node_path":e["node_path"],"prior":e["value"],"value":e["prior"]}
+    return {"edits":[one(e) for e in p["edits"]]} if "edits" in p else one(p)
+
 def scalar_patch(data,p):
-    if not valid_patch(p):raise BridgeError("INVALID_ARGUMENTS")
+    if not valid_scalar_patch(p):raise BridgeError("INVALID_ARGUMENTS")
     if not isinstance(data,bytes) or not 0<len(data)<=MAX_EDIT:raise BridgeError("YAML_EDIT_SIZE")
     try:
         raw=data.decode("utf-8")
@@ -130,12 +148,22 @@ def scalar_patch(data,p):
         return desired,{"node_path":p["node_path"],"prior":prior,"value":p["value"]}
     except (UnicodeError,yaml.YAMLError,RecursionError):raise BridgeError("YAML_EDIT_UNSAFE") from None
 
+def compound_patch(data,p):
+    if not valid_patch(p):raise BridgeError("INVALID_ARGUMENTS")
+    if "edits" not in p:return scalar_patch(data,p)
+    desired=data
+    receipts=[]
+    for edit in p["edits"]:
+        desired,receipt=scalar_patch(desired,edit)
+        receipts.append(receipt)
+    return desired,{"edits":receipts}
+
 def patch_bytes(root,path,expected,p,result=None):
     data=open_yaml(root,path)
     if digest(data)!=expected:raise BridgeError("STATE_CHANGED")
-    desired,receipt=scalar_patch(data,p)
-    inverse={"node_path":receipt["node_path"],"value":receipt["prior"]}
-    restored,_=scalar_patch(desired,inverse)
+    desired,receipt=compound_patch(data,p)
+    inverse=patch_request(receipt,True)
+    restored,_=compound_patch(desired,inverse)
     if restored!=data or result is not None and digest(desired)!=result:raise BridgeError("STATE_CHANGED")
     return desired,receipt
 
@@ -362,7 +390,7 @@ def verify_retained_restore(id,inverse,journal):
         raise BridgeError("BACKUP_INVALID")
     if "patch" in original:
         patch=original["patch"]
-        if not valid_patch(patch,True) or inverse.get("patch")!={"node_path":patch["node_path"],"prior":patch["value"],"value":patch["prior"]}:
+        if not valid_patch(patch,True) or inverse.get("patch")!=inverse_receipt(patch):
             raise BridgeError("BACKUP_INVALID")
 
 def final_backup_check(backups,id,op):
@@ -377,8 +405,8 @@ def restore_operation(settings,args,root=ROOT,backups=BACKUPS):
     backup=load_backup(backups,args["backup_id"])
     if "patch" in backup:
         p=backup["patch"]
-        reverse=patch_operation(settings,{"path":backup["path"],"sha256":backup["desired_hash"],"patch":{"node_path":p["node_path"],"value":p["prior"]}},root)
-        if reverse["desired_hash"]!=backup["prior_hash"] or reverse["patch"]["prior"]!=p["value"]:raise BridgeError("STATE_CHANGED")
+        reverse=patch_operation(settings,{"path":backup["path"],"sha256":backup["desired_hash"],"patch":patch_request(p,True)},root)
+        if reverse["desired_hash"]!=backup["prior_hash"] or reverse["patch"]!=inverse_receipt(p):raise BridgeError("STATE_CHANGED")
         return reverse
     reverse=operation(settings,{"path":backup["path"],"sha256":backup["desired_hash"],"content":backup["prior"]},root)
     if reverse["desired_hash"]!=backup["prior_hash"]:raise BridgeError("STATE_CHANGED")
@@ -413,7 +441,7 @@ def replace_patch(root,path,expected,p,result):
     return atomic_replace(root,path,expected,desired)
 
 def apply_patch(settings,op,id,root,backups,check):
-    p=op["patch"];request={"node_path":p["node_path"],"value":p["value"]}
+    p=op["patch"];request=patch_request(p)
     current=patch_operation(settings,{"path":op["path"],"sha256":op["prior_hash"],"patch":request},root)
     if current!=op:raise BridgeError("STATE_CHANGED")
     if check() is not True:raise BridgeError("INVALID_CONFIGURATION")
@@ -427,7 +455,7 @@ def apply_patch(settings,op,id,root,backups,check):
     except BridgeError:valid=False
     if not valid:
         try:
-            replace_patch(root,op["path"],op["desired_hash"],{"node_path":p["node_path"],"value":p["prior"]},op["prior_hash"])
+            replace_patch(root,op["path"],op["desired_hash"],patch_request(p,True),op["prior_hash"])
             restored=check() is True and digest(open_yaml(root,op["path"]))==op["prior_hash"]
         except (OSError,BridgeError):restored=False
         raise BridgeError("YAML_ROLLED_BACK" if restored else "YAML_ROLLBACK_UNVERIFIED")
