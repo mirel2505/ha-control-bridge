@@ -317,7 +317,7 @@ def render_local_history():
     if not rows:return '<p>Nu există operațiuni în istoric.</p>'
     labels={"done":"Reușită","failed":"Respinsă sau eșuată","expired":"Expirată","running":"În curs","uncertain":"Rezultat incert","acknowledged_uncertain":"Incert · verificat manual"}
     kinds={"entity":"Entitate","configuration":"Configurație","yaml":"Fișier YAML","managed_file":"Fișier gestionat","system":"Administrare"}
-    actions={"backup_full":"Backup complet","restart_core":"Repornire Core","app_start":"Pornire add-on","app_stop":"Oprire add-on","app_restart":"Repornire add-on","install_update":"Actualizare","install_latest_update":"Actualizare la ultima versiune","app_install":"Instalare add-on","app_uninstall":"Dezinstalare add-on","dashboard_patch":"Editare dashboard","helper_create":"Creare helper","helper_update":"Editare helper","helper_delete":"Ștergere helper","reload_integration":"Reîncărcare integrare","restore_full":"Restaurare completă","marketplace_install":"Instalare Marketplace","marketplace_uninstall":"Dezinstalare Marketplace","update":"Modificare","create":"Creare","delete":"Ștergere"}
+    actions={"backup_partial":"Backup parțial","registry_create":"Creare zonă / etaj / etichetă","registry_delete":"Ștergere zonă / etaj / etichetă","integration_enable":"Activare integrare","integration_disable":"Dezactivare integrare","group_create":"Creare grup","template_create":"Creare helper Template","backup_full":"Backup complet","restart_core":"Repornire Core","app_start":"Pornire add-on","app_stop":"Oprire add-on","app_restart":"Repornire add-on","install_update":"Actualizare","install_latest_update":"Actualizare la ultima versiune","app_install":"Instalare add-on","app_uninstall":"Dezinstalare add-on","dashboard_patch":"Editare dashboard","helper_create":"Creare helper","helper_update":"Editare helper","helper_delete":"Ștergere helper","reload_integration":"Reîncărcare integrare","restore_full":"Restaurare completă","marketplace_install":"Instalare Marketplace","marketplace_uninstall":"Dezinstalare Marketplace","update":"Modificare","create":"Creare","delete":"Ștergere"}
     items=[]
     for row in rows:
         detail=row.get("detail",{})
@@ -334,6 +334,7 @@ def render_local_history():
 
 
 def render(query, nonce=""):
+    from maintenance_panel import render_maintenance, read_maintenance
     status = connection()
     label = "Connected" if status["connected"] else status["error"]
     core = status.get("core_version", "Unavailable")
@@ -360,6 +361,9 @@ def render(query, nonce=""):
         "STATUS":escape(label),"CORE":escape(core),"COUNTS":counts,
         "ENTITY_RESULT":"<pre>"+escape(value)+"</pre>" if value else "",
         "REMOTE_STATUS":escape(REMOTE_STATUS["status"]),
+        "CORE_SUMMARY":("Core conectat · "+escape(core)) if status["connected"] else "Core indisponibil la verificare",
+        "MAINTENANCE_OPEN":" open" if "maintenance" in query else "",
+        "MAINTENANCE_RESULT":render_maintenance(query,read_maintenance),
         "REMOTE_ENDPOINT":escape(REMOTE_STATUS["endpoint"]),
         "WRITE_PLANS":render_write_plans(), "LOCAL_DIAGNOSTICS":render_local_diagnostics(), "READ_POLICY":render_read_policy(), "LOCAL_HISTORY":render_local_history()
     }
