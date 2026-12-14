@@ -170,3 +170,16 @@ class ConfigEditor(unittest.TestCase):
         self.assertIn("bridge_prepare_config_change",[x["name"] for x in definitions(settings)])
         self.assertNotIn("bridge_prepare_config_change",[x["name"] for x in definitions({**settings,"config_writes":False})])
 if __name__=="__main__":unittest.main()
+
+class TimePatternTests(ConfigEditor):
+    def test_create_update_restore_periodic_trigger(self):
+        old={**AUTO,"triggers":[{"trigger":"time_pattern","minutes":"/5"}]}
+        new={**AUTO,"triggers":[{"platform":"time_pattern","hours":"*","minutes":"/15","seconds":0}]}
+        first=self.execute(self.plan("automation","create",old))
+        second=self.execute(self.plan("automation","update",new))
+        self.assertEqual(second["configuration"],new)
+        self.assertEqual(self.restore(second["backup_id"])["configuration"],old)
+        self.assertTrue(first["verified"])
+    def test_refuses_unbounded_or_ambiguous_time_patterns(self):
+        for extra in ({"seconds":1},{"minutes":"*"},{"minutes":"/1"},{"minutes":"/2"},{"minutes":"/0"},{"hours":24},{"hours":True},{"minutes":60},{"minutes":False},{"minutes":"/5","seconds":"*"},{"minutes":"/5","platform":"time_pattern"},{"minutes":"/5","event_type":"custom"}):
+            with self.assertRaises(BridgeError):c.normalize("automation","demo",{**AUTO,"triggers":[{"trigger":"time_pattern",**extra}]})
