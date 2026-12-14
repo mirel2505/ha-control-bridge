@@ -13,7 +13,7 @@ input:not([type=checkbox]):not([type=radio]),select,textarea{background:var(--bg
 <header class="heading"><div class="brand"><div class="brand-mark" aria-hidden="true">⌁</div><div><h1>HA Control</h1><small>HA CONTROL / BRIDGE {{BRIDGE_VERSION}}</small></div></div><button type="button" class="settings-button" id="open-settings" aria-controls="advanced" aria-expanded="false">⚙ Setări</button></header>
 <main>
 <section class="panel connection-card" id="connection"><div class="section-top"><div><h2>Conexiune ChatGPT</h2><small>Transport local</small></div><form method="get" action="./"><button class="secondary">Verifică</button></form></div>
-<div class="connection-state"><span class="state-dot" aria-hidden="true"></span><div class="connection-copy"><p class="status">{{REMOTE_STATUS}}</p><small>Conexiunea contului ChatGPT se confirmă din cont.</small></div></div>
+<div class="connection-state"><span class="state-dot" aria-hidden="true" id="connection-dot"></span><div class="connection-copy"><p class="status">{{REMOTE_STATUS}}</p><small>Conexiunea contului ChatGPT se confirmă din cont.</small></div></div>
 <details id="pair"><summary>Conectare și recuperare</summary>{{PAIRING}}</details>
 {{SETUP_WIZARD}}
 <details><summary>Detalii conexiune</summary><p id="remote-endpoint">{{REMOTE_ENDPOINT}}</p><button type="button" class="secondary" id="copy-endpoint">Copy endpoint</button><p id="endpoint-message" role="status" aria-live="polite"></p>

@@ -199,8 +199,8 @@ def configured_panel_link():
 def render_permissions():
     from permission_setup import form
     try:info=form()
-    except BridgeError:return "<p>Permissions unavailable. Use the native Configuration tab.</p>"
-    if info is None:return "<p>Enable the remote extended-read connection first.</p>"
+    except BridgeError:return '<section class="panel"><h2>Nivel de acces</h2><p>Permisiunile nu sunt disponibile. Folosește fila Configuration.</p></section>'
+    if info is None:return '<section class="panel"><h2>Nivel de acces</h2><p>Activează întâi conexiunea pentru citire extinsă.</p></section>'
     def checked(k):return " checked" if info[k] else ""
     choices=[("read_only","Doar citire"),("selected","Acces restricționat"),("approved","Acces complet eligibil · cu aprobare locală")]
     modes="".join('<option value="'+key+'"'+(" selected" if info["mode"]==key else "")+'>'+label+'</option>' for key,label in choices)

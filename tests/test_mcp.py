@@ -82,5 +82,22 @@ class MCPTests(unittest.TestCase):
             server.server_close()
             thread.join(5)
 
+    def test_exact_yaml_capability_matches_advertised_scoped_read(self):
+        base=RAW|{"remote_extended_read":True,"remote_read_scope":"all","remote_yaml_files":["ha_control_test.yaml"],"remote_write_scope":"approved"}
+        call={"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bridge_read_capabilities","arguments":{}}}
+        for changes,expected in (
+            ({},False),
+            ({"remote_yaml_raw_read_files":["ha_control_test.yaml"]},True),
+            ({"remote_writes_enabled":True,"remote_yaml_write_files":["ha_control_test.yaml"]},True),
+            ({"remote_writes_enabled":True,"remote_managed_files_enabled":True,"remote_yaml_files":[]},True),
+            ({"remote_writes_enabled":False,"remote_managed_files_enabled":True},False),
+        ):
+            settings=m.validate_settings(base|changes)
+            self.assertTrue(settings["enabled"])
+            data=json.loads(m.dispatch(call,settings)["result"]["content"][0]["text"])
+            self.assertIs(data["yaml_exact_read"],expected)
+            self.assertIs(data["yaml_raw"],False)
+            self.assertEqual(expected,"bridge_yaml_read_exact" in {x["name"] for x in m.definitions(settings)})
+
 if __name__ == "__main__":
     unittest.main()
