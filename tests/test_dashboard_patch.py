@@ -72,3 +72,40 @@ class DashboardPatchTests(unittest.TestCase):
         state[0]["views"][0]["title"]="External change"
         with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):s.inspect(inverse,ws=ws)
         self.assertEqual(writes,[])
+
+    def test_reorder_opaque_custom_cards_and_exact_inverse(self):
+        state,ws,writes=self.fixture()
+        original=copy.deepcopy(state[0])
+        base=p.digest(original)
+        path=["views",0,"cards"]
+        op={**self.op(),"configuration":json.dumps({"expected_sha256":base,"edits":[{"path":path,"order":[1,0]}]})}
+        prior=s.inspect(op,ws=ws)
+        self.assertEqual(prior,{"sha256":base,"values":[{"path":path,"present":True,"order":[1,0]}]})
+        stage,obs=s.dispatch(op,ID,ws,prior=prior)
+        self.assertEqual(stage,"done")
+        self.assertEqual(state[0]["views"][0]["cards"],list(reversed(original["views"][0]["cards"])))
+        self.assertNotIn("synthetic",json.dumps(obs))
+        self.assertEqual(obs["values"],[{"path":path,"order":[1,0]}])
+        inverse={**op,"configuration":json.dumps({"expected_sha256":obs["sha256"],"result_sha256":base,"edits":[{"path":path,"order":prior["values"][0]["order"]}]})}
+        stage,restored=s.dispatch(inverse,"b"*32,ws,prior=s.inspect(inverse,ws=ws))
+        self.assertEqual(stage,"done")
+        self.assertEqual(state[0],original)
+        self.assertEqual(restored["sha256"],base)
+        self.assertEqual(len(writes),2)
+
+    def test_reorder_validation_and_stale_array(self):
+        state,ws,writes=self.fixture()
+        path=["views",0,"cards"]
+        for order in ([0,1],[1,1],[1,2],[True,0],[]):
+            with self.assertRaises(BridgeError):s.parse({**self.op(),"configuration":json.dumps({"edits":[{"path":path,"order":order}]})})
+        op={**self.op(),"configuration":json.dumps({"edits":[{"path":path,"order":[1,0]}]})}
+        prior=s.inspect(op,ws=ws)
+        state[0]["views"][0]["cards"][1]["some_unknown_field"]=False
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):s.dispatch(op,ID,ws,prior=prior)
+        state[0]["views"][0]["cards"].append({"type":"tile","entity":"sensor.demo"})
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):s.inspect(op,ws=ws)
+        self.assertEqual(writes,[])
+
+    def test_non_self_inverse_permutation(self):
+        self.assertEqual(p.inverse_order([2,0,1]),[1,2,0])
+        self.assertEqual(p.inverse_order(p.inverse_order([2,0,1])),[2,0,1])

@@ -29,6 +29,23 @@ def path_valid(path):
     for i in range(0,len(path)-1,2):
         if (i and path[i] not in ("cards","sections","badges")) or type(path[i+1]) is not int or not 0<=path[i+1]<=999:fail()
     return path
+# A structural reorder moves entire existing elements without reading their
+# opaque content into the plan. No insertion, deletion or new code is allowed.
+def array_path_valid(path):
+    if path==["views"]:return True
+    if not isinstance(path,list) or not 3<=len(path)<=11 or len(path)%2!=1 or path[0]!="views" or path[-1] not in ("cards","sections","badges"):return False
+    for i in range(0,len(path)-1,2):
+        if (i and path[i] not in ("cards","sections","badges")) or type(path[i+1]) is not int or not 0<=path[i+1]<=999:return False
+    return True
+
+def order_valid(order):
+    return isinstance(order,list) and 2<=len(order)<=100 and all(type(i) is int for i in order) and sorted(order)==list(range(len(order))) and order!=list(range(len(order)))
+
+def inverse_order(order):
+    inverse=[0]*len(order)
+    for position,original in enumerate(order):inverse[original]=position
+    return inverse
+
 def value_valid(field,v):
     if field in ("title","name","heading"):return text(v)
     if field in ("primary","secondary"):return text(v) or template(v)
@@ -49,7 +66,12 @@ def patch_request(op):
     if "result_sha256" in v and ("expected_sha256" not in v or v["result_sha256"]==v["expected_sha256"]):fail()
     seen=set()
     for edit in v["edits"]:
-        if not isinstance(edit,dict) or set(edit) not in ({"path","value"},{"path","remove"}):fail()
+        if not isinstance(edit,dict):fail()
+        if set(edit)=={"path","order"}:
+            # One reorder per plan; no ambiguous scalar/index changes in same plan.
+            if len(v["edits"])!=1 or not array_path_valid(edit["path"]) or not order_valid(edit["order"]):fail()
+            continue
+        if set(edit) not in ({"path","value"},{"path","remove"}):fail()
         path=path_valid(edit["path"])
         k=tuple(path)
         if k in seen:fail()
@@ -91,13 +113,31 @@ def node(raw,path):
     if field in ("columns","square") and card!="grid":fail()
     if field=="heading" and card!="heading":fail()
     return current
+def array_at(raw,path):
+    current=raw
+    for i in range(0,len(path)-1,2):
+        if not isinstance(current,dict) or not isinstance(current.get(path[i]),list) or path[i+1]>=len(current[path[i]]):fail("DASHBOARD_PATH_UNVERIFIED")
+        current=current[path[i]][path[i+1]]
+    if not isinstance(current,dict) or not isinstance(current.get(path[-1]),list):fail("DASHBOARD_PATH_UNVERIFIED")
+    items=current[path[-1]]
+    if not all(isinstance(item,dict) for item in items):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    return items
+
 def prior_and_desired(op,raw):
     prior={"sha256":digest(raw),"values":[]}
     request=patch_request(op)
     if "expected_sha256" in request and request["expected_sha256"]!=prior["sha256"]:fail("STATE_CHANGED")
     wanted=copy.deepcopy(raw)
     for edit in request["edits"]:
-        path=edit["path"];field=path[-1];original=node(raw,path)
+        path=edit["path"]
+        if "order" in edit:
+            original=array_at(raw,path)
+            order=edit["order"]
+            if len(original)!=len(order):fail("STATE_CHANGED")
+            prior["values"].append({"path":path,"present":True,"order":inverse_order(order)})
+            array_at(wanted,path)[:]=[copy.deepcopy(original[i]) for i in order]
+            continue
+        field=path[-1];original=node(raw,path)
         present=field in original
         if present and not value_valid(field,original[field]):fail("DASHBOARD_FIELD_UNSUPPORTED")
         prior["values"].append({"path":path,"present":present,**({"value":original[field]} if present else {})})
@@ -119,7 +159,13 @@ def verify(op,evidence,ws):
     if not isinstance(expected,str) or digest(raw)!=expected or ("result_sha256" in request and expected!=request["result_sha256"]):fail("WRITE_UNVERIFIED")
     values=[]
     for edit in edits(op):
-        path=edit["path"];n=node(raw,path)
+        path=edit["path"]
+        if "order" in edit:
+            # Whole-config digest above proves the exact permutation result.
+            if len(array_at(raw,path))!=len(edit["order"]):fail("WRITE_UNVERIFIED")
+            values.append({"path":path,"order":edit["order"]})
+            continue
+        n=node(raw,path)
         if "remove" in edit:
             if path[-1] in n:fail("WRITE_UNVERIFIED")
             values.append({"path":path,"present":False})

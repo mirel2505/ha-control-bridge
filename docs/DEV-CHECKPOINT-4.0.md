@@ -13,3 +13,6 @@ The existing read capability response includes a versioned projection of six enu
 
 ## B1 — hash-bound dashboard patch and inverse
 Storage dashboard point edits accept optional expected_sha256 and result_sha256, checked before dispatch. Removal of eligible scalar fields requires both hashes and prior presence, verified absence after save. Inverse restores eligible old values or removes previously absent fields only if entire resulting configuration matches expected original hash. Existing edit envelope and readback retained, no raw config exposed; no journal migration. Full-fidelity nested edits, native validation, persistent dedicated backup/restore and YAML remain open. Tests staged, not run; no deployment.
+
+## B4 — exact structural reorder
+Existing storage dashboard views/cards/sections/badges may be reordered by a bounded permutation (2–100 elements), including nested arrays. Entire opaque elements are preserved locally, including custom card fields; no raw custom card content returned. One reorder per plan, no mixed scalar edits. Full preflight hash, stale-state rejection, exact post-save hash and inverse permutation retained; existing scalar edits unchanged. This is reorder only, not arbitrary insertion/deletion or custom-card scripting. Python tests staged, not run; no publication.
