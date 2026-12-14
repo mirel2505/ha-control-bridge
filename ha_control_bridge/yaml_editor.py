@@ -76,8 +76,11 @@ PATCH_SCALAR=re.compile(r"-?(?:0|[1-9][0-9]{0,8})(?:\.[0-9]{1,6})?\Z")
 def patch_key(k):
     return isinstance(k,str) and PATCH_KEY.fullmatch(k) and not SECRET.search(k) and not DANGEROUS.fullmatch(k) and k not in {"__proto__","constructor","prototype","<<"}
 LIST_ENTITY=re.compile(r"(?:sensor|binary_sensor|input_boolean|switch|light|climate|fan|cover|number|input_number|select|input_select)\.[a-z0-9_]{1,60}\Z")
+def blueprint_input_path(path):
+    return len(path)>=3 and path[-3:-1] in (["use_blueprint","input"],("use_blueprint","input")) and patch_key(path[-1])
+
 def entity_list_lexeme(v,path):
-    if not path or path[-1] not in ("entity_id","entities") or not isinstance(v,str) or not 3<=len(v)<=512 or not v.startswith("[") or not v.endswith("]"):return None
+    if not path or (path[-1] not in ("entity_id","entities") and not blueprint_input_path(path)) or not isinstance(v,str) or not 3<=len(v)<=512 or not v.startswith("[") or not v.endswith("]"):return None
     ids=[x.strip(" ") for x in v[1:-1].split(",")]
     if not 1<=len(ids)<=8 or len(set(ids))!=len(ids) or any(not LIST_ENTITY.fullmatch(x) or SECRET.search(x) for x in ids):return None
     return ids
@@ -89,6 +92,7 @@ def patch_tag(v,path=()):
     if isinstance(v,str) and len(v)>=2 and v[0] in ("'",'"') and v[-1]==v[0]:
         inner=v[1:-1]
         field=path[-1] if path else None
+        if blueprint_input_path(path) and LIST_ENTITY.fullmatch(inner) and not SECRET.search(inner):return "tag:yaml.org,2002:str"
         if field in ("at","before","after") and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?",inner):
             return "tag:yaml.org,2002:str"
         if field=="mode" and inner in ("single","restart","queued","parallel"):
@@ -104,7 +108,14 @@ def valid_scalar_patch(p,receipt=False):
     path=p["node_path"]
     if not isinstance(path,list) or not 1<=len(path)<=12 or not all(patch_key(k) or type(k) is int and 0<=k<=999 for k in path):return False
     tag=patch_tag(p["value"],path)
-    return tag is not None and (not receipt or patch_tag(p["prior"],path)==tag and p["prior"]!=p["value"] and (tag!="tag:yaml.org,2002:str" or p["prior"][0]==p["value"][0]))
+    if tag is None:return False
+    if not receipt:return True
+    if patch_tag(p["prior"],path)!=tag or p["prior"]==p["value"] or tag=="tag:yaml.org,2002:str" and p["prior"][0]!=p["value"][0]:return False
+    if blueprint_input_path(path) and tag=="tag:yaml.org,2002:str":
+        prior,value=p["prior"][1:-1],p["value"][1:-1]
+        if LIST_ENTITY.fullmatch(prior) or LIST_ENTITY.fullmatch(value):
+            if not LIST_ENTITY.fullmatch(prior) or not LIST_ENTITY.fullmatch(value) or prior.split(".")[0]!=value.split(".")[0]:return False
+    return True
 
 def valid_patch(p,receipt=False):
     if not isinstance(p,dict):return False
@@ -124,6 +135,18 @@ def inverse_receipt(p):
     def one(e):return {"node_path":e["node_path"],"prior":e["value"],"value":e["prior"]}
     return {"edits":[one(e) for e in p["edits"]]} if "edits" in p else one(p)
 
+def validate_blueprint_instance(node):
+    # Only existing literal input mappings. Do not edit the blueprint path,
+    # load external code or resolve hidden/default inputs.
+    if not isinstance(node,yaml.MappingNode) or node.tag!="tag:yaml.org,2002:map":raise BridgeError("YAML_EDIT_UNSAFE")
+    fields={}
+    for k,v in node.value:
+        if not isinstance(k,yaml.ScalarNode) or k.tag!="tag:yaml.org,2002:str" or k.value in fields:raise BridgeError("YAML_EDIT_UNSAFE")
+        fields[k.value]=v
+    path=fields.get("path")
+    inputs=fields.get("input")
+    if set(fields)!={"path","input"} or not isinstance(path,yaml.ScalarNode) or path.tag!="tag:yaml.org,2002:str" or not valid_path(path.value) or not isinstance(inputs,yaml.MappingNode) or inputs.tag!="tag:yaml.org,2002:map":raise BridgeError("YAML_EDIT_UNSAFE")
+
 def scalar_patch(data,p):
     if not valid_scalar_patch(p):raise BridgeError("INVALID_ARGUMENTS")
     if not isinstance(data,bytes) or not 0<len(data)<=MAX_EDIT:raise BridgeError("YAML_EDIT_SIZE")
@@ -133,12 +156,14 @@ def scalar_patch(data,p):
         for i,t in enumerate(yaml.scan(raw,Loader=yaml.SafeLoader)):
             if i>=10000 or isinstance(t,(yaml.tokens.AnchorToken,yaml.tokens.AliasToken)):raise BridgeError("YAML_EDIT_UNSAFE")
         node=yaml.compose(raw,Loader=yaml.SafeLoader)
-        for k in p["node_path"]:
+        path=p["node_path"]
+        for pos,k in enumerate(path):
             if isinstance(k,str):
                 if not isinstance(node,yaml.MappingNode) or node.tag!="tag:yaml.org,2002:map":raise BridgeError("YAML_EDIT_UNSAFE")
                 matches=[v for key,v in node.value if isinstance(key,yaml.ScalarNode) and key.tag=="tag:yaml.org,2002:str" and key.value==k]
                 if len(matches)!=1:raise BridgeError("YAML_EDIT_UNSAFE")
                 node=matches[0]
+                if blueprint_input_path(path) and pos==len(path)-3:validate_blueprint_instance(node)
             else:
                 if not isinstance(node,yaml.SequenceNode) or node.tag!="tag:yaml.org,2002:seq" or k>=len(node.value):raise BridgeError("YAML_EDIT_UNSAFE")
                 node=node.value[k]
@@ -153,6 +178,8 @@ def scalar_patch(data,p):
         elif not isinstance(node,yaml.ScalarNode):raise BridgeError("YAML_EDIT_UNSAFE")
         elif node.tag=="tag:yaml.org,2002:str":
             if node.style not in ("'",'"') or prior!=node.style+node.value+node.style or p["value"][0]!=node.style:raise BridgeError("YAML_EDIT_UNSAFE")
+            if blueprint_input_path(path) and LIST_ENTITY.fullmatch(node.value):
+                if not LIST_ENTITY.fullmatch(p["value"][1:-1]) or node.value.split(".")[0]!=p["value"][1:-1].split(".")[0]:raise BridgeError("YAML_EDIT_UNSAFE")
         elif node.style is not None or prior!=node.value:raise BridgeError("YAML_EDIT_UNSAFE")
         if prior==p["value"]:raise BridgeError("CONFIG_NO_CHANGE")
         desired=(raw[:start]+p["value"]+raw[end:]).encode("utf-8")
