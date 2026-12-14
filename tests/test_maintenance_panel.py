@@ -51,3 +51,16 @@ class MaintenancePanelTests(unittest.TestCase):
         raw["result"]["operation_verified"]=False
         raw["result"]["updates"]["available"]=2
         self.assertIn('role="alert"',render_maintenance({"maintenance":["apps"]},reader))
+
+class RetentionPanelTests(unittest.TestCase):
+    def test_policy_is_read_only_and_private(self):
+        result={"category":"backup_retention","total":2,"counts":{"inherits_global":1,"custom_limited":0,"custom_unlimited":0,"unverified":1},"global_retention":{"copies":7,"days":None},"automatic_backups_configured":True,"deletion_verified":False}
+        raw={"dataset":"maintenance_audit","filtered":True,"scope":"native_maintenance_metadata","result":result}
+        reader=Mock(return_value=raw)
+        page=render_maintenance({"maintenance":["backup_retention"]},reader)
+        self.assertIn("Retenție",page)
+        self.assertIn("Fără limită",page)
+        self.assertIn("doar citită",page)
+        reader.assert_called_once_with("backup_retention")
+        result["deletion_verified"]=True
+        self.assertIn('role="alert"',render_maintenance({"maintenance":["backup_retention"]},reader))
