@@ -98,7 +98,8 @@ def dashboard_projection(value,depth=0,budget=None):
         result={k:dashboard_projection(v,depth+1,budget) for k,v in value.items() if k in DASH_FIELDS}
         # Only the exact read-only card action is disclosed. Never expose
         # service data, navigation paths or custom event payloads.
-        from dashboard_patch import safe_tap,safe_card_mod,DISPLAY_FIELDS,display_value
+        from dashboard_patch import safe_tap,safe_card_mod,DISPLAY_FIELDS,FIELDS,display_value
+        from visual_data import visual_field,visual_value,custom_kind
         kind=value.get("type")
         if isinstance(kind,str):
             for field,kinds in DISPLAY_FIELDS.items():
@@ -107,6 +108,16 @@ def dashboard_projection(value,depth=0,budget=None):
                     budget[0]-=cost
                     if budget[0]<0 or depth+(2 if isinstance(value[field],dict) else 1)>18:raise BridgeError("RESPONSE_TOO_LARGE")
                     result[field]=value[field]
+        if custom_kind(kind):
+            for field,option in value.items():
+                if field in result or not visual_field(field):continue
+                if field in DISPLAY_FIELDS:
+                    if not display_value(field,option):continue
+                elif field in FIELDS or not visual_value(option):continue
+                # The shared grammar bounds the complete subtree to 48 nodes.
+                budget[0]-=48
+                if budget[0]<0 or depth+4>18:raise BridgeError("RESPONSE_TOO_LARGE")
+                result[field]=option
         if safe_tap(value.get("tap_action")):
             budget[0]-=2
             if budget[0]<0 or depth+2>18:raise BridgeError("RESPONSE_TOO_LARGE")
