@@ -332,3 +332,13 @@ class BlockEntityListTests(unittest.TestCase):
         self.assertIn(b"trigger: !input source",desired)
         self.assertEqual(y.compound_patch(desired,y.patch_request(receipt,True))[0],raw)
         with self.assertRaises(BridgeError):y.compound_patch(raw,{"node_path":["blueprint","input","source","default"],"value":"'switch.b'"})
+
+class GenericVisualYamlTests(unittest.TestCase):
+    def test_literal_collection_and_inverse(self):
+        raw=b'demo:\n  display_options: {"font_size":12,"show_label":true} # keep\n  opaque: !secret hidden\n'
+        patch={"node_path":["demo","display_options"],"value":'{"font_size":16,"show_label":false,"color":"#123456"}'}
+        desired,receipt=y.compound_patch(raw,patch)
+        self.assertIn(b"# keep\n  opaque: !secret hidden",desired)
+        self.assertEqual(y.compound_patch(desired,y.patch_request(receipt,True))[0],raw)
+        for value in ('{"display_action":true}','{"color":"https://example.org"}','{"font_size":12,"font_size":16}'):
+            self.assertFalse(y.valid_patch({"node_path":["demo","display_options"],"value":value}))
