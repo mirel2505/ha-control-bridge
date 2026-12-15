@@ -644,6 +644,35 @@ def live_context(settings,args,ws,read):
     result.sort(key=lambda r:r["entity_id"])
     return {"dataset":"live_context",**paginate(result,offset,limit),"filtered":True,"scope":"bridge_authorized_runtime"}
 
+def action_selector(info):
+    """Project selector metadata, never options, defaults or arbitrary values.
+    Discovery is not complete validation or authorization.
+    """
+    if "selector" not in info:return {"selector_status":"not_advertised"}
+    selector=info["selector"]
+    if not isinstance(selector,dict) or len(selector)!=1:return {"selector_status":"unverified"}
+    kind,config=next(iter(selector.items()))
+    if not safe_identifier(kind,DOMAIN) or config is not None and not isinstance(config,dict):
+        return {"selector_status":"unverified"}
+    config=config or {}
+    constraints={}
+    if kind=="number":
+        for key in ("min","max","step"):
+            if key not in config:continue
+            val=config[key]
+            if key=="step" and val=="any":constraints[key]=val;continue
+            if type(val) not in (int,float) or not -1e12<=val<=1e12 or not math.isfinite(val) or key=="step" and val<=0:
+                return {"selector_status":"unverified"}
+            constraints[key]=val
+        if "min" in constraints and "max" in constraints and constraints["min"]>constraints["max"]:
+            return {"selector_status":"unverified"}
+    if kind in ("entity","device","area","floor","label","select"):
+        for key in ("multiple","custom_value") if kind=="select" else ("multiple",):
+            if key not in config:continue
+            if type(config[key]) is not bool:return {"selector_status":"unverified"}
+            constraints[key]=config[key]
+    return {"selector_status":"projected","selector_type":kind,"selector_constraints":constraints}
+
 def action_search(args,read):
     offset,limit=page(args,("dataset","query"))
     query=args.get("query")
@@ -670,7 +699,7 @@ def action_search(args,read):
             for key,info in sorted(fields.items()):
                 if not safe_identifier(key,DOMAIN):continue
                 if not isinstance(info,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-                params.append({"key":key,"required":info.get("required") is True})
+                params.append({"key":key,"required":info.get("required") is True,**action_selector(info)})
             results.append({"action":action,"name":name,"fields":params,"has_target":isinstance(meta.get("target"),dict)})
     results.sort(key=lambda r:(0 if search_text(r["action"])==search_text(query) else 1,r["action"]))
     return {"dataset":"action_search",**paginate(results,offset,limit),"filtered":True,"scope":"service_metadata_only"}
