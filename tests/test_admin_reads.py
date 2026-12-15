@@ -709,3 +709,48 @@ class NativePatchDiagnosticAndGridLeafTests(unittest.TestCase):
         missing=copy.deepcopy(raw)
         del missing["views"][0]["sections"][0]["cards"][0]["grid_options"]["columns"]
         with self.assertRaises(BridgeError):prior_and_desired(op(missing,8),missing)
+
+
+class SectionLayoutAndSelectorMetadataTests(unittest.TestCase):
+    def test_existing_section_layout_pair_is_reversible_and_preserves_cards(self):
+        import copy
+        from dashboard_patch import digest,prior_and_desired,patch_candidates
+        raw={"views":[{"type":"sections","max_columns":4,"sections":[{"type":"grid","column_span":3,"cards":[{"type":"custom:future-card","opaque":"synthetic-private"}]},{"type":"grid","column_span":2,"cards":[]}]}]}
+        original=copy.deepcopy(raw)
+        p=["views",0,"max_columns"]
+        q=["views",0,"sections",0,"column_span"]
+        def op(data,edits,result=None):
+            return {"action":"dashboard_patch","target":"dashboard-demo","configuration":json.dumps({"expected_sha256":digest(data),"edits":edits,**({"result_sha256":result} if result is not None else {})})}
+        edits=[{"path":p,"value":2},{"path":q,"value":2}]
+        for path in (p,q):
+            self.assertIn({"path":path,"kind":"section_layout"},patch_candidates(raw)["items"])
+        prior,wanted=prior_and_desired(op(raw,edits),raw)
+        expected=copy.deepcopy(raw)
+        expected["views"][0]["max_columns"]=2
+        expected["views"][0]["sections"][0]["column_span"]=2
+        self.assertEqual(wanted,expected)
+        self.assertEqual(raw,original)
+        inverse=[{"path":row["path"],"value":row["value"]} for row in prior["values"]]
+        self.assertEqual(prior_and_desired(op(wanted,inverse,prior["sha256"]),wanted)[1],raw)
+        with self.assertRaises(BridgeError):prior_and_desired(op(raw,[edits[0]]),raw)
+        missing=copy.deepcopy(raw)
+        del missing["views"][0]["max_columns"]
+        with self.assertRaises(BridgeError):prior_and_desired(op(missing,edits),missing)
+        for value in (0,9,True,1.5,"2"):
+            with self.assertRaises(BridgeError):prior_and_desired(op(raw,[{"path":p,"value":value}]),raw)
+    def test_native_selector_ui_shapes_only_and_revision_drift(self):
+        fields={"amount":{"selector":{"number":{"mode":"slider","min":0,"max":100}}},"choice":{"selector":{"select":{"mode":"dropdown","options":["synthetic-private"]}}},"note":{"selector":{"text":{"multiline":True,"multiple":False,"type":"password","prefix":"synthetic-private"}}},"length":{"selector":{"duration":{"mode":"signed","enable_day":True,"enable_second":False,"enable_millisecond":True}}}}
+        rows=[{"domain":"fixture","services":{"adjust":{"fields":fields}}}]
+        args={"dataset":"action_search","query":"fixture.adjust"}
+        result=admin_read(SETTINGS,args,read=lambda _:rows)
+        got={f["key"]:f["selector_constraints"] for f in result["items"][0]["fields"]}
+        self.assertEqual(got,{"amount":{"mode":"slider","min":0,"max":100},"choice":{"mode":"dropdown"},"note":{"multiline":True,"multiple":False},"length":{"mode":"signed","enable_day":True,"enable_second":False,"enable_millisecond":True}})
+        self.assertNotIn("synthetic-private",json.dumps(result))
+        self.assertNotIn("password",json.dumps(result))
+        fields["amount"]["selector"]["number"]["mode"]="box"
+        with self.assertRaisesRegex(BridgeError,"CATALOG_CHANGED"):
+            admin_read(SETTINGS,{**args,"catalog_sha256":result["catalog_sha256"]},read=lambda _:rows)
+        fields["amount"]["selector"]["number"]["mode"]="unknown"
+        changed=admin_read(SETTINGS,args,read=lambda _:rows)
+        item=next(f for f in changed["items"][0]["fields"] if f["key"]=="amount")
+        self.assertEqual(item,{"key":"amount","required":False,"selector_status":"unverified"})
