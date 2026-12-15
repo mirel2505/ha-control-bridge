@@ -523,3 +523,67 @@ class VerifiedConfigIdentityTests(unittest.TestCase):
             with self.subTest(identifier=identifier):
                 with self.assertRaisesRegex(BridgeError,"CONFIG_ID_UNVERIFIED"):
                     config_projection("automation_config",identifier,{"id":actual})
+
+
+class NegotiatedCatalogRevisionTests(unittest.TestCase):
+    def test_registry_revisions_are_stable_and_detect_same_count_changes(self):
+        for dataset,key in PRIMARY.items():
+            if dataset in ("apps","integrations"):continue
+            with self.subTest(dataset=dataset):
+                rows=[{key:"demo.two","name":"Two"},{key:"demo.one","name":"One"}]
+                ws=Mock(return_value=rows)
+                args={"dataset":dataset,"limit":1,"include_catalog_sha256":True}
+                legacy=admin_read(SETTINGS,{"dataset":dataset,"limit":1},ws)
+                self.assertNotIn("catalog_sha256",legacy)
+                first=admin_read(SETTINGS,args,ws)
+                self.assertEqual(first["items"][0][key],"demo.one")
+                self.assertRegex(first["catalog_sha256"],r"^[a-f0-9]{64}$")
+                ws.return_value=list(reversed(rows))
+                second=admin_read(SETTINGS,{**args,"offset":1,"catalog_sha256":first["catalog_sha256"]},ws)
+                self.assertEqual(second["items"][0][key],"demo.two")
+                self.assertEqual(second["catalog_sha256"],first["catalog_sha256"])
+                ws.return_value=[{key:"demo.three","name":"Three"},rows[1]]
+                with self.assertRaisesRegex(BridgeError,"CATALOG_CHANGED"):
+                    admin_read(SETTINGS,{**args,"catalog_sha256":first["catalog_sha256"]},ws)
+                ws.return_value=[rows[0],rows[0]]
+                with self.assertRaisesRegex(BridgeError,"INVALID_UPSTREAM_RESPONSE"):
+                    admin_read(SETTINGS,args,ws)
+    def test_negotiation_arguments_fail_before_upstream(self):
+        ws=Mock()
+        for args in ({"dataset":"devices","catalog_sha256":"bad"},
+                     {"dataset":"devices","include_catalog_sha256":"true"},
+                     {"dataset":"devices","registry_id":"demo","include_catalog_sha256":True},
+                     {"dataset":"devices","registry_id":"demo","catalog_sha256":"a"*64},
+                     {"dataset":"energy","include_catalog_sha256":True}):
+            with self.assertRaisesRegex(BridgeError,"INVALID_ARGUMENTS"):
+                admin_read(SETTINGS,args,ws)
+        ws.assert_not_called()
+        with self.assertRaisesRegex(BridgeError,"OPERATION_NOT_ALLOWED"):
+            admin_read({**SETTINGS,"read_scope":"selected"},{"dataset":"devices","include_catalog_sha256":True},ws)
+        ws.assert_not_called()
+    def test_helpers_search_and_store_revisions(self):
+        rows=[{"entity_id":"input_number.two","platform":"input_number","name":"Demo Two"},
+              {"entity_id":"input_number.one","platform":"input_number","name":"Demo One"}]
+        ws=Mock(return_value=rows)
+        for args in ({"dataset":"helpers"},{"dataset":"registry_search","query":"demo","search_type":"entity"}):
+            args={**args,"include_catalog_sha256":True,"limit":1}
+            first=admin_read(SETTINGS,args,ws)
+            self.assertEqual(first["total"],2)
+            self.assertRegex(first["catalog_sha256"],r"^[a-f0-9]{64}$")
+            ws.return_value=list(reversed(rows))
+            self.assertEqual(admin_read(SETTINGS,{**args,"catalog_sha256":first["catalog_sha256"]},ws)["catalog_sha256"],first["catalog_sha256"])
+        ws.return_value=[{"id":"demo","name":"Demo","min":0,"max":10,"step":1}]
+        args={"dataset":"helper_configs","helper_type":"input_number","include_catalog_sha256":True}
+        first=admin_read(SETTINGS,args,ws)
+        ws.return_value=[{"id":"demo","name":"Demo","min":0,"max":20,"step":1}]
+        with self.assertRaisesRegex(BridgeError,"CATALOG_CHANGED"):
+            admin_read(SETTINGS,{**args,"catalog_sha256":first["catalog_sha256"]},ws)
+        for dataset,method,row in (
+            ("app_store","app_store_catalog",{"slug":"fixture"}),
+            ("marketplace_repositories","marketplace_catalog",{"id":"1"})):
+            with patch("system_operations."+method,return_value=([row],{"source_total":2,"omitted":{"protected":1}})) as mocked:
+                args={"dataset":dataset,"include_catalog_sha256":True}
+                first=admin_read(SETTINGS,args,ws)
+                mocked.return_value=([row],{"source_total":2,"omitted":{"unsupported_metadata":1}})
+                with self.assertRaisesRegex(BridgeError,"CATALOG_CHANGED"):
+                    admin_read(SETTINGS,{**args,"catalog_sha256":first["catalog_sha256"]},ws)
