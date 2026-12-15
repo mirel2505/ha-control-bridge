@@ -752,6 +752,36 @@ def live_context(settings,args,ws,read):
     result.sort(key=lambda r:r["entity_id"])
     return {"dataset":"live_context",**paginate(result,offset,limit),"filtered":True,"scope":"bridge_authorized_runtime"}
 
+def entity_filter_summary(config):
+    """Bounded selector hints; never infer permission from partial filters."""
+    fields=("domain","device_class","integration")
+    legacy={k:config[k] for k in fields if k in config}
+    if "filter" not in config and not legacy:return None
+    if "filter" in config and legacy:raise ValueError("ambiguous selector filters")
+    form="filter" if "filter" in config else "legacy"
+    raw=config["filter"] if form=="filter" else legacy
+    groups=raw if isinstance(raw,list) else [raw]
+    if not 1<=len(groups)<=8 or any(not isinstance(g,dict) or len(g)>20 for g in groups):
+        raise ValueError("invalid selector filters")
+    complete=not any(k not in ("filter","multiple",*fields) for k in config)
+    result=[]
+    for group in groups:
+        projected={}
+        if any(k not in fields for k in group):complete=False
+        for key in fields:
+            if key not in group:continue
+            val=group[key]
+            if key=="integration":
+                if not safe_identifier(val,DOMAIN):raise ValueError("invalid integration")
+                projected[key]=val
+            else:
+                values=val if isinstance(val,list) else [val]
+                if not 1<=len(values)<=8 or any(not safe_identifier(x,DOMAIN) for x in values) or len(set(values))!=len(values):
+                    raise ValueError("invalid selector identifiers")
+                projected[key]=values
+        result.append(projected)
+    return {"form":form,"groups":result,"complete":complete}
+
 def action_selector(info):
     """Project selector metadata, never options, defaults or arbitrary values.
     Discovery is not complete validation or authorization.
@@ -791,6 +821,10 @@ def action_selector(info):
         if key in config:
             if type(config[key]) is not bool:return {"selector_status":"unverified"}
             constraints[key]=config[key]
+    if kind=="entity":
+        try:summary=entity_filter_summary(config)
+        except ValueError:return {"selector_status":"unverified"}
+        if summary is not None:constraints["filter_summary"]=summary
     return {"selector_status":"projected","selector_type":kind,"selector_constraints":constraints}
 
 def action_fields(fields):
