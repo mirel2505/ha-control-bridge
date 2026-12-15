@@ -1,5 +1,6 @@
 """Opt-in broad read access. Never expose raw YAML, secrets or arbitrary paths."""
 import hashlib
+import json
 import math
 import os
 import re
@@ -64,7 +65,9 @@ def allowed_entity(settings, entity):
     return isinstance(entity,str) and ENTITY.fullmatch(entity) and (settings.get("read_scope")=="all" or entity in settings.get("extended_entities",settings["entities"]))
 
 def inventory_page(settings,args,read=read_core):
-    offset,limit=page(args,("domain",))
+    offset,limit=page(args,("domain","catalog_sha256"))
+    expected=args.get("catalog_sha256")
+    if "catalog_sha256" in args and (not isinstance(expected,str) or not re.fullmatch(r"[a-f0-9]{64}",expected)):raise BridgeError("INVALID_ARGUMENTS")
     domain=args.get("domain")
     if domain is not None and (not isinstance(domain,str) or not DOMAIN.fullmatch(domain)):
         raise BridgeError("INVALID_ARGUMENTS")
@@ -73,7 +76,12 @@ def inventory_page(settings,args,read=read_core):
         raise BridgeError("INVALID_UPSTREAM_RESPONSE")
     ids=sorted({r["entity_id"] for r in rows if isinstance(r,dict) and allowed_entity(settings,r.get("entity_id"))
         and (domain is None or r["entity_id"].startswith(domain+"."))})
-    return {**paginate(ids,offset,limit),"scope":settings.get("read_scope","selected")}
+    scope=settings.get("read_scope","selected")
+    # Fingerprint only the authorized identifier set and its filter context,
+    # not states, attributes, credentials or other raw upstream metadata.
+    revision=hashlib.sha256(json.dumps([scope,domain,ids],separators=(",",":"),ensure_ascii=True).encode()).hexdigest()
+    if expected is not None and revision!=expected:raise BridgeError("CATALOG_CHANGED")
+    return {**paginate(ids,offset,limit),"scope":scope,"catalog_sha256":revision}
 
 def attribute(v,depth=0):
     if depth>3: return REDACTED
