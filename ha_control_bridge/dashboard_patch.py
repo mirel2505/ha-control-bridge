@@ -72,7 +72,10 @@ def path_valid(path):
 
 def array_path_valid(path):
     if path==["views"]:return True
-    return isinstance(path,list) and 3<=len(path)<=15 and "card" not in path and path[-1] in ("cards","sections","badges") and parent_path_valid(path[:-1])
+    return isinstance(path,list) and 3<=len(path)<=15 and path[-1] in ("cards","sections","badges") and parent_path_valid(path[:-1])
+
+def wrapped_reorder_path(path):
+    return "card" in path and path[-1]=="cards"
 
 def order_valid(order):
     return isinstance(order,list) and 2<=len(order)<=100 and all(type(i) is int for i in order) and sorted(order)==list(range(len(order))) and order!=list(range(len(order)))
@@ -271,7 +274,7 @@ def structural_valid(kind,item):
     return {"card":card_valid,"view":view_valid,"section":section_valid}[kind](item)
 
 def structural_path(kind,path):
-    if not array_path_valid(path):return False
+    if not array_path_valid(path) or "card" in path:return False
     if kind=="view":return path==["views"]
     if kind=="section":return len(path)==3 and path[0]=="views" and path[-1]=="sections"
     return path[-1]=="cards"
@@ -313,6 +316,7 @@ def patch_request(op):
         if set(edit)=={"path","order"}:
             # One reorder per plan; no ambiguous scalar/index changes in same plan.
             if len(v["edits"])!=1 or not array_path_valid(edit["path"]) or not order_valid(edit["order"]):fail()
+            if "card" in edit["path"] and (not wrapped_reorder_path(edit["path"]) or "expected_sha256" not in v):fail()
             continue
         if set(edit) not in ({"path","value"},{"path","remove"}):fail()
         path=path_valid(edit["path"])
@@ -461,6 +465,9 @@ def prior_and_desired(op,raw):
             prior["values"].append(backup)
             continue
         if "order" in edit:
+            if wrapped_reorder_path(path):
+                parent=parent_node(raw,path[:-1])
+                if parent.get("type") not in ("grid","horizontal-stack","vertical-stack"):fail("DASHBOARD_FIELD_UNSUPPORTED")
             original=array_at(raw,path)
             order=edit["order"]
             if len(original)!=len(order):fail("STATE_CHANGED")
