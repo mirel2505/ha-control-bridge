@@ -67,6 +67,15 @@ class BridgeWriteTests(unittest.TestCase):
             self.plans.execute(self.settings,plan["id"],self.read,self.write)
         self.assertEqual(self.calls,0)
         with self.assertRaisesRegex(BridgeError,"SERVICE_NOT_ADVERTISED"):self.prepare()
+    def test_changed_advertised_service_schema_blocks_approved_dispatch(self):
+        self.services=[{"domain":"number","services":{"set_value":{"fields":{"value":{"required":True,"selector":{"number":{"min":0,"max":10,"step":1}}}}}}}]
+        plan=self.prepare();self.approve(plan)
+        self.assertRegex(plan["operation"]["native_schema_sha256"],r"^[a-f0-9]{64}$")
+        self.services[0]["services"]["set_value"]["fields"]["value"]["selector"]["number"]["max"]=9
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):self.plans.execute(self.settings,plan["id"],self.read,self.write)
+        self.assertEqual(self.calls,0)
+        self.services[0]["services"]["set_value"]["fields"]["value"]["selector"]["number"]["max"]=6
+        with self.assertRaisesRegex(BridgeError,"SERVICE_SCHEMA_CHANGED"):self.prepare()
     def test_exact_approval_and_single_execution(self):
         p=self.prepare()
         self.assertNotIn("nonce",p)
