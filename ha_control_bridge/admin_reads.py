@@ -28,6 +28,9 @@ REGISTRIES={
     "backups":("backup_id","slug","name","date","backup_type","type","size","size_bytes","status","state"),
 }
 DETAIL_DATASETS=("entities","devices","areas","floors","labels")
+# Negotiated metadata: older clients keep their original response shape.
+REVISION_DATASETS=frozenset((*DETAIL_DATASETS,"dashboards","apps","helpers","helper_configs","registry_search","marketplace_repositories","app_store"))
+REVISION_ARGS=("include_catalog_sha256","catalog_sha256")
 PRIMARY={"entities":"entity_id","devices":"id","areas":"area_id","floors":"floor_id","labels":"label_id","integrations":"entry_id","dashboards":"id","apps":"slug"}
 SUPERVISOR={
     "supervisor":"/supervisor/info","os":"/os/info","hardware":"/host/info",
@@ -545,6 +548,19 @@ def catalog_revision(args,items):
     if expected is not None and revision!=expected:raise BridgeError("CATALOG_CHANGED")
     return revision
 
+def revision_metadata(args,items):
+    if args.get("include_catalog_sha256") is True or "catalog_sha256" in args:
+        return {"catalog_sha256":catalog_revision(args,items)}
+    return {}
+
+def revision_rows(args,rows,key):
+    # Sort and check identities only for negotiated revision reads; keep
+    # the ordering of legacy unbound pages unchanged.
+    if args.get("include_catalog_sha256") is True or "catalog_sha256" in args:
+        rows=sorted(rows,key=lambda row:row[key])
+        if len({row[key] for row in rows})!=len(rows):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    return rows
+
 def dashboard_resource_catalog(args,ws):
     """List only registered resource metadata; never fetch or return resource URLs."""
     offset,limit=page(args,("dataset","catalog_sha256"))
@@ -662,7 +678,7 @@ def search_text(value):
     return value.casefold().replace("_"," ") if isinstance(value,str) else ""
 
 def registry_search(args,ws):
-    offset,limit=page(args,("dataset","query","search_type","include_disabled"))
+    offset,limit=page(args,("dataset","query","search_type","include_disabled",*REVISION_ARGS))
     query,kind,disabled=args.get("query"),args.get("search_type"),args.get("include_disabled",False)
     if not isinstance(query,str) or not query.strip() or len(query)>100 or SECRET.search(query) or ("search_type" in args and (not isinstance(kind,str) or kind not in SEARCH_TYPES)) or type(disabled) is not bool:raise BridgeError("INVALID_ARGUMENTS")
     wanted=[kind] if kind else ["entity","device","area","floor","label"]
@@ -683,7 +699,7 @@ def registry_search(args,ws):
             seen.add(identity)
             found.append({"type":typ,"id":identifier,"name":name,"disabled":row.get("disabled_by") is not None})
     found.sort(key=lambda r:(0 if search_text(r["id"])==search_text(query) or search_text(r["name"])==search_text(query) else 1,r["type"],r["id"]))
-    return {"dataset":"registry_search",**paginate(found,offset,limit),"filtered":True,"scope":"registered_names_and_ids"}
+    return {"dataset":"registry_search",**paginate(found,offset,limit),"filtered":True,"scope":"registered_names_and_ids",**revision_metadata(args,found)}
 
 def live_context(settings,args,ws,read):
     offset,limit=page(args,("dataset","name","domains","area"))
@@ -824,6 +840,9 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if not isinstance(args,dict) or not isinstance(args.get("dataset"),str) or args["dataset"] not in DATASETS:
         raise BridgeError("INVALID_ARGUMENTS")
     dataset=args["dataset"]
+    if "include_catalog_sha256" in args and (dataset not in REVISION_DATASETS or type(args["include_catalog_sha256"]) is not bool):raise BridgeError("INVALID_ARGUMENTS")
+    if dataset in REVISION_DATASETS and "catalog_sha256" in args and (not isinstance(args["catalog_sha256"],str) or not re.fullmatch(r"[a-f0-9]{64}",args["catalog_sha256"])):raise BridgeError("INVALID_ARGUMENTS")
+    if "registry_id" in args and set(args)&set(REVISION_ARGS):raise BridgeError("INVALID_ARGUMENTS")
     if dataset=="maintenance_audit":
         from maintenance_reads import maintenance_read
         return maintenance_read(args,ws,read)
@@ -848,14 +867,14 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if dataset=="supervisor_log_sample":return read_log_sample(args,ws)
     if dataset=="app_store":
         from system_operations import app_store_catalog
-        offset,limit=page(args,("dataset",))
+        offset,limit=page(args,("dataset",*REVISION_ARGS))
         rows,summary=app_store_catalog(ws,with_summary=True)
-        return {"dataset":dataset,**paginate(rows,offset,limit),**summary,"filtered":True,"scope":"supervisor_store_catalog"}
+        return {"dataset":dataset,**paginate(rows,offset,limit),**summary,"filtered":True,"scope":"supervisor_store_catalog",**revision_metadata(args,{"items":rows,**summary})}
     if dataset=="marketplace_repositories":
         from system_operations import marketplace_catalog
-        offset,limit=page(args,("dataset",))
+        offset,limit=page(args,("dataset",*REVISION_ARGS))
         rows,summary=marketplace_catalog(ws,with_summary=True)
-        return {"dataset":dataset,**paginate(rows,offset,limit),**summary,"filtered":True,"scope":"marketplace_integration_catalog"}
+        return {"dataset":dataset,**paginate(rows,offset,limit),**summary,"filtered":True,"scope":"marketplace_integration_catalog",**revision_metadata(args,{"items":rows,**summary})}
     if dataset=="registry_search":return registry_search(args,ws)
     if dataset=="live_context":return live_context(settings,args,ws,read)
     if dataset=="action_search":return action_search(args,read)
@@ -875,7 +894,7 @@ def admin_read(settings,args,ws=local_ws,read=request):
     extra={"dashboard_config":("dashboard",),"helper_configs":("helper_type",),"automation_config":("entity_id","config_id"),"script_config":("entity_id","config_id"),"scene_config":("entity_id",)}
     extra.update({"integrations":("domains","status","catalog_sha256"),"repairs":("domains","severity","include_ignored"),"statistics_metadata":("query","unit_class","statistic_type"),"blueprints":("domain",),"system_log":("level","logger","include_traceback")})
     if dataset in DETAIL_DATASETS:extra[dataset]=("registry_id",)
-    offset,limit=page(args,("dataset",*extra.get(dataset,())))
+    offset,limit=page(args,("dataset",*extra.get(dataset,()),*(REVISION_ARGS if dataset in REVISION_DATASETS else ())))
     if dataset=="system_log":return system_log(args,ws,offset,limit)
     if dataset in {"repairs","statistics_metadata","blueprints"}:return diagnostics_list(dataset,args,ws,offset,limit)
     domains=domain_filter(args) if dataset=="integrations" else None
@@ -929,13 +948,14 @@ def admin_read(settings,args,ws=local_ws,read=request):
             safe.append(projected)
         safe.sort(key=lambda row:row["id"])
         if len({row["id"] for row in safe})!=len(safe):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-        return {"dataset":dataset,"helper_type":kind,**paginate(safe,offset,limit),"filtered":True}
+        return {"dataset":dataset,"helper_type":kind,**paginate(safe,offset,limit),"filtered":True,**revision_metadata(args,safe)}
     if dataset=="helpers":
         data=ws(ADMIN_COMMANDS["entities"],{})
         if not isinstance(data,list) or len(data)>50000:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
         rows=[registry_projection(row,REGISTRIES["entities"]) for row in data if isinstance(row,dict) and (row.get("platform") in HELPER_PLATFORMS or str(row.get("entity_id","")).split(".")[0] in HELPER_PLATFORMS)]
         rows=[row for row in rows if isinstance(row.get("entity_id"),str) and ALL_ENTITY.fullmatch(row["entity_id"]) and not SECRET.search(row["entity_id"])]
-        return {"dataset":dataset,**paginate(rows,offset,limit),"filtered":True}
+        rows=revision_rows(args,rows,"entity_id")
+        return {"dataset":dataset,**paginate(rows,offset,limit),"filtered":True,**revision_metadata(args,rows)}
     if dataset=="dashboard_config":
         dashboard=args.get("dashboard")
         if dashboard is not None and (not isinstance(dashboard,str) or not DASH_ID.fullmatch(dashboard) or SECRET.search(dashboard)):
@@ -1010,5 +1030,8 @@ def admin_read(settings,args,ws=local_ws,read=request):
         safe.sort(key=lambda row:row[key])
         if len({row[key] for row in safe})!=len(safe):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
         snapshot=hashlib.sha256(json.dumps(safe,sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False).encode()).hexdigest()
-        return {"dataset":dataset,**paginate(safe,offset,limit),"filtered":True,"snapshot":snapshot}
+        return {"dataset":dataset,**paginate(safe,offset,limit),"filtered":True,"snapshot":snapshot,**revision_metadata(args,safe)}
+    if dataset in REVISION_DATASETS:
+        safe=revision_rows(args,safe,PRIMARY[dataset])
+        return {"dataset":dataset,**paginate(safe,offset,limit),"filtered":True,**revision_metadata(args,safe)}
     return {"dataset":dataset,**paginate(safe,offset,limit),"filtered":True}
