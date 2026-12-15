@@ -442,3 +442,22 @@ class NativeConditionAndRepeatPatchTests(NativePartialPatchTests):
                            (["conditions",0,"conditions",1,"weekday"],["mon","mon"]),
                            (["actions",0,"repeat","count"],3)):
             with self.assertRaises(BridgeError):c.patch_prior_and_desired(self.op(raw,[{"path":path,"value":value}]),raw)
+
+
+class AtomicNativeLiteralPatchTests(NativePartialPatchTests):
+    def test_numeric_bounds_are_validated_as_one_final_configuration(self):
+        import copy
+        raw=self.fixture()
+        raw["conditions"]=[{"condition":"numeric_state","entity_id":"sensor.demo","above":1,"below":5}]
+        original=copy.deepcopy(raw)
+        a={"path":["conditions",0,"above"],"value":10}
+        b={"path":["conditions",0,"below"],"value":20}
+        for edits in ([a,b],[b,a]):
+            prior,wanted=c.patch_prior_and_desired(self.op(raw,edits),raw)
+            self.assertEqual(raw,original)
+            expected=copy.deepcopy(raw)
+            expected["conditions"][0].update(above=10,below=20)
+            self.assertEqual(wanted,expected)
+            self.assertEqual(c.patch_prior_and_desired(self.op(wanted,prior["values"],prior["sha256"]),wanted)[1],raw)
+        with self.assertRaises(BridgeError):c.patch_prior_and_desired(self.op(raw,[a]),raw)
+        with self.assertRaises(BridgeError):c.patch_prior_and_desired(self.op(raw,[a,{"path":b["path"],"value":8}]),raw)
