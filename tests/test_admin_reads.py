@@ -236,7 +236,7 @@ class ContextReadTests(unittest.TestCase):
         self.assertEqual(len(r["items"]),1)
         item=r["items"][0]
         self.assertRegex(item.pop("native_schema_sha256"),r"^[a-f0-9]{64}$")
-        self.assertEqual(item,{"action":"light.turn_on","name":"Turn on","fields":[{"key":"brightness","required":False,"selector_status":"not_advertised"}],"has_target":True,"field_listing_complete":False,"omitted_field_entries":1,"fields_advertised":True})
+        self.assertEqual(item,{"action":"light.turn_on","name":"Turn on","fields":[{"key":"brightness","required":False,"selector_status":"not_advertised"}],"has_target":True,"target_summary":{"entity_filter_status":"projected","other_constraints_present":False,"native_schema_complete":False,"entity_filter_summary":{"form":"filter","groups":[{"domain":["light"]}],"complete":True}},"field_listing_complete":False,"omitted_field_entries":1,"fields_advertised":True})
         self.assertRegex(r["catalog_sha256"],r"^[a-f0-9]{64}$")
         self.assertNotIn("private-value",json.dumps(r))
 
@@ -754,3 +754,31 @@ class SectionLayoutAndSelectorMetadataTests(unittest.TestCase):
         changed=admin_read(SETTINGS,args,read=lambda _:rows)
         item=next(f for f in changed["items"][0]["fields"] if f["key"]=="amount")
         self.assertEqual(item,{"key":"amount","required":False,"selector_status":"unverified"})
+
+
+class NativeSelectorTargetSummaryTests(unittest.TestCase):
+    def test_partial_entity_filters_and_target_hash(self):
+        from admin_reads import action_schema
+        raw={"fields":{"entity":{"selector":{"entity":{"multiple":True,"filter":[{"domain":["sensor","number"],"device_class":"temperature"},{"integration":"demo","manufacturer":"synthetic-private"}]}}}},"target":{"entity":{"domain":"light","supported_features":[1]},"device":{"manufacturer":"synthetic-private"}}}
+        schema=action_schema(raw)
+        field=schema["fields"][0]
+        self.assertEqual(field["selector_constraints"],{"multiple":True,"filter_summary":{"form":"filter","groups":[{"domain":["sensor","number"],"device_class":["temperature"]},{"integration":"demo"}],"complete":False}})
+        self.assertEqual(schema["target_summary"],{"entity_filter_status":"projected","other_constraints_present":True,"native_schema_complete":False,"entity_filter_summary":{"form":"filter","groups":[{"domain":["light"]}],"complete":False}})
+        self.assertNotIn("synthetic-private",json.dumps(schema))
+        raw["target"]["entity"]["domain"]="sensor"
+        self.assertNotEqual(action_schema(raw)["native_schema_sha256"],schema["native_schema_sha256"])
+    def test_filter_bounds_legacy_and_invalid_target(self):
+        from admin_reads import action_selector,action_schema
+        self.assertEqual(action_selector({"selector":{"entity":{"domain":"sensor"}}})["selector_constraints"]["filter_summary"],{"form":"legacy","groups":[{"domain":["sensor"]}],"complete":True})
+        self.assertEqual(action_selector({"selector":{"entity":{"multiple":False}}})["selector_constraints"],{"multiple":False})
+        for config in ({"filter":[]},{"filter":[{}]*9},{"filter":{"domain":["sensor","sensor"]}},{"filter":{"domain":"sensor\n"}},{"filter":{"integration":"api_key"}},{"filter":{"domain":"sensor"},"domain":"light"}):
+            self.assertEqual(action_selector({"selector":{"entity":config}}),{"selector_status":"unverified"})
+        self.assertEqual(action_schema({"target":{"entity":None}})["target_summary"],{"entity_filter_status":"unverified","other_constraints_present":False,"native_schema_complete":False})
+        self.assertNotIn("target_summary",action_schema({}))
+    def test_action_catalog_revision_changes_for_projected_target_filters(self):
+        rows=[{"domain":"fixture","services":{"adjust":{"fields":{},"target":{"entity":{"domain":"light"}}}}}]
+        args={"dataset":"action_search","query":"fixture.adjust"}
+        one=admin_read(SETTINGS,args,read=lambda _:rows)
+        rows[0]["services"]["adjust"]["target"]["entity"]["domain"]="sensor"
+        with self.assertRaisesRegex(BridgeError,"CATALOG_CHANGED"):
+            admin_read(SETTINGS,{**args,"catalog_sha256":one["catalog_sha256"]},read=lambda _:rows)
