@@ -88,7 +88,7 @@ def number(v):
 
 def duration(v):
     # Literal durations only; retain the existing positive 24-hour bound.
-    if isinstance(v,str) and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?",v) and any(c!="0" and c!=":" for c in v):return
+    if isinstance(v,str) and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?",v,re.ASCII) and re.search(r"[1-9]",v):return
     if number(v) and v==int(v) and 0<v<=86400:return
     if isinstance(v,dict) and v:
         limits={"days":1,"hours":24,"minutes":59,"seconds":59,"milliseconds":999}
