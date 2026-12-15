@@ -21,10 +21,12 @@ CASES=[
  ("climate.set_preset_mode","heat",{"preset_mode":"eco","preset_modes":["eco","comfort"]},"comfort","preset_mode","preset_mode"),
  ("water_heater.set_temperature","electric",{"temperature":45,"min_temp":30,"max_temp":60,"target_temp_step":1},50,"temperature","temperature"),
  ("water_heater.set_operation_mode","electric",{"operation_list":["electric","eco"]},"eco",None,"operation_mode"),
+ ("fan.set_preset_mode","on",{"preset_mode":"low","preset_modes":["low","high"]},"high","preset_mode","preset_mode"),
+ ("humidifier.set_mode","on",{"mode":"normal","available_modes":["normal","eco"]},"eco","mode","mode"),
 ]
 class ServiceParity(unittest.TestCase):
     def test_exact_approved_operations_and_readback(self):
-        self.assertEqual(len(RULES),27)
+        self.assertEqual(len(RULES),29)
         for service,initial,attrs,desired,observed_attr,data_key in CASES:
             with self.subTest(service=service):
                 entity=service.split(".")[0]+".demo"
@@ -59,5 +61,39 @@ class ServiceParity(unittest.TestCase):
         write=Mock()
         with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):plans.execute(SETTINGS,p["id"],read,write)
         write.assert_not_called()
+
+    def test_active_modes_fail_closed_and_recheck_prior(self):
+        for service,kind,list_key in (("fan.set_preset_mode","preset_mode","preset_modes"),("humidifier.set_mode","mode","available_modes")):
+            with self.subTest(service=service):
+                domain,name=service.split(".")
+                entity=domain+".demo"
+                row={"entity_id":entity,"state":"on","attributes":{kind:"normal",list_key:["normal","eco"]}}
+                read=lambda path:[{"domain":domain,"services":{name:{}}}] if path=="services" else row
+                args={"entity_id":entity,"service":service,"value":"eco"}
+                for bad in (None,True,"unlisted","{{ value }}",""):
+                    with self.assertRaisesRegex(BridgeError,"INVALID_VALUE"):operation(SETTINGS,{**args,"value":bad},read)
+                for bad_prior in (None,"unlisted",""):
+                    row["attributes"][kind]=bad_prior
+                    with self.assertRaisesRegex(BridgeError,"INVALID_VALUE"):operation(SETTINGS,args,read)
+                row["attributes"][kind]="normal"
+                row["state"]="off"
+                with self.assertRaisesRegex(BridgeError,"INVALID_VALUE"):operation(SETTINGS,args,read)
+                row["state"]="on"
+                plans=Plans();p=plans.prepare(SETTINGS,args,read)
+                plans.local_decision(p["id"],plans.local_pending()[0]["nonce"],"approve")
+                row["attributes"][list_key]=["eco"]
+                write=Mock()
+                with self.assertRaisesRegex(BridgeError,"INVALID_VALUE"):plans.execute(SETTINGS,p["id"],read,write)
+                write.assert_not_called()
+                row["attributes"][list_key]=["normal","eco"]
+                plans=Plans();p=plans.prepare(SETTINGS,args,read)
+                plans.local_decision(p["id"],plans.local_pending()[0]["nonce"],"approve")
+                def apply(op):
+                    row["attributes"][kind]="eco"
+                    row["state"]="off"
+                write=Mock(side_effect=apply)
+                with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):plans.execute(SETTINGS,p["id"],read,write)
+                self.assertEqual(plans.status(p["id"])["stage"],"uncertain")
+                write.assert_called_once()
 
 if __name__=="__main__":unittest.main()

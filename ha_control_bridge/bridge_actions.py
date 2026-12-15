@@ -26,9 +26,22 @@ RULES={
     "cover.set_cover_position":"position","cover.set_cover_tilt_position":"tilt_position",
     "climate.set_fan_mode":"fan_mode","climate.set_swing_mode":"swing_mode","climate.set_preset_mode":"preset_mode",
     "water_heater.set_temperature":"temperature","water_heater.set_operation_mode":"operation_mode",
+    "fan.set_preset_mode":"preset_mode","humidifier.set_mode":"mode",
 }
 PERCENT_ATTRS={"humidity":"humidity","percentage":"percentage","position":"current_position","tilt_position":"current_tilt_position"}
-MODE_KINDS={"option","hvac_mode","fan_mode","swing_mode","preset_mode","operation_mode"}
+MODE_KINDS={"option","hvac_mode","fan_mode","swing_mode","preset_mode","operation_mode","mode"}
+# New mode adapters require an active device and a restorable advertised prior mode.
+ACTIVE_MODE_SERVICES={"fan.set_preset_mode","humidifier.set_mode"}
+
+def active_mode_prior(row,kind,value):
+    attrs=row.get("attributes",{})
+    options=attrs.get("available_modes" if kind=="mode" else "preset_modes")
+    prior=attrs.get(kind)
+    if row["state"]!="on" or not isinstance(options,list) or not 1<=len(options)<=100:
+        raise BridgeError("INVALID_VALUE")
+    if not all(isinstance(v,str) and 1<=len(v)<=120 and safe_text(v)==v for v in (prior,value)) or prior not in options or value not in options:
+        raise BridgeError("INVALID_VALUE")
+    return prior
 def numeric(v):
     return type(v) in (int,float) and -1e12<=v<=1e12 and math.isfinite(v)
 
@@ -126,6 +139,9 @@ def operation(settings,args,read=read_core):
         step=attrs.get("percentage_step")
         if kind=="percentage" and numeric(step) and step>0 and value!=100 and abs(value/step-round(value/step))>1e-6:
             raise BridgeError("INVALID_VALUE")
+        data[kind]=value
+    elif service in ACTIVE_MODE_SERVICES:
+        prior=active_mode_prior(row,kind,value)
         data[kind]=value
     elif kind in MODE_KINDS:
         options=attrs.get("options" if kind=="option" else "operation_list" if kind=="operation_mode" else kind+"s")
@@ -390,6 +406,7 @@ class Plans:
             write(op)
             observed=read("states/"+op["entity_id"])
             if not isinstance(observed,dict) or observed.get("entity_id")!=op["entity_id"]:raise BridgeError("WRITE_UNVERIFIED")
+            if op["service"] in ACTIVE_MODE_SERVICES and observed.get("state")!="on":raise BridgeError("WRITE_UNVERIFIED")
             try:
                 value=observed_value(observed,op["kind"])
             except (KeyError,ValueError,TypeError):raise BridgeError("WRITE_UNVERIFIED") from None
