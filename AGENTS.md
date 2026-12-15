@@ -22,3 +22,7 @@ Consideră lotul închis numai după salvarea codului și documentației în Git
 5. Nu depinde de istoricul conversației. Un chat nou trebuie să poată continua folosind doar repository-urile și documentele. Dacă o cerință/decizie nouă apare în chat, consemneaz-o în checkpoint înainte de închiderea lotului. Nu aștepta ca utilizatorul să solicite un backup.
 
 Acest fișier este regula de lucru, nu o confirmare că toate funcțiile ori testele sunt deja finalizate.
+
+
+## Override P47 — Owner decisions 2026-12-15
+The central Worker AGENTS.md and active docs/POST-RELEASE-PROGRESS-4.0.md govern both repositories: A–H implementation only, I all tests, J release audit/build/publication. No isolated HA/HAOS/Core tests; native acceptance in owner's installation only after coordinated update and exact approvals. No Work/Codex, live changes, access/credential changes or publication without explicit applicable approval. The older A–F grading and isolated-HA references above are historical and superseded.
