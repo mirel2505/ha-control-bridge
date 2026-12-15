@@ -505,14 +505,26 @@ def patch_target(value):
 def patch_path(domain,path):
     if not isinstance(path,list):invalid()
     if len(path)==1 and (path[0] in ("alias","description") or domain=="script" and path[0]=="icon"):return "metadata"
-    if len(path)==3 and type(path[1]) is int and 0<=path[1]<=999:
-        if path[2]=="delay" and (path[0] in ("action","actions") if domain=="automation" else path[0]=="sequence"):return "delay"
-        if domain=="automation" and path[0] in ("trigger","triggers") and path[2]=="at":return "time"
-    invalid()
+    if not 3<=len(path)<=14 or type(path[1]) is not int or not 0<=path[1]<=999:invalid()
+    if domain=="automation" and path[0] in ("trigger","triggers") and len(path)==3 and path[2]=="at":return "time"
+    if not (path[0] in ("action","actions") if domain=="automation" else path[0]=="sequence") or path[-1] not in ("delay","timeout"):invalid()
+    i=2;hops=0
+    while i<len(path)-1:
+        key=path[i]
+        if key=="choose":
+            if i+4>=len(path) or type(path[i+1]) is not int or not 0<=path[i+1]<=29 or path[i+2]!="sequence" or type(path[i+3]) is not int or not 0<=path[i+3]<=29:invalid()
+            i+=4
+        elif key in ("default","then","else","parallel","sequence"):
+            if i+2>=len(path) or type(path[i+1]) is not int or not 0<=path[i+1]<=29:invalid()
+            i+=2
+        else:invalid()
+        hops+=1
+        if hops>3:invalid()
+    return path[-1]
 
 def patch_value(domain,path,value):
     kind=patch_path(domain,path)
-    if kind=="delay":duration(value)
+    if kind in ("delay","timeout"):duration(value)
     elif kind=="time":clause({"trigger":"time","at":value},"trigger")
     elif path[0]=="icon":
         if not isinstance(value,str) or not re.fullmatch(r"mdi:[a-z0-9-]{1,80}",value):invalid()
@@ -568,15 +580,22 @@ def patch_node(domain,raw,path):
     if kind=="metadata":
         if path[0] not in raw:invalid()
         return raw
-    name,index,field=path
+    name,index=path[:2]
     group=raw.get(name)
     if not isinstance(group,list) or index>=len(group):invalid()
     node=group[index]
-    if not isinstance(node,dict) or field not in node:invalid()
-    # Entire touched block must be valid in the existing strict grammar.
-    # Never infer or rewrite an opaque executable block.
-    if kind=="delay":action(node)
-    else:clause(node,"trigger")
+    # Validate the complete touched top-level action including its branches.
+    # Other top-level actions remain untouched, even when opaque.
+    if kind=="time":clause(node,"trigger")
+    else:bounded_actions([node])
+    for step in path[2:-1]:
+        if isinstance(node,dict) and isinstance(step,str) and step in node:
+            node=node[step]
+        elif isinstance(node,list) and type(step) is int and 0<=step<len(node):
+            node=node[step]
+        else:invalid()
+    if not isinstance(node,dict) or path[-1] not in node:invalid()
+    if kind=="timeout" and not ("wait_for_trigger" in node or "wait_template" in node):invalid()
     return node
 
 def patch_prior_and_desired(op,raw):
