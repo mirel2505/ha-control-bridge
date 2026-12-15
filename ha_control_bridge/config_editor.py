@@ -157,11 +157,11 @@ def action(v,depth=0):
     elif service=="light.turn_on" and "data" in v:
         data=v["data"]
         keys(data,("brightness","brightness_pct","color_temp_kelvin"))
-        if not data or {"brightness","brightness_pct"}<=set(data) or not all(valid_parameter(k,x) for k,x in data.items()):invalid()
+        if {"brightness","brightness_pct"}<=set(data) or not all(valid_parameter(k,x) for k,x in data.items()):invalid()
     elif service in NUMERIC:
         keys(v.get("data"),("value",),("value",))
         if not number(v["data"]["value"]):invalid()
-    elif "data" in v:invalid()
+    elif "data" in v:keys(v["data"],())
     if "alias" in v and not text(v["alias"]):invalid()
 
 WEEKDAYS=("mon","tue","wed","thu","fri","sat","sun")
@@ -231,8 +231,8 @@ def clause(v,kind,depth=0):
         if not set(v)&{"before","after","weekday"}:invalid()
         if any(k in v and not clock(v[k]) for k in ("before","after")):invalid()
         if "weekday" in v:
-            days=v["weekday"]
-            if not isinstance(days,list) or not 1<=len(days)<=7 or any(d not in WEEKDAYS for d in days) or len(set(days))!=len(days):invalid()
+            days=v["weekday"] if isinstance(v["weekday"],list) else [v["weekday"]]
+            if not 1<=len(days)<=7 or any(not isinstance(d,str) or d not in WEEKDAYS for d in days) or len(set(days))!=len(days):invalid()
         return
     if kind=="condition" and v.get("condition")=="trigger":
         keys(v,("condition","id","alias"),("condition","id"))
@@ -256,7 +256,8 @@ def clause(v,kind,depth=0):
     if kind!=legacy and kind in v and legacy in v:invalid()
     t=v.get(kind,v.get(legacy))
     if t=="time" and kind=="trigger":
-        if not isinstance(v.get("at"),str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?",v["at"]) or set(v)&{"entity_id","from","to","not_from","not_to","above","below","attribute","match"}:invalid()
+        times=v.get("at") if isinstance(v.get("at"),list) else [v.get("at")]
+        if not 1<=len(times)<=20 or any(not isinstance(x,str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?",x) for x in times) or len({x if len(x)==8 else x+":00" for x in times})!=len(times) or set(v)&{"entity_id","from","to","not_from","not_to","above","below","attribute","match"}:invalid()
         return
     if t not in ("state","numeric_state") or not clause_entities(v.get("entity_id")) or "at" in v:invalid()
     if t=="state":
