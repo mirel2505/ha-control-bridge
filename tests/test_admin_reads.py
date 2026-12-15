@@ -35,6 +35,7 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(a["identity_coverage"]["sources"]["registry_entities"],{"observed":2,"accepted":1,"omitted":1})
         self.assertEqual(a["identity_coverage"]["sources"]["runtime_entities"],{"observed":2,"accepted":2,"omitted":0})
         self.assertFalse(a["identity_coverage"]["effective_complete"])
+        self.assertEqual(a["identity_quality"],{"entities":{"registry_key":1,"registry_without_key":0,"runtime_only":1},"stable_rename_verified":False})
         self.assertNotIn("synthetic-private",json.dumps(a))
         self.assertNotIn("sensor.api_key",json.dumps(a))
         self.assertEqual(a,admin_read(SETTINGS,{"dataset":"catalog_snapshot"},ws,read))

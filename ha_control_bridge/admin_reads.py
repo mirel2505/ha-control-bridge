@@ -313,12 +313,15 @@ def catalog_snapshot(ws,read):
         seen.add(identity)
         label=safe_text(name) if isinstance(name,str) else None
         result.append({"category":category,"key":identity,"id":id,"name":label,"metadata":digest(meta)})
+    identity_quality={"registry_key":0,"registry_without_key":0,"runtime_only":0}
     for id in sorted(set(registry)|set(runtime)):
         row=registry.get(id,{})
         attrs=runtime.get(id,{}).get("attributes",{})
         if not isinstance(attrs,dict):raise BridgeError("CATALOG_SNAPSHOT_UNVERIFIED")
         stable=row.get("id")
-        key=["registry",stable] if isinstance(stable,str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,180}",stable) else ["entity",id]
+        has_stable=isinstance(stable,str) and bool(re.fullmatch(r"[a-zA-Z0-9_-]{1,180}",stable))
+        key=["registry",stable] if has_stable else ["entity",id]
+        identity_quality["registry_key" if has_stable else "registry_without_key" if id in registry else "runtime_only"]+=1
         name=row.get("name") or row.get("original_name") or attrs.get("friendly_name")
         meta={**projection(row,tuple(k for k in REGISTRIES["entities"] if k not in ("entity_id","name","original_name"))),
               **projection(attrs,("device_class","state_class","unit_of_measurement","supported_features"))}
@@ -335,7 +338,7 @@ def catalog_snapshot(ws,read):
             add("integrations",["component",component],component,component,{"kind":"loaded_component"})
             accepted+=1
     coverage["loaded_components"]={"observed":len(components),"accepted":accepted,"omitted":len(components)-accepted}
-    return {"dataset":"catalog_snapshot","items":result,"filtered":True,"scope":"filtered_metadata_only","automation_configs_included":False,"identity_coverage":{"sources":coverage,"effective_complete":False}}
+    return {"dataset":"catalog_snapshot","items":result,"filtered":True,"scope":"filtered_metadata_only","automation_configs_included":False,"identity_coverage":{"sources":coverage,"effective_complete":False},"identity_quality":{"entities":identity_quality,"stable_rename_verified":False}}
 
 ERROR_STATES=frozenset(("setup_error","migration_error","setup_retry","failed_unload"))
 ENTRY_STATES=ERROR_STATES|{"loaded","not_loaded","setup_in_progress","unload_in_progress"}
