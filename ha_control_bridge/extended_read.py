@@ -223,6 +223,7 @@ def reference_path(value,kind):
 def yaml_references(node,scope,source):
     # No filesystem traversal, no tag evaluation and no secret names.
     items=[];visited=0;truncated=False
+    coverage={"visible":0,"outside_scope":0,"invalid_target":0}
     def walk(n,anc=frozenset(),depth=0):
         nonlocal visited,truncated
         if n is None:return
@@ -238,6 +239,7 @@ def yaml_references(node,scope,source):
             resolved=(PurePosixPath(source).parent/v).as_posix() if safe else None
             if resolved is not None and not reference_path(resolved,n.tag):resolved=None
             visible=resolved is not None and (scope==("*",) or (n.tag=="!include" and resolved in scope))
+            coverage["visible" if visible else "outside_scope" if resolved is not None else "invalid_target"]+=1
             item={"kind":n.tag,"target":resolved if visible else None}
             if item not in items:items.append(item)
         elif isinstance(n,yaml.MappingNode):
@@ -247,7 +249,8 @@ def yaml_references(node,scope,source):
         elif isinstance(n,yaml.SequenceNode):
             for v in n.value:walk(v,anc|{id(n)},depth+1)
     walk(node)
-    return {"scope":"literal_includes_only","items":items,"truncated":truncated}
+    return {"scope":"literal_includes_only","items":items,"truncated":truncated,
+        "coverage":{**coverage,"occurrences":sum(coverage.values()),"target_exists_verified":False}}
 
 def package_layout(node,scope,source):
     # Literal homeassistant.packages declaration only. Do not evaluate

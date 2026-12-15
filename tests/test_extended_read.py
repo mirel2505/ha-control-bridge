@@ -158,3 +158,30 @@ class RuntimeInventoryRevisionTests(unittest.TestCase):
         def never_read(_):self.fail("invalid revision reached HA")
         with self.assertRaisesRegex(BridgeError,"INVALID_ARGUMENTS"):
             inventory_page(settings,{"catalog_sha256":"bad"},never_read)
+
+
+class ReferenceCoverageTests(unittest.TestCase):
+    def test_literal_include_coverage_respects_scope_and_hides_targets(self):
+        from extended_read import yaml_references
+        import yaml
+        node=yaml.compose("a: !include one.yaml\nb: !include one.yaml\nc: !include two.yaml\nd: !include ../outside.yaml\npassword: !include hidden.yaml\n",Loader=yaml.SafeLoader)
+        result=yaml_references(node,("sub/one.yaml",),"sub/config.yaml")
+        self.assertEqual(result["coverage"],{"visible":2,"outside_scope":1,"invalid_target":1,"occurrences":4,"target_exists_verified":False})
+        self.assertEqual(result["items"],[{"kind":"!include","target":"sub/one.yaml"},{"kind":"!include","target":None}])
+        self.assertFalse(result["truncated"])
+        self.assertNotIn("hidden.yaml",str(result))
+        self.assertNotIn("two.yaml",str(result))
+        self.assertNotIn("outside.yaml",str(result))
+
+    def test_empty_and_bounded_reference_coverage(self):
+        from extended_read import yaml_references
+        import yaml
+        for raw,expected in [("a: 1",0),("a: !include_dir_named packages",1)]:
+            r=yaml_references(yaml.compose(raw,Loader=yaml.SafeLoader),("*",),"configuration.yaml")
+            self.assertEqual(r["coverage"]["occurrences"],expected)
+            self.assertEqual(r["coverage"]["visible"],expected)
+        node=yaml.compose("\n".join(f"a{i}: !include f{i}.yaml" for i in range(101)),Loader=yaml.SafeLoader)
+        r=yaml_references(node,("*",),"configuration.yaml")
+        self.assertTrue(r["truncated"])
+        self.assertEqual(r["coverage"]["occurrences"],100)
+        self.assertEqual(len(r["items"]),100)
