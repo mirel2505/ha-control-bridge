@@ -29,7 +29,8 @@ class ServiceParity(unittest.TestCase):
             with self.subTest(service=service):
                 entity=service.split(".")[0]+".demo"
                 row={"entity_id":entity,"state":initial,"attributes":dict(attrs)}
-                read=Mock(side_effect=lambda path:row)
+                domain,name=service.split(".",1)
+                read=Mock(side_effect=lambda path:[{"domain":domain,"services":{name:{}}}] if path=="services" else row)
                 args={"entity_id":entity,"service":service}
                 if data_key:args["value"]=desired
                 plans=Plans();p=plans.prepare(SETTINGS,args,read)
@@ -49,7 +50,7 @@ class ServiceParity(unittest.TestCase):
     def test_invalid_values_and_changed_prior(self):
         entity="fan.demo";args={"entity_id":entity,"service":"fan.set_percentage","value":50}
         row={"entity_id":entity,"state":"on","attributes":{"percentage":25,"percentage_step":25}}
-        read=lambda _:row
+        read=lambda path:[{"domain":"fan","services":{"set_percentage":{}}}] if path=="services" else row
         for value in (True,12.5,30,101,-1):
             with self.assertRaisesRegex(BridgeError,"INVALID_VALUE"):operation(SETTINGS,{**args,"value":value},read)
         plans=Plans();p=plans.prepare(SETTINGS,args,read)
