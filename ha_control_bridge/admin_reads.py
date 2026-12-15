@@ -243,10 +243,11 @@ def config_projection(dataset,identifier,data,entity=None):
                 result["blueprint_reference"]={"path":ref["path"],"input_count":len(inputs)}
     patch_meta={}
     if domain in ("automation","script"):
-        from config_editor import patch_digest,patch_target
+        from config_editor import patch_digest,patch_target,patch_candidates
         try:
             patch_target(domain+":"+identifier)
-            patch_meta={"configuration_sha256":patch_digest(domain,identifier,data),"patch_scope":"validated_existing_leaves"}
+            patch_meta={"configuration_sha256":patch_digest(domain,identifier,data),"patch_scope":"validated_existing_leaves",
+                        "patch_candidates":patch_candidates(domain,data)}
         except BridgeError:pass
     return {"dataset":dataset,"config_id":identifier,"result":result,"filtered":True,"editable":False,"projection_coverage":coverage,**({"entity_id":entity} if entity is not None else {"identity_source":"native_config_id","configuration_complete":False}),**patch_meta}
 
