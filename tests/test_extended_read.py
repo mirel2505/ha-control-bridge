@@ -137,3 +137,24 @@ class PackageLayoutTests(unittest.TestCase):
             r=package_layout(yaml.compose(raw,Loader=yaml.SafeLoader),scope,"configuration.yaml")
             self.assertEqual((r["mode"],r["package_count"],r["target"]),(mode,count,target))
             self.assertIs(r["effective_verified"],False)
+
+
+class RuntimeInventoryRevisionTests(unittest.TestCase):
+    def test_runtime_revision_tracks_authorized_identities_not_states(self):
+        settings={"read_scope":"all","entities":["sensor.one"]}
+        rows=[{"entity_id":"sensor.two","state":"off"},{"entity_id":"sensor.one","state":"on"}]
+        first=inventory_page(settings,{"limit":1},lambda _:rows)
+        self.assertRegex(first["catalog_sha256"],r"^[a-f0-9]{64}$")
+        self.assertEqual(inventory_page(settings,{"offset":1,"limit":1,"catalog_sha256":first["catalog_sha256"]},lambda _:list(reversed(rows)))["items"],["sensor.two"])
+        self.assertEqual(inventory_page(settings,{},lambda _:[{**r,"state":"changed","attributes":{"token":"fixture"}} for r in rows])["catalog_sha256"],first["catalog_sha256"])
+        with self.assertRaisesRegex(BridgeError,"CATALOG_CHANGED"):
+            inventory_page(settings,{"catalog_sha256":first["catalog_sha256"]},lambda _:[rows[0],{"entity_id":"sensor.three"}])
+        selected={**settings,"read_scope":"selected"}
+        scoped=inventory_page(selected,{},lambda _:rows)
+        self.assertEqual(scoped["items"],["sensor.one"])
+        self.assertEqual(inventory_page(selected,{},lambda _:rows+[{"entity_id":"sensor.new"}])["catalog_sha256"],scoped["catalog_sha256"])
+        with self.assertRaisesRegex(BridgeError,"CATALOG_CHANGED"):
+            inventory_page(selected,{"catalog_sha256":first["catalog_sha256"]},lambda _:rows)
+        def never_read(_):self.fail("invalid revision reached HA")
+        with self.assertRaisesRegex(BridgeError,"INVALID_ARGUMENTS"):
+            inventory_page(settings,{"catalog_sha256":"bad"},never_read)
