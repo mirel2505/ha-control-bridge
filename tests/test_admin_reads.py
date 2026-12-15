@@ -614,3 +614,30 @@ class DashboardProjectionCoverageTests(unittest.TestCase):
         self.assertEqual(c["custom_card_nodes"],0)
         self.assertEqual(c["filtered_markers"],0)
         self.assertFalse(c["configuration_complete"])
+
+
+class DashboardCandidateDiscoveryTests(unittest.TestCase):
+    def test_existing_fields_only_and_preserved_raw(self):
+        import copy
+        from dashboard_patch import patch_candidates
+        raw={"views":[{"cards":[{"type":"conditional","conditions":[{"entity":"sensor.demo","state":"on"}],
+            "card":{"type":"custom:future-card","title":"Demo","show_label":True,
+                    "display_options":{"font_size":12,"opaque":"synthetic-private"},
+                    "unknown":"synthetic-private"}}]}]}
+        original=copy.deepcopy(raw)
+        result=admin_read(SETTINGS,{"dataset":"dashboard_config","dashboard":"dashboard-demo"},Mock(return_value=raw))
+        candidates=result["patch_candidates"]
+        self.assertEqual(raw,original)
+        self.assertEqual(candidates,patch_candidates(raw))
+        base=["views",0,"cards",0,"card"]
+        self.assertIn({"path":base+["title"],"kind":"typed_field"},candidates["items"])
+        self.assertIn({"path":base+["show_label"],"kind":"visual_field"},candidates["items"])
+        self.assertIn({"path":base+["display_options","font_size"],"kind":"visual_leaf"},candidates["items"])
+        self.assertFalse(any("opaque" in x["path"] or "unknown" in x["path"] for x in candidates["items"]))
+        self.assertTrue(all(set(x)=={"path","kind"} for x in candidates["items"]))
+    def test_candidate_limit(self):
+        from dashboard_patch import patch_candidates
+        raw={"views":[{"cards":[{"type":"tile","title":"Demo"} for _ in range(50)]}]}
+        result=patch_candidates(raw)
+        self.assertEqual(len(result["items"]),40)
+        self.assertTrue(result["truncated"])
