@@ -98,8 +98,10 @@ def dashboard_projection(value,depth=0,budget=None):
         result={k:dashboard_projection(v,depth+1,budget) for k,v in value.items() if k in DASH_FIELDS}
         # Only the exact read-only card action is disclosed. Never expose
         # service data, navigation paths or custom event payloads.
-        from dashboard_patch import safe_tap,safe_card_mod,DISPLAY_FIELDS,FIELDS,display_value
+        from dashboard_patch import safe_tap,safe_card_mod,DISPLAY_FIELDS,FIELDS,display_value,single_child_card
         from visual_data import visual_field,visual_value,custom_kind,LEAF_ROOTS,visual_partial
+        child=single_child_card(value)
+        if child is not None:result["card"]=dashboard_projection(child,depth+1,budget)
         kind=value.get("type")
         if isinstance(kind,str):
             for field,kinds in DISPLAY_FIELDS.items():
@@ -135,7 +137,7 @@ def dashboard_projection(value,depth=0,budget=None):
 
 def dashboard_popup_layouts(raw):
     """Bounded discovery of only the typed popup syntax the patch adapter knows."""
-    from dashboard_patch import parent_path_valid, popup_content
+    from dashboard_patch import parent_path_valid, popup_content, single_child_card
     items=[]
     budget=[1500]
     visited=0
@@ -147,7 +149,7 @@ def dashboard_popup_layouts(raw):
             truncated=True
             return
         visited+=1
-        if len(path)>=2 and path[-2]=="cards":
+        if len(path)>=2 and (path[-2]=="cards" or path[-1]=="card"):
             try:content=popup_content(node)
             except BridgeError:content=None
             if content is not None:
@@ -161,6 +163,11 @@ def dashboard_popup_layouts(raw):
                     else:
                         items.append({"path":popup_path,"content":projected})
                         walk(content,popup_path)
+        child=single_child_card(node)
+        if child is not None:
+            child_path=path+["card"]
+            if parent_path_valid(child_path):walk(child,child_path)
+            else:truncated=True
         for key in (("views",) if not path else ("cards","sections","badges")):
             children=node.get(key)
             if not isinstance(children,list):continue
