@@ -259,3 +259,20 @@ class NativeEditorShapeTests(unittest.TestCase):
         self.assertEqual(c.normalize("automation","demo",value),value)
         for times in ([],["06:00","06:00:00"],["24:00"],["{{ now() }}"],[{}],["06:00"]*21):
             with self.assertRaises(BridgeError):c.normalize("automation","demo",{**value,"triggers":[{"trigger":"time","at":times}]})
+
+
+class BoundedNativeWaitTests(unittest.TestCase):
+    def test_literal_duration_variants_preserve_configuration(self):
+        for value in ("01:30","00:00:01",{"milliseconds":250},{"seconds":1,"milliseconds":500},{"days":1},{"hours":23,"minutes":59,"seconds":59,"milliseconds":999}):
+            config={"alias":"Fixture","sequence":[{"delay":value}]}
+            self.assertEqual(c.normalize("script","demo",config),config)
+        for value in ("00:00","24:00",{"milliseconds":1000},{"days":1,"milliseconds":1},{"seconds":True},{"days":2},{"milliseconds":-1},{"seconds":"{{ 1 }}"},{"weeks":1}):
+            with self.assertRaises(BridgeError):c.normalize("script","demo",{"alias":"Fixture","sequence":[{"delay":value}]})
+    def test_wait_blocks_use_existing_validators_and_explicit_timeout(self):
+        trigger={"trigger":"state","entity_id":"binary_sensor.demo","to":"on"}
+        predicate="{{ is_state('binary_sensor.demo', 'on') }}"
+        blocks=[{"wait_for_trigger":[trigger],"timeout":{"minutes":2},"continue_on_timeout":False},{"wait_template":predicate,"timeout":{"seconds":2,"milliseconds":500}}]
+        value={"alias":"Fixture","sequence":blocks}
+        self.assertEqual(c.normalize("script","demo",value),value)
+        for block in ({"wait_for_trigger":[trigger]},{"wait_for_trigger":[],"timeout":5},{"wait_for_trigger":[trigger]*11,"timeout":5},{"wait_for_trigger":[{"trigger":"event","event_type":"demo"}],"timeout":5},{"wait_template":predicate},{"wait_template":"{{ now() }}","timeout":5},{"wait_template":predicate,"timeout":0},{"wait_template":predicate,"timeout":5,"continue_on_timeout":"false"},{"wait_template":predicate,"wait_for_trigger":[trigger],"timeout":5},{"wait_template":predicate,"timeout":5,"data":{}}):
+            with self.assertRaises(BridgeError):c.normalize("script","demo",{"alias":"Fixture","sequence":[block]})
