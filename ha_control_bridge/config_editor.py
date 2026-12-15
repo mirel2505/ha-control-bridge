@@ -510,6 +510,13 @@ def patch_path(domain,path):
         if path[2]=="at":return "time"
         if path[2]=="for":return "trigger_duration"
         if path[2] in ("hours","minutes","seconds"):return "time_pattern"
+        if path[2] in ("above","below"):return "trigger_threshold"
+    if domain=="automation" and path[0] in ("condition","conditions"):
+        hops=path[2:-1]
+        if len(hops)%2 or len(hops)>6 or any(hops[i]!="conditions" or type(hops[i+1]) is not int or not 0<=hops[i+1]<=29 for i in range(0,len(hops),2)):invalid()
+        kinds={"above":"condition_threshold","below":"condition_threshold","before":"condition_time","after":"condition_time","weekday":"condition_weekday","for":"condition_duration"}
+        if not isinstance(path[-1],str) or path[-1] not in kinds:invalid()
+        return kinds[path[-1]]
     if not (path[0] in ("action","actions") if domain=="automation" else path[0]=="sequence") or path[-1] not in ("delay","timeout"):invalid()
     i=2;hops=0
     while i<len(path)-1:
@@ -517,6 +524,9 @@ def patch_path(domain,path):
         if key=="choose":
             if i+4>=len(path) or type(path[i+1]) is not int or not 0<=path[i+1]<=29 or path[i+2]!="sequence" or type(path[i+3]) is not int or not 0<=path[i+3]<=29:invalid()
             i+=4
+        elif key=="repeat":
+            if i+3>=len(path) or path[i+1]!="sequence" or type(path[i+2]) is not int or not 0<=path[i+2]<=29:invalid()
+            i+=3
         elif key in ("default","then","else","parallel","sequence"):
             if i+2>=len(path) or type(path[i+1]) is not int or not 0<=path[i+1]<=29:invalid()
             i+=2
@@ -527,7 +537,10 @@ def patch_path(domain,path):
 
 def patch_value(domain,path,value):
     kind=patch_path(domain,path)
-    if kind in ("delay","timeout","trigger_duration"):duration(value)
+    if kind in ("delay","timeout","trigger_duration","condition_duration"):duration(value)
+    elif kind in ("trigger_threshold","condition_threshold"):
+        if not number(value):invalid()
+    elif kind in ("condition_time","condition_weekday"):clause({"condition":"time",path[-1]:value},"condition")
     elif kind=="time":clause({"trigger":"time","at":value},"trigger")
     elif kind=="time_pattern":
         # Validate the literal against the same bounded native pattern rules.
@@ -594,10 +607,11 @@ def patch_node(domain,raw,path):
     node=group[index]
     # Validate the complete touched top-level action including its branches.
     # Other top-level actions remain untouched, even when opaque.
-    if kind in ("time","trigger_duration","time_pattern"):
+    if kind in ("time","trigger_duration","time_pattern","trigger_threshold"):
         clause(node,"trigger")
         trigger=node.get("trigger",node.get("platform"))
-        if kind=="time" and trigger!="time" or kind=="time_pattern" and trigger!="time_pattern" or kind=="trigger_duration" and trigger not in ("state","numeric_state","template"):invalid()
+        if kind=="time" and trigger!="time" or kind=="time_pattern" and trigger!="time_pattern" or kind=="trigger_duration" and trigger not in ("state","numeric_state","template") or kind=="trigger_threshold" and trigger!="numeric_state":invalid()
+    elif kind.startswith("condition_"):clause(node,"condition")
     else:bounded_actions([node])
     for step in path[2:-1]:
         if isinstance(node,dict) and isinstance(step,str) and step in node:
@@ -607,6 +621,7 @@ def patch_node(domain,raw,path):
         else:invalid()
     if not isinstance(node,dict) or path[-1] not in node:invalid()
     if kind=="timeout" and not ("wait_for_trigger" in node or "wait_template" in node):invalid()
+    if kind=="condition_threshold" and node.get("condition")!="numeric_state" or kind in ("condition_time","condition_weekday") and node.get("condition")!="time" or kind=="condition_duration" and node.get("condition")!="state":invalid()
     return node
 
 def patch_candidates(domain,raw):
@@ -635,6 +650,10 @@ def patch_candidates(domain,raw):
             if isinstance(children,list):
                 for i,child in enumerate(children[:30]):walk(child,path+[field,i],depth+1)
                 if len(children)>30:truncated=True
+        repeat=node.get("repeat")
+        if isinstance(repeat,dict) and isinstance(repeat.get("sequence"),list):
+            for i,child in enumerate(repeat["sequence"][:30]):walk(child,path+["repeat","sequence",i],depth+1)
+            if len(repeat["sequence"])>30:truncated=True
         branches=node.get("choose")
         if isinstance(branches,list):
             for i,branch in enumerate(branches[:30]):
@@ -645,7 +664,19 @@ def patch_candidates(domain,raw):
             if len(branches)>30:truncated=True
     for field in ("alias","description","icon"):
         if field in raw:add([field])
-    roots=("action","actions","trigger","triggers") if domain=="automation" else ("sequence",)
+    def conditions(node,path,depth):
+        nonlocal visited,truncated
+        if visited>=200 or len(items)>=40:truncated=True;return
+        visited+=1
+        if not isinstance(node,dict):return
+        for leaf in ("above","below","before","after","weekday","for"):
+            if leaf in node:add(path+[leaf])
+        children=node.get("conditions")
+        if isinstance(children,list):
+            if depth>=3 or len(children)>30:truncated=True
+            if depth<3:
+                for i,child in enumerate(children[:30]):conditions(child,path+["conditions",i],depth+1)
+    roots=("action","actions","trigger","triggers","condition","conditions") if domain=="automation" else ("sequence",)
     for field in roots:
         rows=raw.get(field)
         if not isinstance(rows,list):continue
@@ -655,8 +686,9 @@ def patch_candidates(domain,raw):
             if field in ("trigger","triggers"):
                 visited+=1
                 if isinstance(node,dict):
-                    for leaf in ("at","for","hours","minutes","seconds"):
+                    for leaf in ("at","for","hours","minutes","seconds","above","below"):
                         if leaf in node:add([field,i,leaf])
+            elif field in ("condition","conditions"):conditions(node,[field,i],0)
             else:walk(node,[field,i],0)
     return {"scope":"validated_existing_leaves","items":items,"truncated":truncated}
 
