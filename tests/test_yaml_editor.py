@@ -147,6 +147,49 @@ class YamlEditorTests(unittest.TestCase):
             with self.assertRaisesRegex(BridgeError,"BACKUP_FAILED"):
                 y.apply(self.settings,op,"a"*32,self.root,self.backups,lambda:True)
         self.assertEqual(self.file.read_text(),op["prior"])
+    def test_duplicate_backup_refuses_write_and_preserves_existing_bytes(self):
+        op=self.op(); id="a"*32
+        self.file.chmod(0o640)
+        y.save_backup(self.backups,id,op)
+        archive=self.backups/(id+".json")
+        before=archive.read_bytes()
+        with self.assertRaisesRegex(BridgeError,"BACKUP_FAILED"):
+            y.apply(self.settings,op,id,self.root,self.backups,lambda:True)
+        self.assertEqual(self.file.read_bytes(),op["prior"].encode())
+        self.assertEqual(archive.read_bytes(),before)
+        self.assertEqual(self.file.stat().st_mode&0o777,0o640)
+        self.assertEqual(list(self.root.iterdir()),[self.file])
+
+    def test_concurrent_file_change_during_validation_is_not_overwritten(self):
+        op=self.op(); id="a"*32; calls=0
+        other=b"demo:\n  value: 9\n"
+        def check():
+            nonlocal calls
+            calls+=1
+            if calls==2:
+                self.file.write_bytes(other)
+                return False
+            return True
+        with self.assertRaisesRegex(BridgeError,"YAML_ROLLBACK_UNVERIFIED"):
+            y.apply(self.settings,op,id,self.root,self.backups,check)
+        self.assertEqual(self.file.read_bytes(),other)
+        self.assertEqual(calls,2)
+        self.assertEqual(y.load_backup(self.backups,id),y.backup_record(op))
+
+    def test_successful_validation_with_changed_file_is_not_confirmed(self):
+        op=self.op(); id="a"*32; calls=0
+        other=b"demo:\n  value: 9\n"
+        def check():
+            nonlocal calls
+            calls+=1
+            if calls==2:self.file.write_bytes(other)
+            return True
+        with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):
+            y.apply(self.settings,op,id,self.root,self.backups,check)
+        self.assertEqual(self.file.read_bytes(),other)
+        self.assertEqual(y.load_backup(self.backups,id),y.backup_record(op))
+        self.assertEqual(list(self.root.iterdir()),[self.file])
+
     def test_invalid_configuration_restores_original(self):
         op=self.op(); sequence=iter([True,False,True])
         with self.assertRaisesRegex(BridgeError,"YAML_ROLLED_BACK"):
