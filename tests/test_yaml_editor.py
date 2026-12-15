@@ -433,3 +433,27 @@ class QuotedEntityListAndSectionDefaultTests(unittest.TestCase):
         self.assertEqual(changed,raw.replace(b"['light.a']",b"['light.b', 'light.c']"))
         self.assertEqual(y.compound_patch(changed,y.patch_request(receipt,True))[0],raw)
         with self.assertRaises(BridgeError):y.compound_patch(raw.replace(b"section:\n",b"section:\n      selector: {}\n"),{"node_path":path,"value":"['light.b']"})
+
+
+    def test_patch_bytes_conflict_and_compound_inverse(self):
+        raw=b"# unchanged\nentities: ['sensor.a']\nconditions:\n  - condition: time\n    weekday: [mon]\nother: !include opaque.yaml\n"
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);file=root/"configuration.yaml"
+            file.write_bytes(raw)
+            p={"edits":[{"node_path":["entities"],"value":"['sensor.b', 'sensor.c']"},{"node_path":["conditions",0,"weekday"],"value":"[tue, wed]"}]}
+            desired,receipt=y.patch_bytes(root,file.name,y.digest(raw),p)
+            self.assertEqual(desired,raw.replace(b"['sensor.a']",b"['sensor.b', 'sensor.c']").replace(b"[mon]",b"[tue, wed]"))
+            self.assertEqual(file.read_bytes(),raw)
+            self.assertTrue(y.valid_patch(receipt,True))
+            self.assertEqual(y.patch_request(receipt),p)
+            self.assertEqual(y.patch_bytes(root,file.name,y.digest(raw),p,y.digest(desired))[0],desired)
+            self.assertEqual(y.compound_patch(desired,y.patch_request(receipt,True))[0],raw)
+            for prior,expected in (("0"*64,None),(y.digest(raw),"0"*64)):
+                with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):y.patch_bytes(root,file.name,prior,p,expected)
+                self.assertEqual(file.read_bytes(),raw)
+            (root/"link.yaml").symlink_to(file)
+            with self.assertRaises((BridgeError,OSError)):y.patch_bytes(root,"link.yaml",y.digest(raw),p)
+            os.link(file,root/"hard.yaml")
+            with self.assertRaises(BridgeError):y.patch_bytes(root,"hard.yaml",y.digest(raw),p)
+            (root/"hard.yaml").unlink()
+            self.assertEqual(file.read_bytes(),raw)
