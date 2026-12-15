@@ -215,7 +215,17 @@ def entity_configuration(dataset,entity,ws,read):
         raise BridgeError("CONFIG_ID_UNVERIFIED")
     if domain=="script" and not re.fullmatch(r"[a-z0-9_]+",identifier):
         raise BridgeError("CONFIG_ID_UNVERIFIED")
-    data=read("config/"+domain+"/config/"+identifier)
+    return config_projection(dataset,identifier,read("config/"+domain+"/config/"+identifier),entity)
+
+def exact_config_projection(dataset,identifier,read):
+    # Fixed native read route, explicitly supplied ID, never a guessed entity slug.
+    domain=dataset.removesuffix("_config")
+    if domain not in ("automation","script") or not isinstance(identifier,str) or not re.fullmatch(r"[a-z0-9_][a-z0-9_-]{0,119}",identifier) or SECRET.search(identifier) or (domain=="script" and not re.fullmatch(r"[a-z0-9_]+",identifier)):
+        raise BridgeError("INVALID_ARGUMENTS")
+    return config_projection(dataset,identifier,read("config/"+domain+"/config/"+identifier))
+
+def config_projection(dataset,identifier,data,entity=None):
+    domain=dataset.removesuffix("_config")
     if not isinstance(data,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
     if domain in {"automation","scene"} and data.get("id")!=identifier:raise BridgeError("CONFIG_ID_UNVERIFIED")
     result=filtered_tree(data,CONFIG_FIELDS)
@@ -225,7 +235,7 @@ def entity_configuration(dataset,entity,ws,read):
             inputs=ref.get("input")
             if isinstance(inputs,dict) and len(inputs)<=100:
                 result["blueprint_reference"]={"path":ref["path"],"input_count":len(inputs)}
-    return {"dataset":dataset,"entity_id":entity,"config_id":identifier,"result":result,"filtered":True,"editable":False}
+    return {"dataset":dataset,"config_id":identifier,"result":result,"filtered":True,"editable":False,**({"entity_id":entity} if entity is not None else {"identity_source":"native_config_id","configuration_complete":False})}
 
 def response_data(value):
     if not isinstance(value,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
@@ -768,7 +778,7 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if dataset=="catalog_snapshot":
         if set(args)!={"dataset"}:raise BridgeError("INVALID_ARGUMENTS")
         return catalog_snapshot(ws,read)
-    extra={"dashboard_config":("dashboard",),"helper_configs":("helper_type",),"automation_config":("entity_id",),"script_config":("entity_id",),"scene_config":("entity_id",)}
+    extra={"dashboard_config":("dashboard",),"helper_configs":("helper_type",),"automation_config":("entity_id","config_id"),"script_config":("entity_id","config_id"),"scene_config":("entity_id",)}
     extra.update({"integrations":("domains","status"),"repairs":("domains","severity","include_ignored"),"statistics_metadata":("query","unit_class","statistic_type"),"blueprints":("domain",),"system_log":("level","logger","include_traceback")})
     if dataset in DETAIL_DATASETS:extra[dataset]=("registry_id",)
     offset,limit=page(args,("dataset",*extra.get(dataset,())))
@@ -781,6 +791,9 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if "registry_id" in args and (not isinstance(lookup,str) or not IDENTIFIER.fullmatch(lookup) or SECRET.search(lookup) or dataset=="entities" and not ALL_ENTITY.fullmatch(lookup) or "offset" in args or "limit" in args):
         raise BridgeError("INVALID_ARGUMENTS")
     if dataset in {"automation_config","script_config","scene_config"}:
+        if "config_id" in args:
+            if set(args)!={"dataset","config_id"} or not settings.get("core_reads"):raise BridgeError("INVALID_ARGUMENTS")
+            return exact_config_projection(dataset,args["config_id"],read)
         return entity_configuration(dataset,args.get("entity_id"),ws,read)
     if dataset=="energy":
         try:data=ws(ADMIN_COMMANDS["energy"],{})
