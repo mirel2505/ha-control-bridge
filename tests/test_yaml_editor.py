@@ -410,3 +410,26 @@ class WeekdayPatchTests(unittest.TestCase):
             with self.assertRaises(BridgeError):y.compound_patch(raw,{"node_path":["conditions",0,"weekday"],"value":value})
         for document in (raw.replace(b"time",b"state"),raw.replace(b"[mon, tue]",b"[mon, # keep\n      tue]"),raw.replace(b"condition: time",b"condition: time\n    condition: time")):
             with self.assertRaises(BridgeError):y.compound_patch(document,{"node_path":["conditions",0,"weekday"],"value":"[wed]"})
+
+
+class QuotedEntityListAndSectionDefaultTests(unittest.TestCase):
+    def test_literal_uniform_quotes_and_inverse(self):
+        for raw,prior,value in (
+            (b"entities: ['sensor.a', 'switch.b'] # keep\nother: !secret hidden\n","['sensor.a', 'switch.b']","['sensor.c']"),
+            (b'entities:\n  - "sensor.a"\n  - "switch.b"\nother: !include opaque.yaml\n','- "sensor.a"\n  - "switch.b"','- "switch.c"\n  - "sensor.d"'),
+        ):
+            changed,receipt=y.compound_patch(raw,{"node_path":["entities"],"value":value})
+            self.assertEqual(changed,raw.replace(prior.encode(),value.encode()))
+            self.assertTrue(y.valid_patch(receipt,True))
+            self.assertEqual(y.compound_patch(changed,y.patch_request(receipt,True))[0],raw)
+    def test_mixed_quotes_escapes_and_style_changes_refused(self):
+        raw=b"entities: ['sensor.a', 'switch.b']\n"
+        for value in ("[sensor.c]",'["sensor.c"]',"['sensor.c', switch.d]","['sensor.c', 'sensor.c']","['sensor.c\\\\n']","['input_text.private']"):
+            with self.assertRaises(BridgeError):y.compound_patch(raw,{"node_path":["entities"],"value":value})
+    def test_section_default_preserves_other_inputs(self):
+        raw=b"blueprint:\n  domain: automation\n  input:\n    section:\n      input:\n        targets:\n          default: ['light.a']\n        source:\n          default: 'sensor.a'\ntrigger: !input source\n"
+        path=["blueprint","input","section","input","targets","default"]
+        changed,receipt=y.compound_patch(raw,{"node_path":path,"value":"['light.b', 'light.c']"})
+        self.assertEqual(changed,raw.replace(b"['light.a']",b"['light.b', 'light.c']"))
+        self.assertEqual(y.compound_patch(changed,y.patch_request(receipt,True))[0],raw)
+        with self.assertRaises(BridgeError):y.compound_patch(raw.replace(b"section:\n",b"section:\n      selector: {}\n"),{"node_path":path,"value":"['light.b']"})
