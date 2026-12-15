@@ -257,11 +257,17 @@ def config_projection(dataset,identifier,data,entity=None):
     patch_meta={}
     if domain in ("automation","script"):
         from config_editor import patch_digest,patch_target,patch_candidates
+        reason="target_unsupported"
         try:
             patch_target(domain+":"+identifier)
-            patch_meta={"configuration_sha256":patch_digest(domain,identifier,data),"patch_scope":"validated_existing_leaves",
-                        "patch_candidates":patch_candidates(domain,data)}
+            reason="blueprint_reference" if "use_blueprint" in data else "configuration_unsupported"
+            revision=patch_digest(domain,identifier,data)
+            reason="candidate_discovery_unverified"
+            candidates=patch_candidates(domain,data)
+            reason="eligible_existing_fields" if candidates["items"] else ("discovery_truncated" if candidates["truncated"] else "no_eligible_fields")
+            patch_meta={"configuration_sha256":revision,"patch_scope":"validated_existing_leaves","patch_candidates":candidates}
         except BridgeError:pass
+        patch_meta["patch_diagnostic"]={"scope":"native_patch_eligibility","reason":reason,"authorization_checked":False}
     return {"dataset":dataset,"config_id":identifier,"result":result,"filtered":True,"editable":False,"projection_coverage":coverage,**({"entity_id":entity} if entity is not None else {"identity_source":"native_config_id","configuration_complete":False}),**patch_meta}
 
 def response_data(value):
