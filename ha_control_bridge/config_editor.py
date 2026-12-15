@@ -598,6 +598,55 @@ def patch_node(domain,raw,path):
     if kind=="timeout" and not ("wait_for_trigger" in node or "wait_template" in node):invalid()
     return node
 
+def patch_candidates(domain,raw):
+    """Report eligible existing paths only, not values or write authorization."""
+    items=[];visited=0;truncated=False
+    def add(path):
+        nonlocal truncated
+        try:
+            kind=patch_path(domain,path)
+            node=patch_node(domain,raw,path)
+            patch_value(domain,path,node[path[-1]])
+        except BridgeError:return
+        if len(items)>=40:truncated=True;return
+        items.append({"path":path,"kind":kind})
+    def walk(node,path,depth):
+        nonlocal visited,truncated
+        if visited>=200 or len(items)>=40:
+            truncated=True;return
+        visited+=1
+        if not isinstance(node,dict):return
+        for field in ("delay","timeout"):
+            if field in node:add(path+[field])
+        if depth>=3:return
+        for field in ("default","then","else","parallel","sequence"):
+            children=node.get(field)
+            if isinstance(children,list):
+                for i,child in enumerate(children[:30]):walk(child,path+[field,i],depth+1)
+                if len(children)>30:truncated=True
+        branches=node.get("choose")
+        if isinstance(branches,list):
+            for i,branch in enumerate(branches[:30]):
+                if not isinstance(branch,dict) or not isinstance(branch.get("sequence"),list):continue
+                for j,child in enumerate(branch["sequence"][:30]):
+                    walk(child,path+["choose",i,"sequence",j],depth+1)
+                if len(branch["sequence"])>30:truncated=True
+            if len(branches)>30:truncated=True
+    for field in ("alias","description","icon"):
+        if field in raw:add([field])
+    roots=("action","actions","trigger","triggers") if domain=="automation" else ("sequence",)
+    for field in roots:
+        rows=raw.get(field)
+        if not isinstance(rows,list):continue
+        for i,node in enumerate(rows):
+            if visited>=200 or len(items)>=40 or i>999:
+                truncated=True;break
+            if field in ("trigger","triggers"):
+                visited+=1
+                if isinstance(node,dict) and "at" in node:add([field,i,"at"])
+            else:walk(node,[field,i],0)
+    return {"scope":"validated_existing_leaves","items":items,"truncated":truncated}
+
 def patch_prior_and_desired(op,raw):
     domain,key,request=patch_request(op)
     before=patch_digest(domain,key,raw)
