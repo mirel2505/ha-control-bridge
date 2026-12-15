@@ -665,3 +665,47 @@ class AdditionalDashboardPresentationMapsTests(unittest.TestCase):
                 self.assertEqual(wanted,expected)
                 inverse={"action":"dashboard_patch","target":"dashboard-demo","configuration":json.dumps({"expected_sha256":digest(wanted),"result_sha256":prior["sha256"],"edits":[{"path":path,"value":prior["values"][0]["value"]}]})}
                 self.assertEqual(prior_and_desired(inverse,wanted)[1],raw)
+
+
+class NativePatchDiagnosticAndGridLeafTests(unittest.TestCase):
+    def test_blueprint_and_existing_native_patch_diagnostics(self):
+        from admin_reads import config_projection
+        raw={"id":"123","alias":"Demo","use_blueprint":{"path":"demo/demo.yaml","input":{"opaque":"synthetic-private"}}}
+        result=config_projection("automation_config","123",raw)
+        self.assertEqual(result["patch_diagnostic"],{"scope":"native_patch_eligibility","reason":"blueprint_reference","authorization_checked":False})
+        self.assertNotIn("configuration_sha256",result)
+        self.assertNotIn("synthetic-private",json.dumps(result))
+        valid={"id":"123","alias":"Demo","triggers":[{"trigger":"time","at":"08:00"}],"actions":[{"delay":2}]}
+        result=config_projection("automation_config","123",valid)
+        self.assertEqual(result["patch_diagnostic"]["reason"],"eligible_existing_fields")
+        self.assertIn("configuration_sha256",result)
+        result=config_projection("automation_config","123",{"id":"123","triggers":[{"trigger":"event","event_type":"fixture"}],"actions":[{"variables":{"opaque":"fixture"}}]})
+        self.assertEqual(result["patch_diagnostic"]["reason"],"no_eligible_fields")
+        result=config_projection("automation_config","123",{"id":"123","alias":"Demo"})
+        self.assertEqual(result["patch_diagnostic"]["reason"],"configuration_unsupported")
+        self.assertNotIn("configuration_sha256",result)
+    def test_sections_grid_leaves_preserve_opaque_card_data(self):
+        import copy
+        from dashboard_patch import digest,prior_and_desired,patch_candidates
+        raw={"views":[{"type":"sections","sections":[{"type":"grid","cards":[{"type":"custom:future-card","grid_options":{"columns":4,"rows":3,"opaque":"synthetic-private"},"unknown":"synthetic-private"}]}]}]}
+        original=copy.deepcopy(raw)
+        path=["views",0,"sections",0,"cards",0,"grid_options","columns"]
+        op=lambda data,value,result=None:{"action":"dashboard_patch","target":"dashboard-demo","configuration":json.dumps({"expected_sha256":digest(data),"edits":[{"path":path,"value":value}],**({"result_sha256":result} if result is not None else {})})}
+        self.assertIn({"path":path,"kind":"grid_leaf"},patch_candidates(raw)["items"])
+        prior,wanted=prior_and_desired(op(raw,8),raw)
+        expected=copy.deepcopy(raw)
+        expected["views"][0]["sections"][0]["cards"][0]["grid_options"]["columns"]=8
+        self.assertEqual(wanted,expected)
+        self.assertEqual(raw,original)
+        self.assertEqual(prior_and_desired(op(wanted,4,prior["sha256"]),wanted)[1],raw)
+        for value in (0,13,1.5,True,"full"):
+            with self.assertRaises(BridgeError):prior_and_desired(op(raw,value),raw)
+        for view_type,section_type in (("masonry","grid"),("sections","other")):
+            invalid=copy.deepcopy(raw)
+            invalid["views"][0]["type"]=view_type
+            invalid["views"][0]["sections"][0]["type"]=section_type
+            with self.assertRaises(BridgeError):prior_and_desired(op(invalid,8),invalid)
+            self.assertNotIn({"path":path,"kind":"grid_leaf"},patch_candidates(invalid)["items"])
+        missing=copy.deepcopy(raw)
+        del missing["views"][0]["sections"][0]["cards"][0]["grid_options"]["columns"]
+        with self.assertRaises(BridgeError):prior_and_desired(op(missing,8),missing)
