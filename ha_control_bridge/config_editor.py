@@ -487,3 +487,147 @@ def apply(settings,op,id,io=request,backups=BACKUPS):
     observed=retry_read(verify)
     save_verified_record(backups,id,{"operation_digest":record_digest(op),"after":observed,**({"blueprint_digest":op["blueprint_evidence"]["desired"]} if "blueprint_evidence" in op else {})},True)
     return {"configuration":observed,"backup_id":id,"verified":True,**({"blueprint_digest":op["blueprint_evidence"]["desired"]} if "blueprint_evidence" in op else {})}
+
+
+# Bounded partial editor for existing native automation/script records.
+# Only validated changed leaves enter plans; all other fields stay local.
+# The native config API performs its own whole-record validation.
+PATCH_ACTION="native_config_patch"
+PATCH_HASH=re.compile(r"[a-f0-9]{64}\Z")
+
+def patch_target(value):
+    if not isinstance(value,str) or len(value)>120 or value.count(":")!=1:invalid()
+    domain,key=value.split(":",1)
+    if domain not in ("automation","script") or domain=="script" and not re.fullmatch(r"[a-z0-9_]+",key):invalid()
+    target(domain,key)
+    return domain,key
+
+def patch_path(domain,path):
+    if not isinstance(path,list):invalid()
+    if len(path)==1 and (path[0] in ("alias","description") or domain=="script" and path[0]=="icon"):return "metadata"
+    if len(path)==3 and type(path[1]) is int and 0<=path[1]<=999:
+        if path[2]=="delay" and (path[0] in ("action","actions") if domain=="automation" else path[0]=="sequence"):return "delay"
+        if domain=="automation" and path[0] in ("trigger","triggers") and path[2]=="at":return "time"
+    invalid()
+
+def patch_value(domain,path,value):
+    kind=patch_path(domain,path)
+    if kind=="delay":duration(value)
+    elif kind=="time":clause({"trigger":"time","at":value},"trigger")
+    elif path[0]=="icon":
+        if not isinstance(value,str) or not re.fullmatch(r"mdi:[a-z0-9-]{1,80}",value):invalid()
+    elif not (path[0]=="description" and value=="" or text(value,240 if path[0]=="description" else 120)) or not isinstance(value,str) or any(t in value for t in ("{{","{%","{#")):invalid()
+
+def patch_pairs(pairs):
+    result={}
+    for k,v in pairs:
+        if k in result:invalid()
+        result[k]=v
+    return result
+
+def patch_request(op):
+    keys(op,("action","target","configuration"),("action","target","configuration"))
+    if op["action"]!=PATCH_ACTION:invalid()
+    domain,key=patch_target(op["target"])
+    raw=op["configuration"]
+    if not isinstance(raw,str) or len(raw)>1500:invalid()
+    try:request=json.loads(raw,object_pairs_hook=patch_pairs)
+    except (ValueError,TypeError,RecursionError):invalid()
+    keys(request,("expected_sha256","result_sha256","edits"),("expected_sha256","edits"))
+    for name in ("expected_sha256","result_sha256"):
+        if name in request and (not isinstance(request[name],str) or not PATCH_HASH.fullmatch(request[name])):invalid()
+    if request.get("result_sha256")==request["expected_sha256"]:invalid()
+    edits=request["edits"]
+    if not isinstance(edits,list) or not 1<=len(edits)<=4:invalid()
+    seen=set()
+    for edit in edits:
+        keys(edit,("path","value"),("path","value"))
+        patch_value(domain,edit["path"],edit["value"])
+        identity=tuple(edit["path"])
+        if identity in seen:invalid()
+        seen.add(identity)
+    return domain,key,request
+
+def patch_parse(op):
+    patch_request(op)
+    return dict(op)
+
+def patch_digest(domain,key,raw):
+    if not isinstance(raw,dict) or "use_blueprint" in raw:invalid()
+    if domain=="automation":
+        if raw.get("id")!=key or ("trigger" in raw)==("triggers" in raw) or ("action" in raw)==("actions" in raw):invalid()
+    elif "id" in raw or "sequence" not in raw:invalid()
+    try:encoded=json.dumps(raw,ensure_ascii=True,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
+    except (ValueError,TypeError,RecursionError):invalid()
+    if len(encoded)>64000:invalid()
+    from hashlib import sha256
+    return sha256(encoded).hexdigest()
+
+def patch_node(domain,raw,path):
+    kind=patch_path(domain,path)
+    if kind=="metadata":
+        if path[0] not in raw:invalid()
+        return raw
+    name,index,field=path
+    group=raw.get(name)
+    if not isinstance(group,list) or index>=len(group):invalid()
+    node=group[index]
+    if not isinstance(node,dict) or field not in node:invalid()
+    # Entire touched block must be valid in the existing strict grammar.
+    # Never infer or rewrite an opaque executable block.
+    if kind=="delay":action(node)
+    else:clause(node,"trigger")
+    return node
+
+def patch_prior_and_desired(op,raw):
+    domain,key,request=patch_request(op)
+    before=patch_digest(domain,key,raw)
+    if before!=request["expected_sha256"]:raise BridgeError("STATE_CHANGED")
+    wanted=copy.deepcopy(raw);values=[]
+    for edit in request["edits"]:
+        path=edit["path"]
+        node=patch_node(domain,raw,path);old=node[path[-1]]
+        patch_value(domain,path,old)
+        values.append({"path":path,"value":copy.deepcopy(old)})
+        changed=patch_node(domain,wanted,path)
+        changed[path[-1]]=copy.deepcopy(edit["value"])
+        patch_node(domain,wanted,path)
+    after=patch_digest(domain,key,wanted)
+    if before==after:raise BridgeError("CONFIG_NO_CHANGE")
+    if "result_sha256" in request and request["result_sha256"]!=after:raise BridgeError("STATE_CHANGED")
+    prior={"sha256":before,"values":values}
+    if len(json.dumps(prior,ensure_ascii=True,separators=(",",":")))>1800:invalid()
+    return prior,wanted
+
+def patch_load(op,read):
+    domain,key,_=patch_request(op)
+    return read("config/"+domain+"/config/"+key)
+
+def patch_inspect(op,read):
+    return patch_prior_and_desired(op,patch_load(op,read))[0]
+
+def patch_verify(op,evidence,read):
+    domain,key,request=patch_request(op)
+    if not isinstance(evidence,dict) or evidence.get("accepted") is not True:raise BridgeError("WRITE_UNVERIFIED")
+    raw=patch_load(op,read);after=patch_digest(domain,key,raw)
+    if after!=evidence.get("sha256") or after==request["expected_sha256"] or "result_sha256" in request and after!=request["result_sha256"]:raise BridgeError("WRITE_UNVERIFIED")
+    values=[]
+    for edit in request["edits"]:
+        path=edit["path"];value=patch_node(domain,raw,path)[path[-1]]
+        patch_value(domain,path,value)
+        if json.dumps(value,sort_keys=True,allow_nan=False)!=json.dumps(edit["value"],sort_keys=True,allow_nan=False):raise BridgeError("WRITE_UNVERIFIED")
+        values.append({"path":path,"value":value})
+    return {"sha256":after,"values":values}
+
+def patch_dispatch(op,prior,read,send,receipt,retry):
+    domain,key,_=patch_request(op)
+    fresh,wanted=patch_prior_and_desired(op,patch_load(op,read))
+    if prior!=fresh:raise BridgeError("STATE_CHANGED")
+    after=patch_digest(domain,key,wanted)
+    # Private fixed route. The body is a copy of the exact native record,
+    # with only the approved and individually validated leaves changed.
+    response=send("config/"+domain+"/config/"+key,wanted)
+    if not isinstance(response,dict) or response.get("result")!="ok":raise BridgeError("WRITE_UNVERIFIED")
+    evidence={"accepted":True,"sha256":after}
+    receipt(evidence)
+    return "done",retry(lambda:patch_verify(op,evidence,read))
