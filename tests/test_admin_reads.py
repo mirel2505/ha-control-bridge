@@ -641,3 +641,27 @@ class DashboardCandidateDiscoveryTests(unittest.TestCase):
         result=patch_candidates(raw)
         self.assertEqual(len(result["items"]),40)
         self.assertTrue(result["truncated"])
+
+
+class AdditionalDashboardPresentationMapsTests(unittest.TestCase):
+    def test_existing_maps_partial_projection_and_exact_inverse(self):
+        import copy
+        from dashboard_patch import digest,prior_and_desired
+        from visual_data import dashboard_visual_leaf_path,visual_leaf_path,visual_yaml_path
+        for root in ("axis_options","legend_options","border_options","spacing_options","alignment_options","margin_options","padding_options","color_options"):
+            with self.subTest(root=root):
+                raw={"views":[{"cards":[{"type":"custom:future-card",root:{"width":12,"opaque":"synthetic-private"}}]}]}
+                path=["views",0,"cards",0,root,"width"]
+                self.assertTrue(dashboard_visual_leaf_path([root,"width"]))
+                self.assertFalse(visual_leaf_path([root,"width"]))
+                self.assertIsNone(visual_yaml_path(path))
+                r=admin_read(SETTINGS,{"dataset":"dashboard_config","dashboard":"dashboard-demo"},Mock(return_value=raw))
+                self.assertEqual(r["result"]["views"][0]["cards"][0][root],{"width":12})
+                self.assertIn({"path":path,"kind":"visual_leaf"},r["patch_candidates"]["items"])
+                op={"action":"dashboard_patch","target":"dashboard-demo","configuration":json.dumps({"expected_sha256":digest(raw),"edits":[{"path":path,"value":15}]})}
+                prior,wanted=prior_and_desired(op,raw)
+                expected=copy.deepcopy(raw)
+                expected["views"][0]["cards"][0][root]["width"]=15
+                self.assertEqual(wanted,expected)
+                inverse={"action":"dashboard_patch","target":"dashboard-demo","configuration":json.dumps({"expected_sha256":digest(wanted),"result_sha256":prior["sha256"],"edits":[{"path":path,"value":prior["values"][0]["value"]}]})}
+                self.assertEqual(prior_and_desired(inverse,wanted)[1],raw)
