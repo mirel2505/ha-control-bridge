@@ -102,7 +102,7 @@ def dashboard_projection(value,depth=0,budget=None,coverage=None):
         # Only the exact read-only card action is disclosed. Never expose
         # service data, navigation paths or custom event payloads.
         from dashboard_patch import safe_tap,safe_card_mod,DISPLAY_FIELDS,FIELDS,display_value,single_child_card
-        from visual_data import visual_field,visual_value,custom_kind,LEAF_ROOTS,visual_partial
+        from visual_data import visual_field,visual_value,custom_kind,dashboard_visual_leaf_root,visual_partial
         child=single_child_card(value)
         if child is not None:result["card"]=dashboard_projection(child,depth+1,budget,coverage)
         kind=value.get("type")
@@ -121,7 +121,7 @@ def dashboard_projection(value,depth=0,budget=None,coverage=None):
                     if not display_value(field,option):continue
                 elif field in FIELDS:continue
                 elif not visual_value(option):
-                    if field not in LEAF_ROOTS:continue
+                    if not dashboard_visual_leaf_root(field):continue
                     option=visual_partial(option)
                     if option is None:continue
                     if coverage is not None:coverage["partial_visual_fields"]+=1
