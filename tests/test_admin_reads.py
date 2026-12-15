@@ -381,3 +381,21 @@ class ConfigurationCoverageTests(unittest.TestCase):
         self.assertEqual(result["projection_coverage"]["omitted_fields"],1)
         self.assertEqual(result["result"]["entities"],{"light.demo":{"state":"on"}})
         self.assertNotIn("synthetic-private",json.dumps(result))
+
+
+class NativeServiceSectionTests(unittest.TestCase):
+    def test_native_section_fields_are_flat_and_domain_is_exact(self):
+        rows=[{"domain":"future_extension","services":{"adjust":{"fields":{"advanced":{"collapsed":True,"fields":{"amount":{"required":True,"selector":{"number":{"min":0,"max":10}}},"api_key":{}}},"mode":{"selector":{"select":{"options":["synthetic-private"]}}}}}}},{"domain":"future_extension_extra","services":{"adjust":{"fields":{}}}}]
+        result=admin_read(SETTINGS,{"dataset":"action_search","query":"adjust","domain":"future_extension"},read=lambda _:rows)
+        self.assertEqual(len(result["items"]),1)
+        item=result["items"][0]
+        self.assertEqual(item["action"],"future_extension.adjust")
+        self.assertEqual(item["fields"][0]["section"],"advanced")
+        self.assertEqual(item["fields"][0]["key"],"amount")
+        self.assertFalse(item["field_listing_complete"])
+        self.assertEqual(item["omitted_field_entries"],1)
+        self.assertNotIn("synthetic-private",json.dumps(result))
+    def test_duplicate_grouped_parameter_is_rejected(self):
+        rows=[{"domain":"future_extension","services":{"adjust":{"fields":{"advanced":{"fields":{"amount":{}}},"amount":{}}}}}]
+        with self.assertRaisesRegex(BridgeError,"INVALID_UPSTREAM_RESPONSE"):
+            admin_read(SETTINGS,{"dataset":"action_search","query":"adjust"},read=lambda _:rows)
