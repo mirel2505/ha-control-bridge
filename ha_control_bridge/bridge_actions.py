@@ -51,7 +51,7 @@ def write_scope(value):
         raise BridgeError("INVALID_WRITE_SCOPE")
     return frozenset(value)
 
-def ensure_service_available(read,service):
+def ensure_service_available(read,service,data):
     # A native catalog observation is not permission or semantic validation.
     # This gate never extends RULES or exposes upstream metadata.
     if service not in RULES:raise BridgeError("OPERATION_NOT_ALLOWED")
@@ -66,6 +66,28 @@ def ensure_service_available(read,service):
     if not isinstance(services,dict) or len(services)>2000:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
     if name not in services:raise BridgeError("SERVICE_NOT_ADVERTISED")
     if not isinstance(services[name],dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    from admin_reads import action_schema
+    schema=action_schema(services[name])
+    # Validate advertised fields against the already approved typed adapter.
+    # This never registers or dispatches a previously unknown service.
+    if not schema["field_listing_complete"]:raise BridgeError("SERVICE_SCHEMA_UNVERIFIED")
+    fields={f["key"]:f for f in schema["fields"]}
+    supplied=set(data)-{"entity_id"}
+    if any(f["required"] and key not in data for key,f in fields.items()) or fields and not supplied<=set(fields):
+        raise BridgeError("SERVICE_SCHEMA_CHANGED")
+    for key in supplied&set(fields):
+        field=fields[key];status=field["selector_status"];value=data[key]
+        if status=="not_advertised":continue
+        if status!="projected":raise BridgeError("SERVICE_SCHEMA_UNVERIFIED")
+        kind=field["selector_type"];limits=field["selector_constraints"]
+        if kind=="number":
+            lo,hi,step=limits.get("min"),limits.get("max"),limits.get("step")
+            if not numeric(value) or lo is not None and value<lo or hi is not None and value>hi or numeric(lo) and numeric(step) and step>0 and abs((value-lo)/step-round((value-lo)/step))>1e-6:
+                raise BridgeError("SERVICE_SCHEMA_CHANGED")
+        elif kind in ("text","select"):
+            if not isinstance(value,str) or limits.get("multiple") is True:raise BridgeError("SERVICE_SCHEMA_CHANGED")
+        else:raise BridgeError("SERVICE_SCHEMA_UNVERIFIED")
+    return schema["native_schema_sha256"]
 
 def operation(settings,args,read=read_core):
     if not settings.get("writes_enabled"):
@@ -114,8 +136,8 @@ def operation(settings,args,read=read_core):
     else:
         if "value" in args or prior not in {"on","off"}:raise BridgeError("INVALID_VALUE")
         value="on" if service.endswith(".turn_on") else "off"
-    ensure_service_available(read,service)
-    return {"entity_id":entity,"service":service,"kind":kind,"prior":prior,"desired":value,"data":data}
+    fingerprint=ensure_service_available(read,service,data)
+    return {"entity_id":entity,"service":service,"kind":kind,"prior":prior,"desired":value,"data":data,"native_schema_sha256":fingerprint}
 
 def write_core(op,token=None,opener=None):
     service=op["service"]
