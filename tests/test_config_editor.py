@@ -397,12 +397,13 @@ class NativeTriggerTimingPatchTests(NativePartialPatchTests):
         self.assertEqual(wanted,expected)
         self.assertEqual(c.patch_prior_and_desired(self.op(wanted,prior["values"],prior["sha256"]),wanted)[1],raw)
         with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):c.patch_prior_and_desired(self.op(raw,edits),wanted)
-        self.assertEqual(c.patch_candidates("automation",raw)["items"][-5:],[
+        self.assertEqual(c.patch_candidates("automation",raw)["items"][-6:],[
             {"path":["triggers",0,"for"],"kind":"trigger_duration"},
             {"path":["triggers",1,"hours"],"kind":"time_pattern"},
             {"path":["triggers",1,"minutes"],"kind":"time_pattern"},
             {"path":["triggers",1,"seconds"],"kind":"time_pattern"},
-            {"path":["triggers",2,"for"],"kind":"trigger_duration"}])
+            {"path":["triggers",2,"for"],"kind":"trigger_duration"},
+            {"path":["triggers",2,"above"],"kind":"trigger_threshold"}])
     def test_invalid_timing_and_wrong_trigger_rejected(self):
         raw=self.timing_fixture()
         for i,leaf,value in ((0,"for",0),(0,"for","{{ now() }}"),(0,"seconds",1),
@@ -413,3 +414,31 @@ class NativeTriggerTimingPatchTests(NativePartialPatchTests):
                     c.patch_prior_and_desired(self.op(raw,[{"path":["triggers",i,leaf],"value":value}]),raw)
         raw["triggers"][1]={"trigger":"time_pattern","seconds":0}
         self.assertFalse(any(row["path"][:2]==["triggers",1] for row in c.patch_candidates("automation",raw)["items"]))
+
+class NativeConditionAndRepeatPatchTests(NativePartialPatchTests):
+    def test_literal_conditions_and_repeat_preserve_untouched_configuration(self):
+        import copy
+        raw=self.fixture()
+        raw["conditions"]=[{"condition":"and","conditions":[{"condition":"numeric_state","entity_id":"sensor.demo","above":1,"below":20},
+                          {"condition":"time","before":"22:00","weekday":["mon"]}]}]
+        raw["triggers"]=[{"trigger":"numeric_state","entity_id":"sensor.demo","above":1,"below":20}]
+        raw["actions"][0]={"repeat":{"count":2,"sequence":[{"delay":5}]}}
+        edits=[{"path":["triggers",0,"above"],"value":2},
+               {"path":["conditions",0,"conditions",0,"below"],"value":18},
+               {"path":["conditions",0,"conditions",1,"weekday"],"value":["mon","fri"]},
+               {"path":["actions",0,"repeat","sequence",0,"delay"],"value":10}]
+        prior,wanted=c.patch_prior_and_desired(self.op(raw,edits),raw)
+        expected=copy.deepcopy(raw)
+        expected["triggers"][0]["above"]=2
+        expected["conditions"][0]["conditions"][0]["below"]=18
+        expected["conditions"][0]["conditions"][1]["weekday"]=["mon","fri"]
+        expected["actions"][0]["repeat"]["sequence"][0]["delay"]=10
+        self.assertEqual(wanted,expected)
+        self.assertEqual(c.patch_prior_and_desired(self.op(wanted,prior["values"],prior["sha256"]),wanted)[1],raw)
+        hints={tuple(x["path"]):x["kind"] for x in c.patch_candidates("automation",raw)["items"]}
+        for edit in edits:self.assertIn(tuple(edit["path"]),hints)
+        for path,value in ((["triggers",0,"above"],"sensor.other"),(["triggers",0,"above"],25),
+                           (["conditions",0,"conditions",1,"before"],"25:00"),
+                           (["conditions",0,"conditions",1,"weekday"],["mon","mon"]),
+                           (["actions",0,"repeat","count"],3)):
+            with self.assertRaises(BridgeError):c.patch_prior_and_desired(self.op(raw,[{"path":path,"value":value}]),raw)
