@@ -274,7 +274,8 @@ def structural_valid(kind,item):
     return {"card":card_valid,"view":view_valid,"section":section_valid}[kind](item)
 
 def structural_path(kind,path):
-    if not array_path_valid(path) or "card" in path:return False
+    if not array_path_valid(path):return False
+    if "card" in path:return kind=="card" and path[-1]=="cards"
     if kind=="view":return path==["views"]
     if kind=="section":return len(path)==3 and path[0]=="views" and path[-1]=="sections"
     return path[-1]=="cards"
@@ -286,6 +287,9 @@ def view_shift_safe(items,index,adding,replacing):
     return all(view_path(v.get("path")) for v in shifted)
 
 def validate_structural_parent(raw,path,kind):
+    if "card" in path:
+        parent=parent_node(raw,path[:-1])
+        if kind!="card" or parent.get("type") not in ("grid","horizontal-stack","vertical-stack"):fail("DASHBOARD_FIELD_UNSUPPORTED")
     if kind=="section":
         parent=parent_node(raw,path[:-1])
         if parent.get("type")!="sections":fail("DASHBOARD_FIELD_UNSUPPORTED")
