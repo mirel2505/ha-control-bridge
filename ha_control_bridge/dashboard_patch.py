@@ -7,7 +7,7 @@ import unicodedata
 from bridge import BridgeError
 from extended_read import safe_text, REDACTED, SECRET, ATTR_KEYS
 from helper_operations import pairs
-from visual_data import visual_field, visual_value, custom_kind, visual_leaf_path, visual_leaf_value
+from visual_data import visual_field, visual_value, custom_kind, dashboard_visual_leaf_path, visual_leaf_value
 
 DISPLAY_FIELDS={
     "show_name":{"glance"},"show_icon":{"glance"},"show_state":{"glance"},
@@ -62,7 +62,7 @@ def nested_path(path):
     if not isinstance(path,list) or not 6<=len(path)<=15:return None
     for count in range(2,5):
         prefix,suffix=path[:-count],path[-count:]
-        if len(prefix)>=4 and (prefix[-1] in ("popup","card") or prefix[-2] in ("cards","badges")) and parent_path_valid(prefix) and visual_leaf_path(suffix):return prefix,suffix
+        if len(prefix)>=4 and (prefix[-1] in ("popup","card") or prefix[-2] in ("cards","badges")) and parent_path_valid(prefix) and dashboard_visual_leaf_path(suffix):return prefix,suffix
     return None
 
 def path_valid(path):
@@ -462,11 +462,11 @@ def patch_candidates(raw):
         if custom_kind(card.get("type")):
             # Traverse only existing bounded presentation maps, not opaque
             # custom configuration or arrays.
-            from visual_data import LEAF_ROOTS, visual_partial
+            from visual_data import dashboard_visual_leaf_root, visual_partial
             for field in sorted(card):
                 if field not in FIELDS and visual_field(field):
                     add(path+[field],"visual_field")
-                    if field in LEAF_ROOTS:
+                    if dashboard_visual_leaf_root(field):
                         partial=visual_partial(card[field])
                         def leaves(value,parts):
                             if isinstance(value,dict):
