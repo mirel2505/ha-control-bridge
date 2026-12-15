@@ -233,7 +233,31 @@ class ContextReadTests(unittest.TestCase):
         with self.assertRaises(BridgeError):admin_read({**SETTINGS,"read_scope":"selected"},{"dataset":"live_context"},ws,read)
     def test_action_metadata_is_not_execution_permission(self):
         r=admin_read(SETTINGS,{"dataset":"action_search","query":"light turn on"},read=lambda _:[{"domain":"light","services":{"turn_on":{"name":"Turn on","fields":{"brightness":{"required":False,"default":"private-value"},"api_key":{}},"target":{"entity":{"domain":"light"}}}}}])
-        self.assertEqual(r["items"],[{"action":"light.turn_on","name":"Turn on","fields":[{"key":"brightness","required":False}],"has_target":True}])
+        self.assertEqual(r["items"],[{"action":"light.turn_on","name":"Turn on","fields":[{"key":"brightness","required":False,"selector_status":"not_advertised"}],"has_target":True}])
+        self.assertNotIn("private-value",json.dumps(r))
+
+    def test_dynamic_selector_metadata_is_partial_and_does_not_expose_values(self):
+        def read(_):
+            return [{"domain":"future_extension","services":{"adjust":{"fields":{
+                "amount":{"required":True,"selector":{"number":{"min":0,"max":100,"step":0.5,"unit_of_measurement":"private-value"}}},
+                "enabled":{"selector":{"boolean":None}},
+                "mode":{"selector":{"select":{"multiple":True,"custom_value":False,"options":["private-value"]}}},
+                "target":{"selector":{"entity":{"multiple":True,"filter":[{"integration":"private-value"}]}}},
+                "unknown":{"selector":{"new_selector":{"data":"private-value"}}},
+                "broken":{"selector":{"number":{"min":10,"max":0}}},
+                "bad_step":{"selector":{"number":{"step":0}}},
+                "missing":{},
+                "ambiguous":{"selector":{"number":{},"boolean":{}}}
+            }}}}}]
+        r=admin_read(SETTINGS,{"dataset":"action_search","query":"future_extension.adjust"},read=read)
+        fields={f["key"]:f for f in r["items"][0]["fields"]}
+        self.assertEqual(fields["amount"],{"key":"amount","required":True,"selector_status":"projected","selector_type":"number","selector_constraints":{"min":0,"max":100,"step":0.5}})
+        self.assertEqual(fields["enabled"]["selector_type"],"boolean")
+        self.assertEqual(fields["mode"]["selector_constraints"],{"multiple":True,"custom_value":False})
+        self.assertEqual(fields["target"]["selector_constraints"],{"multiple":True})
+        self.assertEqual(fields["unknown"]["selector_constraints"],{})
+        for key in ("broken","bad_step","ambiguous"):self.assertEqual(fields[key]["selector_status"],"unverified")
+        self.assertEqual(fields["missing"]["selector_status"],"not_advertised")
         self.assertNotIn("private-value",json.dumps(r))
 
     def test_action_exact_id(self):
