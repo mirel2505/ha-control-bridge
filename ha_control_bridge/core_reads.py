@@ -358,9 +358,12 @@ def core_read(settings,args,read=request,now=None,ws=recorder_request):
     data=read("services")
     if not isinstance(data,list):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
     rows=[]
+    seen=set()
     for row in data:
         if not isinstance(row,dict) or not isinstance(row.get("domain"),str) or not DOMAIN.fullmatch(row["domain"]) or not isinstance(row.get("services"),dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
         if SECRET.search(row["domain"]):continue
+        if row["domain"] in seen:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        seen.add(row["domain"])
         services=sorted(k for k in row["services"] if isinstance(k,str) and DOMAIN.fullmatch(k) and not SECRET.search(k))
         if len(services)>1000:raise BridgeError("RESPONSE_TOO_LARGE")
         rows.append({"domain":row["domain"],"services":[{"id":x} for x in services]})

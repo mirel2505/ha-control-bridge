@@ -47,6 +47,15 @@ class CoreReads(unittest.TestCase):
         for dataset in ("core","services"):
             with self.assertRaisesRegex(BridgeError,"OPERATION_NOT_ALLOWED"):
                 core_read({**SETTINGS,"read_scope":"selected"},{"dataset":dataset},lambda _:self.fail("network"))
+    def test_service_catalog_refuses_duplicate_domain_even_outside_requested_page(self):
+        rows=[{"domain":"demo_"+str(i),"services":{"inspect":{}}} for i in range(151)]
+        page=core_read(SETTINGS,{"dataset":"services","offset":100,"limit":1},lambda _:rows)
+        self.assertEqual(page["total"],151)
+        self.assertEqual(page["items"],[{"domain":"demo_100","services":[{"id":"inspect"}]}])
+        for offset in (0,100,151):
+            with self.assertRaisesRegex(BridgeError,"INVALID_UPSTREAM_RESPONSE"):
+                core_read(SETTINGS,{"dataset":"services","offset":offset,"limit":1},lambda _:[*rows,rows[-1]])
+
     def test_statistics_filtering_and_scope(self):
         row={"start":1767225600000,"end":1767229200000,"mean":20.5,"sum":None,"extra":"synthetic"}
         ws=Mock(return_value={ENTITY:[row]})
