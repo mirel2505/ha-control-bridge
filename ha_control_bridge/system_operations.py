@@ -67,6 +67,9 @@ def _parse_adapter(args):
     if action in lifecycle_operations.ACTIONS:return lifecycle_operations.parse(args)
     if action in helper_operations.ACTIONS:return helper_operations.parse(args)
     if action=="dashboard_patch":return dashboard_patch.parse(args)
+    if action=="native_config_patch":
+        import config_editor
+        return config_editor.patch_parse(args)
     if action in ("app_install","app_uninstall"):
         if set(args)!={"action","target","version"} or not identifier(args["target"],APP) or not identifier(args["version"],VERSION):fail("INVALID_ARGUMENTS")
         if args["target"]=="self" or "ha_control_bridge" in args["target"]:fail("OPERATION_NOT_ALLOWED")
@@ -364,6 +367,10 @@ def inspect(args,ws=_exchange,send=post,now=None,read=None):
     if action in lifecycle_operations.ACTIONS:return lifecycle_operations.inspect(op,ws)
     if action in helper_operations.ACTIONS:return helper_operations.inspect(op,ws)
     if action=="dashboard_patch":return dashboard_patch.inspect(op,ws)
+    if action=="native_config_patch":
+        import config_editor
+        from core_reads import request
+        return config_editor.patch_inspect(op,read or request)
     if action in ("app_install","app_uninstall"):return inspect_app_lifecycle(op,ws)
     if action in ("marketplace_install","marketplace_uninstall"):
         prior=marketplace_state(op["target"],ws)
@@ -446,6 +453,10 @@ def reconcile(record,receipt,ws=None,now=None,read=None):
     if action in lifecycle_operations.ACTIONS:return lifecycle_operations.verify(op,op["prior"],receipt,ws)
     if action in helper_operations.ACTIONS:return helper_operations.verify(op,op["prior"],receipt,ws)
     if action=="dashboard_patch":return dashboard_patch.verify(op,receipt,ws)
+    if action=="native_config_patch":
+        import config_editor
+        from core_reads import request
+        return config_editor.patch_verify(op,receipt,read or request)
     if action in ("app_install","app_uninstall"):return verify_app_lifecycle(op,op["prior"],ws)
     if action in ("marketplace_install","marketplace_uninstall"):
         return verify_marketplace(op,op["prior"],ws)
@@ -480,6 +491,10 @@ def dispatch(args,id,ws=_exchange,send=post,now=None,receipt=lambda value:None,p
     if action in lifecycle_operations.ACTIONS:return lifecycle_operations.dispatch(op,prior,ws,receipt,retry_read)
     if action in helper_operations.ACTIONS:return helper_operations.dispatch(op,prior,ws,receipt,retry_read)
     if action=="dashboard_patch":return dashboard_patch.dispatch(op,prior,ws,receipt,retry_read)
+    if action=="native_config_patch":
+        import config_editor
+        from core_reads import request
+        return config_editor.patch_dispatch(op,prior,read or request,send,receipt,retry_read)
     if action in ("app_install","app_uninstall"):
         if prior is None or inspect_app_lifecycle(op,ws)!=prior:fail("STATE_CHANGED")
         if action=="app_install":
