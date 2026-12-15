@@ -326,3 +326,33 @@ class ConfigurationProviderTests(unittest.TestCase):
         read=Mock(return_value={"id":"other"})
         with self.assertRaisesRegex(BridgeError,"CONFIG_ID_UNVERIFIED"):
             entity_configuration("scene_config","scene.renamed",ws,read)
+
+
+class ExactConfigurationProjectionTests(unittest.TestCase):
+    def test_explicit_config_id_read_is_filtered_and_not_editable(self):
+        settings={**SETTINGS,"core_reads":True}
+        ws=Mock()
+        read=Mock(return_value={"id":"123","alias":"Demo","actions":[{"action":"light.turn_on","target":{"entity_id":"light.demo"},"data":{"password":"synthetic-private"}}],"variables":{"private":"synthetic-private"}})
+        result=admin_read(settings,{"dataset":"automation_config","config_id":"123"},ws,read)
+        read.assert_called_once_with("config/automation/config/123")
+        ws.assert_not_called()
+        self.assertEqual(result["config_id"],"123")
+        self.assertEqual(result["identity_source"],"native_config_id")
+        self.assertFalse(result["configuration_complete"])
+        self.assertFalse(result["editable"])
+        self.assertNotIn("entity_id",result)
+        self.assertNotIn("synthetic-private",json.dumps(result))
+        read=Mock(return_value={"alias":"Demo","sequence":[{"delay":5}]})
+        self.assertEqual(admin_read(settings,{"dataset":"script_config","config_id":"demo"},ws,read)["config_id"],"demo")
+        read.assert_called_once_with("config/script/config/demo")
+    def test_refuse_ambiguous_or_unauthorized_config_id_without_io(self):
+        ws=Mock();read=Mock()
+        settings={**SETTINGS,"core_reads":True}
+        for args in ({"dataset":"automation_config","config_id":"../bad"},{"dataset":"automation_config","config_id":"123","entity_id":"automation.demo"},{"dataset":"script_config","config_id":"bad-id"},{"dataset":"scene_config","config_id":"demo"},{"dataset":"script_config","config_id":"demo","limit":1}):
+            with self.assertRaises(BridgeError):admin_read(settings,args,ws,read)
+        for scope in ({**settings,"read_scope":"selected"},{**settings,"core_reads":False}):
+            with self.assertRaises(BridgeError):admin_read(scope,{"dataset":"script_config","config_id":"demo"},ws,read)
+        read.assert_not_called();ws.assert_not_called()
+    def test_reject_automation_identity_mismatch(self):
+        with self.assertRaisesRegex(BridgeError,"CONFIG_ID_UNVERIFIED"):
+            admin_read({**SETTINGS,"core_reads":True},{"dataset":"automation_config","config_id":"123"},Mock(),Mock(return_value={"id":"456"}))
