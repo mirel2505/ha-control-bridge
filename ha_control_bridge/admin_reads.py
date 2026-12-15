@@ -241,7 +241,14 @@ def config_projection(dataset,identifier,data,entity=None):
             inputs=ref.get("input")
             if isinstance(inputs,dict) and len(inputs)<=100:
                 result["blueprint_reference"]={"path":ref["path"],"input_count":len(inputs)}
-    return {"dataset":dataset,"config_id":identifier,"result":result,"filtered":True,"editable":False,"projection_coverage":coverage,**({"entity_id":entity} if entity is not None else {"identity_source":"native_config_id","configuration_complete":False})}
+    patch_meta={}
+    if domain in ("automation","script"):
+        from config_editor import patch_digest,patch_target
+        try:
+            patch_target(domain+":"+identifier)
+            patch_meta={"configuration_sha256":patch_digest(domain,identifier,data),"patch_scope":"validated_existing_leaves"}
+        except BridgeError:pass
+    return {"dataset":dataset,"config_id":identifier,"result":result,"filtered":True,"editable":False,"projection_coverage":coverage,**({"entity_id":entity} if entity is not None else {"identity_source":"native_config_id","configuration_complete":False}),**patch_meta}
 
 def response_data(value):
     if not isinstance(value,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
