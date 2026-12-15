@@ -263,7 +263,8 @@ class ContextReadTests(unittest.TestCase):
         self.assertEqual(fields["amount"],{"key":"amount","required":True,"selector_status":"projected","selector_type":"number","selector_constraints":{"min":0,"max":100,"step":0.5}})
         self.assertEqual(fields["enabled"]["selector_type"],"boolean")
         self.assertEqual(fields["mode"]["selector_constraints"],{"multiple":True,"custom_value":False})
-        self.assertEqual(fields["target"]["selector_constraints"],{"multiple":True})
+        # Invalid integration identifiers are not partially accepted as verified selectors.
+        self.assertEqual(fields["target"],{"key":"target","required":False,"selector_status":"unverified"})
         self.assertEqual(fields["unknown"]["selector_constraints"],{})
         for key in ("broken","bad_step","ambiguous"):self.assertEqual(fields[key]["selector_status"],"unverified")
         self.assertEqual(fields["missing"]["selector_status"],"not_advertised")
