@@ -37,3 +37,21 @@ class SupervisorLogTests(unittest.TestCase):
 
     def test_level_filter_not_claimed_for_unknown_severity_source(self):
         with self.assertRaises(BridgeError):read_log_sample({"dataset":"supervisor_log_sample","source":["host"],"level":"error"},Mock(),Mock(),NOW)
+
+    def test_sample_coverage_distinguishes_empty_window_and_filter(self):
+        def sample(body,**args):
+            return read_log_sample({"dataset":"supervisor_log_sample","source":["core"],**args},Mock(),Mock(return_value=body),NOW)
+        lines="2026-12-09 09:59:00+00:00 ERROR private-value\n2026-12-09 09:59:01+00:00 INFO private-value\n2026-12-09 08:00:00+00:00 ERROR private-value\ncontinuation\n"
+        r=sample(lines,level="error",limit=1)
+        self.assertEqual(r["sample_coverage"],{"in_window_lines":2,"outside_window_lines":1,"matched_lines":1,"severity_counts":{"debug":0,"info":1,"warning":0,"error":1,"critical":0,"unknown":0},"reason":"records_returned"})
+        self.assertEqual(r["scanned_lines"],4)
+        self.assertFalse(r["output_limited"])
+        for body,reason in (("","empty_sample"),("continuation","no_parseable_records"),("2026-12-09 08:00:00+00:00 ERROR private-value","outside_window"),("2026-12-09 09:59:00+00:00 INFO private-value","level_not_matched")):
+            result=sample(body,level="error")
+            self.assertEqual(result["sample_coverage"]["reason"],reason)
+            self.assertEqual(result["sample_coverage"]["matched_lines"],0)
+            self.assertFalse(result["complete"])
+        r=sample(lines,limit=1)
+        self.assertTrue(r["output_limited"])
+        self.assertEqual(r["sample_coverage"]["matched_lines"],2)
+        self.assertNotIn("private-value",str(r))

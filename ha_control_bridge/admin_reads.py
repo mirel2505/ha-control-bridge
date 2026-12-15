@@ -468,7 +468,8 @@ def read_trace(dataset,args,ws):
         for step in elements:
             if len(steps)>=1000:raise BridgeError("RESPONSE_TOO_LARGE")
             if not isinstance(step,dict) or step.get("path")!=path or not isinstance(step.get("timestamp"),str):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-            steps.append({"path":valid,"timestamp":stamp(instant(step["timestamp"])),"has_error":bool(step.get("error")) or bool(step.get("template_errors")),"has_result":"result" in step})
+            template_error=bool(step.get("template_errors"))
+            steps.append({"path":valid,"timestamp":stamp(instant(step["timestamp"])),"has_error":bool(step.get("error")) or template_error,"has_result":"result" in step,"has_template_error":template_error})
     return {"dataset":dataset,"entity_id":entity,"trace_id":args["trace_id"],"result":{**summary,"steps":sorted(steps,key=lambda r:r["timestamp"])},"filtered":True,"scope":"trace_metadata_only"}
 
 def system_log(args,ws,offset,limit):

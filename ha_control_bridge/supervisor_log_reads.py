@@ -74,7 +74,8 @@ def read_log_sample(args,ws,fetch=fetch_log,now=None):
     if not isinstance(body,str) or len(body.encode("utf-8"))>MAX_BYTES:raise BridgeError("RESPONSE_TOO_LARGE")
     lines=body.splitlines()
     if len(lines)>20000:raise BridgeError("RESPONSE_TOO_LARGE")
-    records=[];unparsed=0
+    records=[];unparsed=0;outside=0
+    severity_counts={k:0 for k in ("debug","info","warning","error","critical","unknown")}
     for line in lines:
         match=LINE.fullmatch(line)
         if not match:
@@ -84,15 +85,24 @@ def read_log_sample(args,ws,fetch=fetch_log,now=None):
         except BridgeError:
             unparsed+=1
             continue
-        if not start<=ts<=end:continue
+        if not start<=ts<=end:
+            outside+=1
+            continue
         inferred=LEVEL.match(match[2]) if source in ("core","supervisor") else None
         severity=inferred[1].lower() if inferred else None
+        severity_counts[severity or "unknown"]+=1
         if level and severity!=level:continue
         records.append({"timestamp":stamp(ts),"level":severity})
     # Even successful Core responses can end early, and continuation
     # lines may contain timestamp-like text. This is a sample, not
     # an authoritative count of journal records.
     records.sort(key=lambda r:r["timestamp"])
+    in_window=sum(severity_counts.values())
+    reason=("records_returned" if records else "empty_sample" if not lines else
+            "no_parseable_records" if unparsed==len(lines) else
+            "outside_window" if not in_window else "level_not_matched")
+    coverage={"in_window_lines":in_window,"outside_window_lines":outside,"matched_lines":len(records),
+              "severity_counts":severity_counts,"reason":reason}
     return {"dataset":"supervisor_log_sample","source":source,"start_time":stamp(start),"end_time":stamp(end),"result":records[:limit],
             "scanned_lines":len(lines),"unparsed_lines":unparsed,"output_limited":len(records)>limit,"complete":False,
-            "filtered":True,"scope":"timestamped_log_sample"}
+            "filtered":True,"scope":"timestamped_log_sample","sample_coverage":coverage}

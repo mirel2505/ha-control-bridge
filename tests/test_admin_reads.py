@@ -159,6 +159,7 @@ class TraceAndLogTests(unittest.TestCase):
         self.assertEqual(ws.call_args.args,("trace/list",{"domain":"automation","item_id":"original"}))
         detail=admin_read(SETTINGS,{"dataset":"trace_detail","trace_id":"automation.renamed:"+run},ws)
         self.assertEqual(detail["result"]["steps"][0]["has_result"],True)
+        self.assertIs(detail["result"]["steps"][0]["has_template_error"],False)
         self.assertNotIn("private-value",json.dumps(detail))
         self.assertEqual(ws.call_args.args,("trace/get",{"domain":"automation","item_id":"original","run_id":run}))
         with self.assertRaisesRegex(BridgeError,"TRACE_ID_UNVERIFIED"):admin_read(SETTINGS,{"dataset":"trace_list","entity_id":"automation.renamed"},Mock(return_value={**entry,"entity_id":"automation.other"}))
