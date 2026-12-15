@@ -301,3 +301,28 @@ class NestedPresentationProjectionTests(unittest.TestCase):
         from admin_reads import dashboard_projection
         raw={"type":"custom:future-card","display_options":{"font_size":12,"layout_options":{"color":"red","opaque":"synthetic-private"},"token":"synthetic-private","values":[1,{"token":"synthetic-private"}]}}
         self.assertEqual(dashboard_projection(raw),{"type":"custom:future-card","display_options":{"font_size":12,"layout_options":{"color":"red"}}})
+
+
+class ConfigurationProviderTests(unittest.TestCase):
+    def test_integration_managed_scene_does_not_guess_native_configuration_id(self):
+        from admin_reads import entity_configuration
+        read=Mock()
+        ws=Mock(return_value={"entity_id":"scene.demo","platform":"tuya","unique_id":"demo"})
+        with self.assertRaisesRegex(BridgeError,"CONFIG_PROVIDER_UNSUPPORTED"):
+            entity_configuration("scene_config","scene.demo",ws,read)
+        read.assert_not_called()
+        for row in ({"entity_id":"scene.other","platform":"tuya"},{"entity_id":"scene.demo","platform":None},{"entity_id":"scene.demo","platform":"../invalid"}):
+            with self.assertRaisesRegex(BridgeError,"CONFIG_ID_UNVERIFIED"):
+                entity_configuration("scene_config","scene.demo",Mock(return_value=row),read)
+        read.assert_not_called()
+    def test_native_scene_uses_registry_unique_id_not_slug(self):
+        from admin_reads import entity_configuration
+        ws=Mock(return_value={"entity_id":"scene.renamed","platform":"homeassistant","unique_id":"native123"})
+        read=Mock(return_value={"id":"native123","name":"Demo","entities":{"light.demo":{"state":"on"}}})
+        r=entity_configuration("scene_config","scene.renamed",ws,read)
+        read.assert_called_once_with("config/scene/config/native123")
+        self.assertEqual(r["config_id"],"native123")
+        self.assertFalse(r["editable"])
+        read=Mock(return_value={"id":"other"})
+        with self.assertRaisesRegex(BridgeError,"CONFIG_ID_UNVERIFIED"):
+            entity_configuration("scene_config","scene.renamed",ws,read)
