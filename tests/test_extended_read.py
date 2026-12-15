@@ -185,3 +185,39 @@ class ReferenceCoverageTests(unittest.TestCase):
         self.assertTrue(r["truncated"])
         self.assertEqual(r["coverage"]["occurrences"],100)
         self.assertEqual(len(r["items"]),100)
+
+
+class SourceLayoutCoverageTests(unittest.TestCase):
+    def test_blueprint_source_counts_only(self):
+        from extended_read import blueprint_layout
+        import yaml
+        raw="""blueprint:
+  domain: automation
+  input:
+    first:
+      default: !secret private-value
+      selector: {boolean: {}}
+    section:
+      input:
+        second: {selector: {number: {}}}
+        third: {}
+        token: {}
+    first_copy:
+      input:
+        first: {}
+"""
+        r=blueprint_layout(yaml.compose(raw), "blueprints/automation/demo.yaml")
+        self.assertEqual(r["counts"],{"inputs":3,"sections":2,"with_default":1,"with_selector":2,"unclassified_entries":2})
+        self.assertIs(r["schema_verified"],False)
+        self.assertNotIn("private-value",str(r))
+        self.assertNotIn("token",str(r))
+        self.assertEqual(blueprint_layout(yaml.compose(raw),"blueprints/script/demo.yaml")["mode"],"unverified")
+        self.assertIsNone(blueprint_layout(yaml.compose(raw),"configuration.yaml"))
+    def test_package_value_coverage(self):
+        from extended_read import package_layout
+        import yaml
+        node=yaml.compose("homeassistant: {packages: {one: {}, two: !include file.yaml, three: !secret private-value}}")
+        r=package_layout(node,("*",),"configuration.yaml")
+        self.assertEqual(r["coverage"],{"inline_mapping":1,"literal_include":1,"unclassified_entries":1,"effective_verified":False})
+        self.assertNotIn("private-value",str(r))
+        self.assertEqual(r["package_count"],3)

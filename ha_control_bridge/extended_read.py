@@ -252,6 +252,71 @@ def yaml_references(node,scope,source):
     return {"scope":"literal_includes_only","items":items,"truncated":truncated,
         "coverage":{**coverage,"occurrences":sum(coverage.values()),"target_exists_verified":False}}
 
+def literal_fields(node,limit=200):
+    if not isinstance(node,yaml.MappingNode) or node.tag!="tag:yaml.org,2002:map" or len(node.value)>limit:return None
+    result={}
+    for key,value in node.value:
+        if not isinstance(key,yaml.ScalarNode) or key.tag!="tag:yaml.org,2002:str" or key.value in result:return None
+        result[key.value]=value
+    return result
+
+def blueprint_layout(node,source):
+    parts=PurePosixPath(source).parts
+    if len(parts)<3 or parts[0]!="blueprints" or parts[1] not in ("automation","script"):return None
+    domain=parts[1]
+    base={"scope":"literal_blueprint_input_metadata","domain":domain,"schema_verified":False,"effective_verified":False}
+    unknown={**base,"mode":"unverified","counts":None}
+    root=literal_fields(node)
+    meta=literal_fields(root.get("blueprint")) if root is not None else None
+    if meta is None:return unknown
+    declared_domain=meta.get("domain")
+    if not isinstance(declared_domain,yaml.ScalarNode) or declared_domain.tag!="tag:yaml.org,2002:str" or declared_domain.value!=domain:return unknown
+    inputs=literal_fields(meta["input"]) if "input" in meta else {}
+    if inputs is None:return unknown
+    counts={"inputs":0,"sections":0,"with_default":0,"with_selector":0,"unclassified_entries":0}
+    seen=set()
+    budget=400
+    def visit(entries,depth=0):
+        nonlocal budget
+        for name,node in entries.items():
+            budget-=1
+            if budget<0:return False
+            if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,59}",name) or SECRET.search(name):
+                counts["unclassified_entries"]+=1
+                continue
+            fields=literal_fields(node)
+            if fields is None:
+                counts["unclassified_entries"]+=1
+                continue
+            if "input" in fields:
+                children=literal_fields(fields["input"])
+                if depth or children is None or "default" in fields or "selector" in fields:
+                    counts["unclassified_entries"]+=1
+                    continue
+                counts["sections"]+=1
+                if not visit(children,depth+1):return False
+            else:
+                if name in seen:
+                    counts["unclassified_entries"]+=1
+                    continue
+                seen.add(name)
+                counts["inputs"]+=1
+                counts["with_default"]+=int("default" in fields)
+                counts["with_selector"]+=int("selector" in fields)
+        return True
+    if not visit(inputs):return unknown
+    return {**base,"mode":"metadata","counts":counts}
+
+def package_value_coverage(packages):
+    counts={"inline_mapping":0,"literal_include":0,"unclassified_entries":0}
+    for _,value in packages.value:
+        if isinstance(value,yaml.MappingNode) and value.tag=="tag:yaml.org,2002:map":
+            counts["inline_mapping"]+=1
+        elif isinstance(value,yaml.ScalarNode) and value.tag=="!include" and reference_path(value.value,value.tag):
+            counts["literal_include"]+=1
+        else:counts["unclassified_entries"]+=1
+    return {**counts,"effective_verified":False}
+
 def package_layout(node,scope,source):
     # Literal homeassistant.packages declaration only. Do not evaluate
     # includes, merge package config or infer that a file is loaded.
@@ -265,7 +330,7 @@ def package_layout(node,scope,source):
     if isinstance(packages,yaml.MappingNode) and packages.tag=="tag:yaml.org,2002:map":
         names=[k.value for k,v in packages.value if isinstance(k,yaml.ScalarNode) and k.tag=="tag:yaml.org,2002:str" and re.fullmatch(r"[a-z0-9_]{1,100}",k.value) and not SECRET.search(k.value)]
         if len(names)==len(packages.value)<=1000 and len(set(names))==len(names):
-            return {**base,"mode":"mapping","package_count":len(names),"kind":None,"target":None}
+            return {**base,"mode":"mapping","package_count":len(names),"kind":None,"target":None,"coverage":package_value_coverage(packages)}
     if isinstance(packages,yaml.ScalarNode) and packages.tag in ("!include","!include_dir_named","!include_dir_merge_named"):
         target=(PurePosixPath(source).parent/packages.value).as_posix() if reference_path(packages.value,packages.tag) else None
         visible=target is not None and reference_path(target,packages.tag) and (scope==("*",) or packages.tag=="!include" and target in scope)
@@ -284,6 +349,8 @@ def yaml_read(settings,args,root=ROOT):
         result={"path":name,"sha256":hashlib.sha256(data).hexdigest(),"projection":projection,"filtered":True,"raw_content":False,"references":yaml_references(node,scope,name)}
         layout=package_layout(node,scope,name)
         if layout is not None:result["package_layout"]=layout
+        blueprint=blueprint_layout(node,name)
+        if blueprint is not None:result["blueprint_layout"]=blueprint
         return result
     except (OSError,UnicodeError,yaml.YAMLError,RecursionError) as e:
         raise BridgeError("YAML_READ_FAILED") from None
