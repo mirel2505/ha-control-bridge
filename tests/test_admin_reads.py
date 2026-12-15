@@ -422,3 +422,40 @@ class DynamicServiceRevisionTests(unittest.TestCase):
         three=admin_read(SETTINGS,args,read=lambda _:rows)
         self.assertEqual(three["total"],2)
         self.assertNotEqual(two["catalog_sha256"],three["catalog_sha256"])
+
+
+class IntegrationRevisionTests(unittest.TestCase):
+    def test_available_catalog_detects_additions_between_pages(self):
+        def catalog(domains):
+            return {"core":{"integration":{d:{"integration_type":"hub","name":d,"config_flow":True,"categories":["energy"]} for d in domains},"helper":{}},"custom":{"integration":{},"helper":{}}}
+        args={"dataset":"integration_catalog","category":"energy","limit":1}
+        ws=Mock(return_value=catalog(["demo_a","demo_b"]))
+        first=admin_read(SETTINGS,args,ws)
+        self.assertRegex(first["catalog_sha256"],r"^[a-f0-9]{64}$")
+        ws.return_value=catalog(["demo_b","demo_a"])
+        second=admin_read(SETTINGS,{**args,"offset":1,"catalog_sha256":first["catalog_sha256"]},ws)
+        self.assertEqual(second["items"][0]["domain"],"demo_b")
+        ws.return_value=catalog(["demo_a","demo_b","demo_c"])
+        with self.assertRaisesRegex(BridgeError,"CATALOG_CHANGED"):
+            admin_read(SETTINGS,{**args,"offset":1,"catalog_sha256":first["catalog_sha256"]},ws)
+        ws.reset_mock()
+        with self.assertRaisesRegex(BridgeError,"INVALID_ARGUMENTS"):
+            admin_read(SETTINGS,{**args,"catalog_sha256":"invalid"},ws)
+        ws.assert_not_called()
+
+    def test_installed_integration_revision_is_sorted_and_filtered(self):
+        rows=[{"entry_id":"entry_b","domain":"demo","title":"B","state":"loaded","data":{"private":"one"}},{"entry_id":"entry_a","domain":"demo","title":"A","state":"loaded"}]
+        ws=Mock(return_value=rows)
+        args={"dataset":"integrations","domains":["demo"],"status":"loaded","limit":1}
+        first=admin_read(SETTINGS,args,ws)
+        self.assertEqual(first["items"][0]["entry_id"],"entry_a")
+        rows[0]["data"]["private"]="two"
+        ws.return_value=list(reversed(rows))
+        second=admin_read(SETTINGS,{**args,"offset":1,"catalog_sha256":first["catalog_sha256"]},ws)
+        self.assertEqual(second["items"][0]["entry_id"],"entry_b")
+        rows[0]["state"]="not_loaded"
+        with self.assertRaisesRegex(BridgeError,"CATALOG_CHANGED"):
+            admin_read(SETTINGS,{**args,"catalog_sha256":first["catalog_sha256"]},ws)
+        ws.return_value=[rows[1],rows[1]]
+        with self.assertRaisesRegex(BridgeError,"INVALID_UPSTREAM_RESPONSE"):
+            admin_read(SETTINGS,args,ws)
