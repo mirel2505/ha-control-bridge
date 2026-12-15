@@ -285,3 +285,48 @@ class NativeStopTests(unittest.TestCase):
             self.assertEqual(c.normalize("script","demo",value),value)
         for step in ({"stop":None},{"stop":"{{ now() }}"},{"stop":"Fixture","response_variable":"result"},{"stop":"Fixture","error":"false"},{"stop":"Fixture","action":"switch.turn_on"}):
             with self.assertRaises(BridgeError):c.normalize("script","demo",{"alias":"Fixture","sequence":[step]})
+
+
+class NativePartialPatchTests(unittest.TestCase):
+    def fixture(self):
+        return {"id":"123","alias":"Original","description":"Fixture","triggers":[{"trigger":"time","at":"08:00"}],"actions":[{"delay":{"seconds":2}},{"variables":{"opaque":"{{ existing_template }}"}}],"unknown":{"value":"synthetic-private"}}
+    def op(self,raw,edits,result=None):
+        value={"expected_sha256":c.patch_digest("automation","123",raw),"edits":edits}
+        if result is not None:value["result_sha256"]=result
+        return {"action":"native_config_patch","target":"automation:123","configuration":json.dumps(value)}
+    def test_patch_preserves_opaque_configuration_and_exact_inverse(self):
+        import copy
+        raw=self.fixture()
+        edits=[{"path":["alias"],"value":"Renamed"},{"path":["actions",0,"delay"],"value":{"seconds":3}},{"path":["triggers",0,"at"],"value":"09:00"}]
+        op=self.op(raw,edits)
+        prior,wanted=c.patch_prior_and_desired(op,raw)
+        expected=copy.deepcopy(raw);expected["alias"]="Renamed";expected["actions"][0]["delay"]={"seconds":3};expected["triggers"][0]["at"]="09:00"
+        self.assertEqual(wanted,expected)
+        self.assertNotIn("synthetic-private",json.dumps(prior))
+        self.assertNotIn("existing_template",json.dumps(prior))
+        reverse=self.op(wanted,prior["values"],prior["sha256"])
+        self.assertEqual(c.patch_prior_and_desired(reverse,wanted)[1],raw)
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):c.patch_prior_and_desired(op,wanted)
+    def test_native_dispatch_readback_and_receipt(self):
+        import copy
+        from unittest.mock import Mock
+        raw=self.fixture();state=[raw];op=self.op(raw,[{"path":["alias"],"value":"Renamed"}])
+        prior=c.patch_inspect(op,lambda _:state[0])
+        def send(path,value):
+            self.assertEqual(path,"config/automation/config/123")
+            state[0]=copy.deepcopy(value)
+            return {"result":"ok"}
+        writer=Mock(side_effect=send);receipt=Mock()
+        stage,observed=c.patch_dispatch(op,prior,lambda _:state[0],writer,receipt,lambda probe:probe())
+        self.assertEqual(stage,"done")
+        writer.assert_called_once();receipt.assert_called_once()
+        self.assertEqual(c.patch_verify(op,receipt.call_args.args[0],lambda _:state[0]),observed)
+        state[0]["unknown"]["value"]="changed"
+        with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):c.patch_verify(op,receipt.call_args.args[0],lambda _:state[0])
+    def test_no_arbitrary_path_or_opaque_touched_block(self):
+        raw=self.fixture()
+        for edit in ({"path":["unknown","value"],"value":"Other"},{"path":["alias"],"value":"{{ now() }}"},{"path":["actions",0,"delay"],"value":0},{"path":["actions",1,"delay"],"value":3},{"path":["triggers",0,"at"],"value":"{{ now() }}"}):
+            with self.assertRaises(BridgeError):c.patch_prior_and_desired(self.op(raw,[edit]),raw)
+        with self.assertRaises(BridgeError):c.patch_prior_and_desired(self.op(raw,[{"path":["alias"],"value":"Renamed"}]*2),raw)
+        with self.assertRaises(BridgeError):c.patch_digest("automation","123",{**raw,"use_blueprint":{"path":"demo.yaml"}})
+        with self.assertRaises(BridgeError):c.patch_digest("automation","123",{**raw,"id":"456"})
