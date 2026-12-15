@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import Mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"ha_control_bridge"))
 from bridge import BridgeError
-from system_operations import marketplace_catalog, marketplace_state
+from system_operations import marketplace_catalog, marketplace_state, app_store_catalog, app_store_state
 class MarketplaceCatalogTests(unittest.TestCase):
     def test_partial_catalog_and_ambiguous_identity(self):
         row={"id":"123","full_name":"demo/integration","domain":"demo","category":"integration","installed":False,"can_install":True,"custom":False,"installed_version":"","available_version":"1.0"}
@@ -36,3 +36,22 @@ class MarketplaceCatalogTests(unittest.TestCase):
         self.assertNotIn("metadata_coverage",marketplace_catalog(ws,with_summary=True)[1])
         for bad in data[1:]:
             with self.assertRaisesRegex(BridgeError,"MARKETPLACE_REPOSITORY_UNVERIFIED"):marketplace_state(bad["id"],ws)
+
+
+    def test_app_store_metadata_diagnostics_preserve_strict_eligibility(self):
+        row={"slug":"demo","repository":"core","version":None,"version_latest":"1.0","installed":False,"available":True}
+        bad=[{**row,"slug":"missing_repo","repository":None},{**row,"slug":"bad_flags","available":"yes"},{**row,"slug":"missing_version","version_latest":""},{**row,"slug":"bad_installed","installed":True,"version":"invalid version"}]
+        ws=Mock(return_value={"result":"ok","data":{"addons":[row,*bad]}})
+        rows,summary=app_store_catalog(ws,with_summary=True,with_diagnostics=True)
+        self.assertEqual(rows,app_store_catalog(ws))
+        self.assertEqual(summary["omitted"]["unsupported_metadata"],4)
+        counts=summary["metadata_coverage"]["unsupported_fields"]
+        self.assertEqual(counts["repository"],{"missing":1,"invalid":0})
+        self.assertEqual(counts["available_version"],{"missing":1,"invalid":0})
+        self.assertEqual(counts["flags"],{"missing":0,"invalid":1})
+        self.assertEqual(counts["installed_version"],{"missing":0,"invalid":1})
+        self.assertEqual(summary["metadata_coverage"]["eligible_missing_version"],{"version":1,"version_latest":0})
+        self.assertFalse(summary["metadata_coverage"]["authorization_verified"])
+        self.assertNotIn("metadata_coverage",app_store_catalog(ws,with_summary=True)[1])
+        for item in bad:
+            with self.assertRaisesRegex(BridgeError,"APP_STORE_UNVERIFIED"):app_store_state(item["slug"],ws)
