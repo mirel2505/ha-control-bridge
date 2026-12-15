@@ -67,6 +67,17 @@ def nested_value(path,value):
     if grid_leaf_path(path):return type(value) is int and 1<=value<=12
     return visual_leaf_value(value)
 
+def section_layout_path(path):
+    if not isinstance(path,list) or not path:return False
+    return (len(path)==3 and path[0]=="views" and path[-1]=="max_columns" or len(path)==5 and path[0]=="views" and path[2]=="sections" and path[-1]=="column_span") and parent_path_valid(path[:-1])
+
+def section_layout_valid(view):
+    if not isinstance(view,dict) or view.get("type")!="sections":return False
+    columns=view.get("max_columns",4)
+    if type(columns) is not int or not 1<=columns<=8:return False
+    sections=view.get("sections")
+    return isinstance(sections,list) and len(sections)<=1000 and all(isinstance(s,dict) and s.get("type")=="grid" and type(s.get("column_span",1)) is int and 1<=s.get("column_span",1)<=columns for s in sections)
+
 def nested_path(path):
     if grid_leaf_path(path):return path[:6],path[6:]
     if not isinstance(path,list) or not 6<=len(path)<=15:return None
@@ -76,7 +87,7 @@ def nested_path(path):
     return None
 
 def path_valid(path):
-    if nested_path(path) is not None:return path
+    if section_layout_path(path) or nested_path(path) is not None:return path
     if not isinstance(path,list) or not 3<=len(path)<=15 or not isinstance(path[-1],str) or (path[-1] not in FIELDS and not visual_field(path[-1])) or not parent_path_valid(path[:-1]):fail()
     return path
 
@@ -159,6 +170,7 @@ def display_consistent(card,fields):
     return True
 
 def value_valid(field,v):
+    if field in ("max_columns","column_span"):return type(v) is int and 1<=v<=8
     if field in DISPLAY_FIELDS:return display_value(field,v)
     if field not in FIELDS and visual_field(field):return visual_value(v)
     if field=="card_mod":return safe_card_mod(v)
@@ -335,11 +347,11 @@ def patch_request(op):
         if set(edit) not in ({"path","value"},{"path","remove"}):fail()
         path=path_valid(edit["path"])
         nested=nested_path(path) is not None
-        if (nested or "card" in path or path[-1] in DISPLAY_FIELDS or visual_field(path[-1])) and "expected_sha256" not in v:fail()
+        if (nested or section_layout_path(path) or "card" in path or path[-1] in DISPLAY_FIELDS or visual_field(path[-1])) and "expected_sha256" not in v:fail()
         k=tuple(path)
         if any(k[:len(old)]==old or old[:len(k)]==k for old in seen):fail()
         if "remove" in edit:
-            if nested or edit["remove"] is not True or "expected_sha256" not in v or "result_sha256" not in v:fail()
+            if nested or section_layout_path(path) or edit["remove"] is not True or "expected_sha256" not in v or "result_sha256" not in v:fail()
         elif not (nested_value(path,edit["value"]) if nested else value_valid(path[-1],edit["value"])):fail()
         seen.add(k)
     return v
@@ -403,6 +415,11 @@ def parent_node(raw,path):
     return current
 
 def node(raw,path):
+    if section_layout_path(path):
+        view=parent_node(raw,path[:2])
+        current=parent_node(raw,path[:-1])
+        if view.get("type")!="sections" or path[-1] not in current or path[-1]=="column_span" and current.get("type")!="grid":fail("DASHBOARD_FIELD_UNSUPPORTED")
+        return current
     nested=nested_path(path)
     if nested is not None:
         prefix,suffix=nested
@@ -474,6 +491,9 @@ def patch_candidates(raw):
         visited+=1
         for field in sorted(FIELDS):
             if field in card:add(path+[field],"typed_field")
+        for field in ("max_columns","column_span"):
+            candidate=path+[field]
+            if field in card and section_layout_path(candidate) and section_layout_valid(parent_node(raw,path[:2])):add(candidate,"section_layout")
         for field in ("columns","rows"):
             candidate=path+["grid_options",field]
             if grid_leaf_path(candidate):add(candidate,"grid_leaf")
@@ -515,6 +535,7 @@ def prior_and_desired(op,raw):
     if "expected_sha256" in request and request["expected_sha256"]!=prior["sha256"]:fail("STATE_CHANGED")
     wanted=copy.deepcopy(raw)
     touched={}
+    layouts=set()
     for edit in request["edits"]:
         path=edit["path"]
         kind=structural_kind(edit)
@@ -559,6 +580,7 @@ def prior_and_desired(op,raw):
             array_at(wanted,path)[:]=[copy.deepcopy(original[i]) for i in order]
             continue
         field=path[-1];original=node(raw,path);nested=nested_path(path) is not None
+        if section_layout_path(path):layouts.add(tuple(path[:2]))
         if not nested and field in DISPLAY_FIELDS:touched.setdefault(tuple(path[:-1]),set()).add(field)
         present=field in original
         if nested and not present or present and not (nested_value(path,original[field]) if nested else value_valid(field,original[field])):fail("DASHBOARD_FIELD_UNSUPPORTED")
@@ -568,6 +590,8 @@ def prior_and_desired(op,raw):
             if not present:fail("STATE_CHANGED")
             del node(wanted,path)[field]
         else:node(wanted,path)[field]=edit["value"]
+    for path in layouts:
+        if not section_layout_valid(parent_node(raw,list(path))) or not section_layout_valid(parent_node(wanted,list(path))):fail("DASHBOARD_FIELD_UNSUPPORTED")
     for path,fields in touched.items():
         if not display_consistent(parent_node(raw,list(path)),fields) or not display_consistent(parent_node(wanted,list(path)),fields):fail("DASHBOARD_FIELD_UNSUPPORTED")
     if len(json.dumps(prior,ensure_ascii=True,separators=(",",":")))>2000:fail()
