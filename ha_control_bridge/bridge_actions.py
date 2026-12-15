@@ -39,7 +39,7 @@ def active_mode_prior(row,kind,value):
     prior=attrs.get(kind)
     if row["state"]!="on" or not isinstance(options,list) or not 1<=len(options)<=100:
         raise BridgeError("INVALID_VALUE")
-    if not all(isinstance(v,str) and 1<=len(v)<=120 and safe_text(v)==v for v in (prior,value)) or prior not in options or value not in options:
+    if not all(isinstance(v,str) and 1<=len(v)<=120 and safe_text(v)!=REDACTED and safe_text(v)==v for v in (prior,value)) or prior not in options or value not in options:
         raise BridgeError("INVALID_VALUE")
     return prior
 def numeric(v):
