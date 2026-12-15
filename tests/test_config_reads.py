@@ -55,8 +55,8 @@ class ConfigReadTests(unittest.TestCase):
             with self.assertRaises(BridgeError):admin_read(SETTINGS,args,ws,read)
         with self.assertRaises(BridgeError):admin_read({**SETTINGS,"read_scope":"selected"},{"dataset":"energy"},ws,read)
         ws.assert_not_called();read.assert_not_called()
-        for entry in ({"entity_id":"automation.demo","unique_id":"../bad","platform":"automation"},{"entity_id":"automation.demo","unique_id":"good","platform":"mqtt"},None):
-            with self.assertRaisesRegex(BridgeError,"CONFIG_ID_UNVERIFIED"):
+        for entry,reason in (({"entity_id":"automation.demo","unique_id":"../bad","platform":"automation"},"CONFIG_ID_UNVERIFIED"),({"entity_id":"automation.demo","unique_id":"good","platform":"mqtt"},"CONFIG_PROVIDER_UNSUPPORTED"),(None,"CONFIG_ID_UNVERIFIED")):
+            with self.assertRaisesRegex(BridgeError,reason):
                 admin_read(SETTINGS,{"dataset":"automation_config","entity_id":"automation.demo"},lambda *_:entry,read)
         read.assert_not_called()
         with self.assertRaises(BridgeError):local_ws("energy/save_prefs",{},token="synthetic",connect=ws)

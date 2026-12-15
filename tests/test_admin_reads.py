@@ -257,7 +257,7 @@ class ContextReadTests(unittest.TestCase):
                 "bad_step":{"selector":{"number":{"step":0}}},
                 "missing":{},
                 "ambiguous":{"selector":{"number":{},"boolean":{}}}
-            }}}}}]
+            }}}}]
         r=admin_read(SETTINGS,{"dataset":"action_search","query":"future_extension.adjust"},read=read)
         fields={f["key"]:f for f in r["items"][0]["fields"]}
         self.assertEqual(fields["amount"],{"key":"amount","required":True,"selector_status":"projected","selector_type":"number","selector_constraints":{"min":0,"max":100,"step":0.5}})
