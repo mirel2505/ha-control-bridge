@@ -702,9 +702,14 @@ def patch_prior_and_desired(op,raw):
         node=patch_node(domain,raw,path);old=node[path[-1]]
         patch_value(domain,path,old)
         values.append({"path":path,"value":copy.deepcopy(old)})
-        changed=patch_node(domain,wanted,path)
+        # Each path has been resolved and validated on the original object.
+        # All edits replace existing, non-overlapping leaves. Validate the
+        # complete touched clauses/actions on the final copy, not on transient
+        # intermediate states (e.g. moving both numeric bounds together).
+        changed=wanted
+        for step in path[:-1]:changed=changed[step]
         changed[path[-1]]=copy.deepcopy(edit["value"])
-        patch_node(domain,wanted,path)
+    for edit in request["edits"]:patch_node(domain,wanted,edit["path"])
     after=patch_digest(domain,key,wanted)
     if before==after:raise BridgeError("CONFIG_NO_CHANGE")
     if "result_sha256" in request and request["result_sha256"]!=after:raise BridgeError("STATE_CHANGED")
