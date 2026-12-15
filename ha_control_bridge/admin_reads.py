@@ -180,21 +180,26 @@ def dashboard_popup_layouts(raw):
     walk(raw,[])
     return {"scope":"typed_tap_action_popup","items":items,"truncated":truncated}
 
-def filtered_tree(value,fields,depth=0,budget=None,scene_entities=False):
+def filtered_tree(value,fields,depth=0,budget=None,scene_entities=False,coverage=None):
     if budget is None:budget=[6000]
     budget[0]-=1
     if budget[0]<0 or depth>18:raise BridgeError("RESPONSE_TOO_LARGE")
     if isinstance(value,list):
         if len(value)>1000:raise BridgeError("RESPONSE_TOO_LARGE")
-        return [filtered_tree(v,fields,depth+1,budget) for v in value]
+        return [filtered_tree(v,fields,depth+1,budget,coverage=coverage) for v in value]
     if isinstance(value,dict):
         if scene_entities:
-            return {k:filtered_tree(v,fields,depth+1,budget) for k,v in value.items()
+            result={k:filtered_tree(v,fields,depth+1,budget,coverage=coverage) for k,v in value.items()
                     if ALL_ENTITY.fullmatch(k) and not SECRET.search(k) and k.split(".")[0] not in {"input_text","text","notify","conversation"}}
-        return {k:filtered_tree(v,fields,depth+1,budget,scene_entities=k=="entities" and fields is CONFIG_FIELDS and isinstance(v,dict))
-                for k,v in value.items() if k in fields}
-    if isinstance(value,str) and ("{{" in value or "{%" in value or "{#" in value):return REDACTED
-    return scalar(value)
+        else:
+            result={k:filtered_tree(v,fields,depth+1,budget,scene_entities=k=="entities" and fields is CONFIG_FIELDS and isinstance(v,dict),coverage=coverage)
+                    for k,v in value.items() if k in fields}
+        if coverage is not None:coverage["omitted_fields"]+=len(value)-len(result)
+        return result
+    if isinstance(value,str) and ("{{" in value or "{%" in value or "{#" in value):result=REDACTED
+    else:result=scalar(value)
+    if coverage is not None and result==REDACTED:coverage["redacted_values"]+=1
+    return result
 
 def entity_configuration(dataset,entity,ws,read):
     domain=dataset.removesuffix("_config")
@@ -228,14 +233,15 @@ def config_projection(dataset,identifier,data,entity=None):
     domain=dataset.removesuffix("_config")
     if not isinstance(data,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
     if domain in {"automation","scene"} and data.get("id")!=identifier:raise BridgeError("CONFIG_ID_UNVERIFIED")
-    result=filtered_tree(data,CONFIG_FIELDS)
+    coverage={"scope":"bridge_filter_pass","omitted_fields":0,"redacted_values":0}
+    result=filtered_tree(data,CONFIG_FIELDS,coverage=coverage)
     if domain in ("automation","script"):
         ref=data.get("use_blueprint")
         if isinstance(ref,dict) and blueprint_path(ref.get("path")):
             inputs=ref.get("input")
             if isinstance(inputs,dict) and len(inputs)<=100:
                 result["blueprint_reference"]={"path":ref["path"],"input_count":len(inputs)}
-    return {"dataset":dataset,"config_id":identifier,"result":result,"filtered":True,"editable":False,**({"entity_id":entity} if entity is not None else {"identity_source":"native_config_id","configuration_complete":False})}
+    return {"dataset":dataset,"config_id":identifier,"result":result,"filtered":True,"editable":False,"projection_coverage":coverage,**({"entity_id":entity} if entity is not None else {"identity_source":"native_config_id","configuration_complete":False})}
 
 def response_data(value):
     if not isinstance(value,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")

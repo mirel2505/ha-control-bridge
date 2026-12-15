@@ -356,3 +356,28 @@ class ExactConfigurationProjectionTests(unittest.TestCase):
     def test_reject_automation_identity_mismatch(self):
         with self.assertRaisesRegex(BridgeError,"CONFIG_ID_UNVERIFIED"):
             admin_read({**SETTINGS,"core_reads":True},{"dataset":"automation_config","config_id":"123"},Mock(),Mock(return_value={"id":"456"}))
+
+
+class ConfigurationCoverageTests(unittest.TestCase):
+    def test_counts_only_the_visible_filter_pass_without_exposing_omitted_data(self):
+        from admin_reads import config_projection
+        raw={"id":"123","alias":"Demo","variables":{"private":"synthetic-private"},
+             "actions":[{"action":"light.turn_on","data":{"value":"{{ demo }}","private":"synthetic-private"}}]}
+        result=config_projection("automation_config","123",raw)
+        self.assertEqual(result["projection_coverage"],{"scope":"bridge_filter_pass","omitted_fields":2,"redacted_values":1})
+        self.assertFalse(result["configuration_complete"])
+        self.assertFalse(result["editable"])
+        self.assertNotIn("synthetic-private",json.dumps(result))
+        self.assertNotIn("{{ demo }}",json.dumps(result))
+    def test_zero_counts_do_not_imply_editability(self):
+        from admin_reads import config_projection
+        result=config_projection("script_config","demo",{"alias":"Demo","sequence":[{"delay":5}]})
+        self.assertEqual(result["projection_coverage"],{"scope":"bridge_filter_pass","omitted_fields":0,"redacted_values":0})
+        self.assertFalse(result["configuration_complete"])
+        self.assertFalse(result["editable"])
+    def test_scene_filter_counts_omitted_entity_without_exposing_it(self):
+        from admin_reads import config_projection
+        result=config_projection("scene_config","123",{"id":"123","entities":{"light.demo":{"state":"on"},"input_text.demo":{"state":"synthetic-private"}}},"scene.demo")
+        self.assertEqual(result["projection_coverage"]["omitted_fields"],1)
+        self.assertEqual(result["result"]["entities"],{"light.demo":{"state":"on"}})
+        self.assertNotIn("synthetic-private",json.dumps(result))
