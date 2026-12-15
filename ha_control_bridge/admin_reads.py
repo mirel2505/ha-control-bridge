@@ -287,19 +287,22 @@ def catalog_snapshot(ws,read):
         if not isinstance(value,list) or len(value)>4000 or any(not isinstance(row,dict) for row in value):
             raise BridgeError("CATALOG_SNAPSHOT_UNVERIFIED")
         return value
-    def indexed(value,key,pattern=IDENTIFIER):
+    coverage={}
+    def indexed(value,key,source,pattern=IDENTIFIER):
         out={}
-        for row in rows(value):
+        data=rows(value)
+        for row in data:
             v=row.get(key)
             if not isinstance(v,str) or not v:raise BridgeError("CATALOG_SNAPSHOT_UNVERIFIED")
             if not identifier(v,pattern):continue
             if v in out:raise BridgeError("CATALOG_SNAPSHOT_UNVERIFIED")
             out[v]=row
+        coverage[source]={"observed":len(data),"accepted":len(out),"omitted":len(data)-len(out)}
         return out
-    registry=indexed(ws(ADMIN_COMMANDS["entities"],{}),"entity_id",ALL_ENTITY)
-    runtime=indexed(read("states"),"entity_id",ALL_ENTITY)
-    devices=indexed(ws(ADMIN_COMMANDS["devices"],{}),"id")
-    entries=indexed(ws(ADMIN_COMMANDS["integrations"],{}),"entry_id")
+    registry=indexed(ws(ADMIN_COMMANDS["entities"],{}),"entity_id","registry_entities",ALL_ENTITY)
+    runtime=indexed(read("states"),"entity_id","runtime_entities",ALL_ENTITY)
+    devices=indexed(ws(ADMIN_COMMANDS["devices"],{}),"id","devices")
+    entries=indexed(ws(ADMIN_COMMANDS["integrations"],{}),"entry_id","integration_entries")
     config=read("config")
     if not isinstance(config,dict) or not isinstance(config.get("components"),list) or len(config["components"])>5000 or any(not isinstance(x,str) for x in config["components"]):
         raise BridgeError("CATALOG_SNAPSHOT_UNVERIFIED")
@@ -325,9 +328,14 @@ def catalog_snapshot(ws,read):
         add("devices",id,id,row.get("name_by_user") or row.get("name"),projection(row,tuple(k for k in REGISTRIES["devices"] if k not in ("id","name","name_by_user"))))
     for id,row in sorted(entries.items()):
         add("integrations",["entry",id],id,row.get("title"),projection(row,tuple(k for k in REGISTRIES["integrations"] if k not in ("entry_id","title"))))
-    for component in sorted(set(config["components"])):
-        if identifier(component):add("integrations",["component",component],component,component,{"kind":"loaded_component"})
-    return {"dataset":"catalog_snapshot","items":result,"filtered":True,"scope":"filtered_metadata_only","automation_configs_included":False}
+    components=set(config["components"])
+    accepted=0
+    for component in sorted(components):
+        if identifier(component):
+            add("integrations",["component",component],component,component,{"kind":"loaded_component"})
+            accepted+=1
+    coverage["loaded_components"]={"observed":len(components),"accepted":accepted,"omitted":len(components)-accepted}
+    return {"dataset":"catalog_snapshot","items":result,"filtered":True,"scope":"filtered_metadata_only","automation_configs_included":False,"identity_coverage":{"sources":coverage,"effective_complete":False}}
 
 ERROR_STATES=frozenset(("setup_error","migration_error","setup_retry","failed_unload"))
 ENTRY_STATES=ERROR_STATES|{"loaded","not_loaded","setup_in_progress","unload_in_progress"}
