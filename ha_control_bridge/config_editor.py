@@ -87,12 +87,13 @@ def number(v):
     return type(v) in (float,int) and math.isfinite(v) and abs(v)<=1e12
 
 def duration(v):
-    if isinstance(v,str) and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d",v) and v!="00:00:00":return
+    # Literal durations only; retain the existing positive 24-hour bound.
+    if isinstance(v,str) and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?",v) and any(c!="0" and c!=":" for c in v):return
     if number(v) and v==int(v) and 0<v<=86400:return
-    if isinstance(v,dict) and v and set(v)<={"hours","minutes","seconds"}:
-        limits={"hours":24,"minutes":59,"seconds":59}
-        factors={"hours":3600,"minutes":60,"seconds":1}
-        if all(type(x) is int and 0<=x<=limits[k] for k,x in v.items()) and 0<sum(factors[k]*x for k,x in v.items())<=86400:return
+    if isinstance(v,dict) and v:
+        limits={"days":1,"hours":24,"minutes":59,"seconds":59,"milliseconds":999}
+        factors={"days":86400000,"hours":3600000,"minutes":60000,"seconds":1000,"milliseconds":1}
+        if set(v)<=set(limits) and all(type(x) is int and 0<=x<=limits[k] for k,x in v.items()) and 0<sum(factors[k]*x for k,x in v.items())<=86400000:return
     invalid()
 
 def step_metadata(v,fields):
@@ -125,6 +126,19 @@ def action(v,depth=0):
         keys(v,("delay","alias"),("delay",))
         duration(v["delay"])
         if "alias" in v and not text(v["alias"]):invalid()
+        return
+    if "wait_for_trigger" in v or "wait_template" in v:
+        # Reuse the already validated trigger/predicate subset. No indefinite
+        # wait, arbitrary template, additional service or new execution route.
+        k="wait_for_trigger" if "wait_for_trigger" in v else "wait_template"
+        keys(v,(k,"timeout","continue_on_timeout","alias"),(k,"timeout"))
+        duration(v["timeout"])
+        if "continue_on_timeout" in v and type(v["continue_on_timeout"]) is not bool:invalid()
+        if "alias" in v and not text(v["alias"]):invalid()
+        if k=="wait_for_trigger":
+            if not isinstance(v[k],list) or not 1<=len(v[k])<=10:invalid()
+            array(v[k],lambda x:clause(x,"trigger",depth+1),1)
+        elif not predicate(v[k]):invalid()
         return
     if "choose" in v:
         keys(v,("choose","default","alias"),("choose",))
