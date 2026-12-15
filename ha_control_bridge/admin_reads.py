@@ -41,7 +41,7 @@ HELPER_FIELDS=("id","name","icon","min","max","step","mode","unit_of_measurement
 ENERGY_FIELDS=frozenset(("energy_sources","device_consumption","device_consumption_water","type","name","flow_from","flow_to","stat_energy_from","stat_energy_to","stat_cost","stat_compensation","stat_consumption","stat_rate","entity_energy_price","entity_energy_price_from","entity_energy_price_to","number_energy_price","number_energy_price_from","number_energy_price_to","cost_adjustment_day","config_entry_solar_forecast","included_in_stat"))
 CONFIG_FIELDS=frozenset(("id","alias","mode","max","max_exceeded","initial_state","trigger","triggers","condition","conditions","action","actions","sequence","platform","entity_id","device_id","domain","type","event_type","from","to","not_from","not_to","above","below","attribute","match","continue_on_error","for","hours","minutes","seconds","at","before","after","weekday","enabled","service","target","data","value","temperature","hvac_mode","brightness","percentage","option","state","delay","days","milliseconds","timeout","continue_on_timeout","wait_for_trigger","stop","error","choose","default","if","then","else","parallel","repeat","count","while","until","name","entities"))
 CONFIG_ID=re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,149}\Z")
-DATASETS=tuple(REGISTRIES)+tuple(k for k in SUPERVISOR if k!="apps")+("dashboard_config","helpers","helper_configs","energy","automation_config","script_config","scene_config","catalog_snapshot","trace_list","trace_detail","system_health","config_flows","integration_catalog","blueprint_detail","todo_items","local_clock","registry_search","live_context","action_search","supervisor_log_sample","marketplace_repositories","app_store","supervisor_access","health_audit","entity_dependencies","dashboard_references","maintenance_audit")
+DATASETS=tuple(REGISTRIES)+tuple(k for k in SUPERVISOR if k!="apps")+("dashboard_config","dashboard_resources","helpers","helper_configs","energy","automation_config","script_config","scene_config","catalog_snapshot","trace_list","trace_detail","system_health","config_flows","integration_catalog","blueprint_detail","todo_items","local_clock","registry_search","live_context","action_search","supervisor_log_sample","marketplace_repositories","app_store","supervisor_access","health_audit","entity_dependencies","dashboard_references","maintenance_audit")
 DASH_ID=re.compile(r"[a-z0-9_-]{1,80}\Z")
 IDENTIFIER=re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,179}\Z")
 
@@ -540,6 +540,37 @@ def catalog_revision(args,items):
     if expected is not None and revision!=expected:raise BridgeError("CATALOG_CHANGED")
     return revision
 
+def dashboard_resource_catalog(args,ws):
+    """List only registered resource metadata; never fetch or return resource URLs."""
+    offset,limit=page(args,("dataset","catalog_sha256"))
+    if "catalog_sha256" in args and (not isinstance(args["catalog_sha256"],str) or not re.fullmatch(r"[a-f0-9]{64}",args["catalog_sha256"])):
+        raise BridgeError("INVALID_ARGUMENTS")
+    data=ws(ADMIN_COMMANDS["dashboard_resources"],{})
+    if not isinstance(data,list) or len(data)>2000:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    groups={}
+    for row in data:
+        if not isinstance(row,dict) or not isinstance(row.get("url"),str) or not row["url"] or len(row["url"])>262144:
+            raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        url=row["url"]
+        kind=row.get("type")
+        if not isinstance(kind,str) or not kind:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        kind=kind if kind in ("module","css","js","html") else "other"
+        origin="other";package=None
+        if url.startswith("/hacsfiles/"):
+            origin="hacsfiles"
+            match=re.match(r"^/hacsfiles/([a-zA-Z0-9][a-zA-Z0-9_-]{0,34})/[a-zA-Z0-9_-]",url)
+            if match and safe_text(match[1])==match[1]:package=match[1]
+        elif url.startswith("/local/"):origin="local"
+        elif url.lower().startswith(("https://","http://","//")):origin="external"
+        elif url.lower().startswith("data:"):origin="inline"
+        key=(origin,package or "",kind)
+        groups[key]=groups.get(key,0)+1
+    items=[{"origin":origin,"package":package or None,"resource_type":kind,"resource_count":count}
+           for (origin,package,kind),count in sorted(groups.items())]
+    return {"dataset":"dashboard_resources",**paginate(items,offset,limit),"filtered":True,
+            "scope":"registered_resource_metadata","catalog_sha256":catalog_revision(args,items),
+            "frontend_load_verified":False}
+
 def integration_catalog(args,ws):
     offset,limit=page(args,("dataset","query","category","catalog_sha256"))
     if "catalog_sha256" in args and (not isinstance(args["catalog_sha256"],str) or not re.fullmatch(r"[a-f0-9]{64}",args["catalog_sha256"])):
@@ -826,6 +857,7 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if dataset=="blueprint_detail":return blueprint_detail(args,ws)
     if dataset=="config_flows":return config_flows(args,ws)
     if dataset=="integration_catalog":return integration_catalog(args,ws)
+    if dataset=="dashboard_resources":return dashboard_resource_catalog(args,ws)
     if dataset=="todo_items":return todo_items(args,ws,read)
     if dataset=="local_clock":return local_clock(args,read)
     if dataset=="system_health":
