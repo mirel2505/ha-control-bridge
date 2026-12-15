@@ -532,8 +532,18 @@ def config_flows(args,ws):
     rows.sort(key=lambda r:(r["domain"],r["source"],r.get("step_id","")))
     return {"dataset":"config_flows",**paginate(rows,offset,limit),"filtered":True,"scope":"discovery_metadata_only"}
 
+def catalog_revision(args,items):
+    expected=args.get("catalog_sha256")
+    if "catalog_sha256" in args and (not isinstance(expected,str) or not re.fullmatch(r"[a-f0-9]{64}",expected)):
+        raise BridgeError("INVALID_ARGUMENTS")
+    revision=schema_digest(items)
+    if expected is not None and revision!=expected:raise BridgeError("CATALOG_CHANGED")
+    return revision
+
 def integration_catalog(args,ws):
-    offset,limit=page(args,("dataset","query","category"))
+    offset,limit=page(args,("dataset","query","category","catalog_sha256"))
+    if "catalog_sha256" in args and (not isinstance(args["catalog_sha256"],str) or not re.fullmatch(r"[a-f0-9]{64}",args["catalog_sha256"])):
+        raise BridgeError("INVALID_ARGUMENTS")
     query,category=args.get("query",""),args.get("category")
     if not isinstance(query,str) or len(query)>100 or SECRET.search(query) or ("category" in args and not safe_identifier(category,DOMAIN)) or not query.strip() and not category:raise BridgeError("INVALID_ARGUMENTS")
     data=ws(ADMIN_COMMANDS["integration_catalog"],{})
@@ -573,7 +583,7 @@ def integration_catalog(args,ws):
         if brand and brand!=REDACTED:item["brand"]=brand
         matches[domain]=(rank,name.casefold(),domain,item)
     result=[r[3] for r in sorted(matches.values(),key=lambda x:x[:3])]
-    return {"dataset":"integration_catalog",**paginate(result,offset,limit),"filtered":True,"scope":"config_flow_catalog_untranslated"}
+    return {"dataset":"integration_catalog",**paginate(result,offset,limit),"filtered":True,"scope":"config_flow_catalog_untranslated","catalog_sha256":catalog_revision(args,result)}
 
 def todo_items(args,ws,read):
     offset,limit=page(args,("dataset","entity_id","status"))
@@ -826,12 +836,14 @@ def admin_read(settings,args,ws=local_ws,read=request):
         if set(args)!={"dataset"}:raise BridgeError("INVALID_ARGUMENTS")
         return catalog_snapshot(ws,read)
     extra={"dashboard_config":("dashboard",),"helper_configs":("helper_type",),"automation_config":("entity_id","config_id"),"script_config":("entity_id","config_id"),"scene_config":("entity_id",)}
-    extra.update({"integrations":("domains","status"),"repairs":("domains","severity","include_ignored"),"statistics_metadata":("query","unit_class","statistic_type"),"blueprints":("domain",),"system_log":("level","logger","include_traceback")})
+    extra.update({"integrations":("domains","status","catalog_sha256"),"repairs":("domains","severity","include_ignored"),"statistics_metadata":("query","unit_class","statistic_type"),"blueprints":("domain",),"system_log":("level","logger","include_traceback")})
     if dataset in DETAIL_DATASETS:extra[dataset]=("registry_id",)
     offset,limit=page(args,("dataset",*extra.get(dataset,())))
     if dataset=="system_log":return system_log(args,ws,offset,limit)
     if dataset in {"repairs","statistics_metadata","blueprints"}:return diagnostics_list(dataset,args,ws,offset,limit)
     domains=domain_filter(args) if dataset=="integrations" else None
+    if dataset=="integrations" and "catalog_sha256" in args and (not isinstance(args["catalog_sha256"],str) or not re.fullmatch(r"[a-f0-9]{64}",args["catalog_sha256"])):
+        raise BridgeError("INVALID_ARGUMENTS")
     status=args.get("status")
     if dataset=="integrations" and "status" in args and status not in ("loaded","error","not_loaded"):raise BridgeError("INVALID_ARGUMENTS")
     lookup=args.get("registry_id")
@@ -950,6 +962,10 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if lookup is not None:
         if len(safe)!=1:raise BridgeError("REGISTRY_ID_UNVERIFIED")
         return {"dataset":dataset,"registry_id":lookup,"result":safe[0],"filtered":True}
+    if dataset=="integrations":
+        safe.sort(key=lambda row:row["entry_id"])
+        if len({row["entry_id"] for row in safe})!=len(safe):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        return {"dataset":dataset,**paginate(safe,offset,limit),"filtered":True,"catalog_sha256":catalog_revision(args,safe)}
     if dataset in ("entities","dashboards"):
         # Hash the complete, sorted, filtered snapshot before slicing. No raw
         # registry metadata or secret values are included in the fingerprint.
