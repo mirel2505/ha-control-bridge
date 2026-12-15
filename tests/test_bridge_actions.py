@@ -12,9 +12,11 @@ class BridgeWriteTests(unittest.TestCase):
         self.plans=Plans(lambda:self.now)
         self.state={"entity_id":"number.demo","state":"5","attributes":{"min":0,"max":10,"step":1}}
         self.calls=0
+        self.services=[{"domain":"number","services":{"set_value":{}}}]
         self.settings=validate_settings({"remote_enabled":True,"remote_provider":"tailscale","remote_host":"demo.example.ts.net","remote_token":"z"*64,"remote_entities":["number.demo"],"remote_extended_read":True,"remote_read_scope":"selected","remote_writes_enabled":True,"remote_write_entities":["number.demo"]})
         self.args={"entity_id":"number.demo","service":"number.set_value","value":7}
     def read(self,path):
+        if path=="services":return self.services
         self.assertEqual(path,"states/number.demo")
         return self.state
     def write(self,op):
@@ -57,6 +59,14 @@ class BridgeWriteTests(unittest.TestCase):
         for args in ({**self.args,"service":"shell_command.demo"},{**self.args,"entity_id":"number.api_key"}):
             with self.assertRaisesRegex(BridgeError,"OPERATION_NOT_ALLOWED"):operation(settings,args,self.read)
 
+    def test_service_disappearance_blocks_preparation_and_approved_dispatch(self):
+        plan=self.prepare()
+        self.approve(plan)
+        self.services=[{"domain":"number","services":{}}]
+        with self.assertRaisesRegex(BridgeError,"SERVICE_NOT_ADVERTISED"):
+            self.plans.execute(self.settings,plan["id"],self.read,self.write)
+        self.assertEqual(self.calls,0)
+        with self.assertRaisesRegex(BridgeError,"SERVICE_NOT_ADVERTISED"):self.prepare()
     def test_exact_approval_and_single_execution(self):
         p=self.prepare()
         self.assertNotIn("nonce",p)
@@ -229,7 +239,7 @@ class SelectedApprovalTests(unittest.TestCase):
         self.settings={"writes_enabled":True,"write_scope":"approved","read_scope":"all","write_entities":[]}
     def add(self,entity="number.a",value=7):
         row={"entity_id":entity,"state":"5","attributes":{"min":0,"max":10,"step":1}}
-        return self.plans.prepare(self.settings,{"entity_id":entity,"service":"number.set_value","value":value},lambda path:row)
+        return self.plans.prepare(self.settings,{"entity_id":entity,"service":"number.set_value","value":value},lambda path:[{"domain":"number","services":{"set_value":{}}}] if path=="services" else row)
     def selection(self):
         return [r["id"]+":"+r["nonce"] for r in self.plans.local_pending() if r["stage"]=="pending"]
     def test_selected_only_and_fresh_nonces(self):
