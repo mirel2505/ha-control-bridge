@@ -58,7 +58,17 @@ def parent_path_valid(path):
         i+=2
     return True
 
+def grid_leaf_path(path):
+    # Existing direct cards in native sections; never infer plugin schemas.
+    return (isinstance(path,list) and len(path)==8 and path[::2]==["views","sections","cards","grid_options"]
+            and parent_path_valid(path[:6]) and path[-1] in ("columns","rows"))
+
+def nested_value(path,value):
+    if grid_leaf_path(path):return type(value) is int and 1<=value<=12
+    return visual_leaf_value(value)
+
 def nested_path(path):
+    if grid_leaf_path(path):return path[:6],path[6:]
     if not isinstance(path,list) or not 6<=len(path)<=15:return None
     for count in range(2,5):
         prefix,suffix=path[:-count],path[-count:]
@@ -330,7 +340,7 @@ def patch_request(op):
         if any(k[:len(old)]==old or old[:len(k)]==k for old in seen):fail()
         if "remove" in edit:
             if nested or edit["remove"] is not True or "expected_sha256" not in v or "result_sha256" not in v:fail()
-        elif not (visual_leaf_value(edit["value"]) if nested else value_valid(path[-1],edit["value"])):fail()
+        elif not (nested_value(path,edit["value"]) if nested else value_valid(path[-1],edit["value"])):fail()
         seen.add(k)
     return v
 
@@ -397,11 +407,16 @@ def node(raw,path):
     if nested is not None:
         prefix,suffix=nested
         current=parent_node(raw,prefix)
-        if not custom_kind(current.get("type")):fail("DASHBOARD_FIELD_UNSUPPORTED")
+        if grid_leaf_path(path):
+            view=parent_node(raw,prefix[:2])
+            section=parent_node(raw,prefix[:4])
+            card_type=current.get("type")
+            if view.get("type")!="sections" or section.get("type")!="grid" or not isinstance(card_type,str) or not re.fullmatch(r"(?:custom:)?[a-z][a-z0-9_-]{0,99}",card_type) or SECRET.search(card_type):fail("DASHBOARD_FIELD_UNSUPPORTED")
+        elif not custom_kind(current.get("type")):fail("DASHBOARD_FIELD_UNSUPPORTED")
         for key in suffix[:-1]:
             if not isinstance(current,dict) or not isinstance(current.get(key),dict):fail("DASHBOARD_FIELD_UNSUPPORTED")
             current=current[key]
-        if suffix[-1] not in current or not visual_leaf_value(current[suffix[-1]]):fail("DASHBOARD_FIELD_UNSUPPORTED")
+        if suffix[-1] not in current or not nested_value(path,current[suffix[-1]]):fail("DASHBOARD_FIELD_UNSUPPORTED")
         return current
     current=parent_node(raw,path[:-1])
     field=path[-1];card=current.get("type")
@@ -444,8 +459,8 @@ def patch_candidates(raw):
             current=node(raw,path)
             field=path[-1]
             if field not in current:return
-            if kind=="visual_leaf":
-                if not visual_leaf_value(current[field]):return
+            if kind in ("visual_leaf","grid_leaf"):
+                if not nested_value(path,current[field]):return
             elif not value_valid(field,current[field]):return
             if kind!="visual_leaf" and field in DISPLAY_FIELDS and not display_consistent(current,{field}):return
         except BridgeError:return
@@ -459,6 +474,9 @@ def patch_candidates(raw):
         visited+=1
         for field in sorted(FIELDS):
             if field in card:add(path+[field],"typed_field")
+        for field in ("columns","rows"):
+            candidate=path+["grid_options",field]
+            if grid_leaf_path(candidate):add(candidate,"grid_leaf")
         if custom_kind(card.get("type")):
             # Traverse only existing bounded presentation maps, not opaque
             # custom configuration or arrays.
@@ -543,7 +561,7 @@ def prior_and_desired(op,raw):
         field=path[-1];original=node(raw,path);nested=nested_path(path) is not None
         if not nested and field in DISPLAY_FIELDS:touched.setdefault(tuple(path[:-1]),set()).add(field)
         present=field in original
-        if nested and not present or present and not (visual_leaf_value(original[field]) if nested else value_valid(field,original[field])):fail("DASHBOARD_FIELD_UNSUPPORTED")
+        if nested and not present or present and not (nested_value(path,original[field]) if nested else value_valid(field,original[field])):fail("DASHBOARD_FIELD_UNSUPPORTED")
         if (nested or field not in FIELDS) and present and "value" in edit and type(original[field]) is not type(edit["value"]):fail("DASHBOARD_FIELD_UNSUPPORTED")
         prior["values"].append({"path":path,"present":present,**({"value":original[field]} if present else {})})
         if "remove" in edit:
