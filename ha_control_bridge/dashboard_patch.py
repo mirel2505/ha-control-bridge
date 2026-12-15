@@ -429,6 +429,68 @@ def array_at(raw,path):
     if not all(isinstance(item,dict) for item in items):fail("DASHBOARD_FIELD_UNSUPPORTED")
     return items
 
+def patch_candidates(raw):
+    """Bounded read-only hints for existing validated fields, not an edit plan."""
+    items=[]
+    visited=0
+    truncated=False
+    def add(path,kind):
+        nonlocal truncated
+        if len(items)>=40:
+            truncated=True
+            return
+        try:
+            path_valid(path)
+            current=node(raw,path)
+            field=path[-1]
+            if field not in current:return
+            if kind=="visual_leaf":
+                if not visual_leaf_value(current[field]):return
+            elif not value_valid(field,current[field]):return
+            if kind!="visual_leaf" and field in DISPLAY_FIELDS and not display_consistent(current,{field}):return
+        except BridgeError:return
+        items.append({"path":path,"kind":kind})
+    def walk(card,path):
+        nonlocal visited,truncated
+        if not isinstance(card,dict):return
+        if visited>=200 or len(path)>14 or len(items)>=40:
+            truncated=True
+            return
+        visited+=1
+        for field in sorted(FIELDS):
+            if field in card:add(path+[field],"typed_field")
+        if custom_kind(card.get("type")):
+            # Traverse only existing bounded presentation maps, not opaque
+            # custom configuration or arrays.
+            from visual_data import LEAF_ROOTS, visual_partial
+            for field in sorted(card):
+                if field not in FIELDS and visual_field(field):
+                    add(path+[field],"visual_field")
+                    if field in LEAF_ROOTS:
+                        partial=visual_partial(card[field])
+                        def leaves(value,parts):
+                            if isinstance(value,dict):
+                                for key in sorted(value):leaves(value[key],parts+[key])
+                            elif visual_leaf_value(value):add(path+parts,"visual_leaf")
+                        if partial is not None:leaves(partial,[field])
+        if len(path)>=2 and (path[-2]=="cards" or path[-1]=="card"):
+            try:content=popup_content(card)
+            except BridgeError:content=None
+            if content is not None:walk(content,path+["popup"])
+        child=single_child_card(card)
+        if child is not None:walk(child,path+["card"])
+        for key in (("views",) if not path else ("cards","sections","badges")):
+            children=card.get(key)
+            if isinstance(children,list):
+                if len(children)>1000:truncated=True
+                for i,child in enumerate(children[:1000]):
+                    if visited>=200 or len(items)>=40:
+                        truncated=True
+                        break
+                    walk(child,path+[key,i])
+    walk(raw,[])
+    return {"scope":"validated_existing_dashboard_fields","items":items,"truncated":truncated}
+
 def prior_and_desired(op,raw):
     prior={"sha256":digest(raw),"values":[]}
     request=patch_request(op)
