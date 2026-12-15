@@ -90,21 +90,21 @@ def projection(row,fields):
         else:result[key]=scalar(v)
     return result
 
-def dashboard_projection(value,depth=0,budget=None):
+def dashboard_projection(value,depth=0,budget=None,coverage=None):
     if budget is None:budget=[6000]
     budget[0]-=1
     if budget[0]<0 or depth>18:raise BridgeError("RESPONSE_TOO_LARGE")
     if isinstance(value,list):
         if len(value)>1000:raise BridgeError("RESPONSE_TOO_LARGE")
-        return [dashboard_projection(v,depth+1,budget) for v in value]
+        return [dashboard_projection(v,depth+1,budget,coverage) for v in value]
     if isinstance(value,dict):
-        result={k:dashboard_projection(v,depth+1,budget) for k,v in value.items() if k in DASH_FIELDS}
+        result={k:dashboard_projection(v,depth+1,budget,coverage) for k,v in value.items() if k in DASH_FIELDS}
         # Only the exact read-only card action is disclosed. Never expose
         # service data, navigation paths or custom event payloads.
         from dashboard_patch import safe_tap,safe_card_mod,DISPLAY_FIELDS,FIELDS,display_value,single_child_card
         from visual_data import visual_field,visual_value,custom_kind,LEAF_ROOTS,visual_partial
         child=single_child_card(value)
-        if child is not None:result["card"]=dashboard_projection(child,depth+1,budget)
+        if child is not None:result["card"]=dashboard_projection(child,depth+1,budget,coverage)
         kind=value.get("type")
         if isinstance(kind,str):
             for field,kinds in DISPLAY_FIELDS.items():
@@ -114,6 +114,7 @@ def dashboard_projection(value,depth=0,budget=None):
                     if budget[0]<0 or depth+(2 if isinstance(value[field],dict) else 1)>18:raise BridgeError("RESPONSE_TOO_LARGE")
                     result[field]=value[field]
         if custom_kind(kind):
+            if coverage is not None:coverage["custom_card_nodes"]+=1
             for field,option in value.items():
                 if field in result or not visual_field(field):continue
                 if field in DISPLAY_FIELDS:
@@ -123,6 +124,7 @@ def dashboard_projection(value,depth=0,budget=None):
                     if field not in LEAF_ROOTS:continue
                     option=visual_partial(option)
                     if option is None:continue
+                    if coverage is not None:coverage["partial_visual_fields"]+=1
                 # The shared grammar bounds the complete or filtered subtree to 48 nodes.
                 budget[0]-=48
                 if budget[0]<0 or depth+4>18:raise BridgeError("RESPONSE_TOO_LARGE")
@@ -135,8 +137,12 @@ def dashboard_projection(value,depth=0,budget=None):
             budget[0]-=2
             if budget[0]<0 or depth+2>18:raise BridgeError("RESPONSE_TOO_LARGE")
             result["card_mod"]={"style":value["card_mod"]["style"]}
+        if coverage is not None:
+            coverage["omitted_fields"]+=sum(k not in result for k in value)
         return result
-    return scalar(value)
+    projected=scalar(value)
+    if coverage is not None and projected==REDACTED:coverage["filtered_markers"]+=1
+    return projected
 
 def dashboard_popup_layouts(raw):
     """Bounded discovery of only the typed popup syntax the patch adapter knows."""
@@ -963,7 +969,10 @@ def admin_read(settings,args,ws=local_ws,read=request):
         data=ws(ADMIN_COMMANDS[dataset],{"url_path":dashboard})
         if not isinstance(data,dict) or not isinstance(data.get("views"),list):
             raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-        result={"dataset":dataset,"dashboard":dashboard,"result":dashboard_projection(data),"filtered":True}
+        coverage={"scope":"dashboard_filter_pass","omitted_fields":0,"filtered_markers":0,"partial_visual_fields":0,"custom_card_nodes":0,"configuration_complete":False,"frontend_load_verified":False,"custom_schema_verified":False}
+        projected=dashboard_projection(data,coverage=coverage)
+        if coverage["omitted_fields"]>1000000:raise BridgeError("RESPONSE_TOO_LARGE")
+        result={"dataset":dataset,"dashboard":dashboard,"result":projected,"filtered":True,"projection_coverage":coverage}
         # Fingerprint of the full unfiltered configuration, not the projection.
         # This is read evidence only; Storage eligibility is checked by the
         # exact mutation adapter. Preserve legacy reads if hashing is unavailable.
