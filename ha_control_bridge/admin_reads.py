@@ -856,10 +856,22 @@ def action_fields(fields):
 def schema_digest(value):
     return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False).encode()).hexdigest()
 
+def target_summary(target):
+    """Describe entity-filter metadata only, not resolved targets or permissions."""
+    summary={"entity_filter_status":"not_advertised","other_constraints_present":any(k!="entity" for k in target),"native_schema_complete":False}
+    if "entity" in target:
+        try:filters=entity_filter_summary({"filter":target["entity"]})
+        except ValueError:summary["entity_filter_status"]="unverified"
+        else:
+            summary["entity_filter_status"]="projected"
+            summary["entity_filter_summary"]=filters
+    return summary
+
 def action_schema(meta):
     if not isinstance(meta,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
     params,omitted=action_fields(meta.get("fields",{}))
     schema={"fields":params,"has_target":isinstance(meta.get("target"),dict),"field_listing_complete":omitted==0,"omitted_field_entries":omitted,"fields_advertised":"fields" in meta}
+    if schema["has_target"]:schema["target_summary"]=target_summary(meta["target"])
     return {**schema,"native_schema_sha256":schema_digest(schema)}
 
 def action_search(args,read):
