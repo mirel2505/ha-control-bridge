@@ -373,3 +373,43 @@ class NativePatchCandidateTests(unittest.TestCase):
         self.assertEqual(len(result["items"]),40)
         raw={"sequence":[{"if":[{"condition":"state","entity_id":"binary_sensor.demo","state":"on"}],"then":[{"delay":2},{"variables":{"opaque":"fixture"}}]}]}
         self.assertEqual(c.patch_candidates("script",raw)["items"],[])
+
+
+class NativeTriggerTimingPatchTests(NativePartialPatchTests):
+    def timing_fixture(self):
+        raw=self.fixture()
+        raw["triggers"]=[{"trigger":"state","entity_id":"binary_sensor.demo","to":"on","for":5},
+                         {"platform":"time_pattern","hours":"*","minutes":"/5","seconds":0},
+                         {"trigger":"numeric_state","entity_id":"sensor.demo","above":1,"for":10}]
+        return raw
+    def test_existing_timing_leaves_preserve_opaque_siblings_and_restore(self):
+        import copy
+        raw=self.timing_fixture()
+        edits=[{"path":["triggers",0,"for"],"value":{"seconds":20}},
+               {"path":["triggers",1,"minutes"],"value":"/10"},
+               {"path":["triggers",1,"seconds"],"value":30},
+               {"path":["triggers",2,"for"],"value":"00:01:00"}]
+        prior,wanted=c.patch_prior_and_desired(self.op(raw,edits),raw)
+        expected=copy.deepcopy(raw)
+        expected["triggers"][0]["for"]={"seconds":20}
+        expected["triggers"][1].update(minutes="/10",seconds=30)
+        expected["triggers"][2]["for"]="00:01:00"
+        self.assertEqual(wanted,expected)
+        self.assertEqual(c.patch_prior_and_desired(self.op(wanted,prior["values"],prior["sha256"]),wanted)[1],raw)
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):c.patch_prior_and_desired(self.op(raw,edits),wanted)
+        self.assertEqual(c.patch_candidates("automation",raw)["items"][-5:],[
+            {"path":["triggers",0,"for"],"kind":"trigger_duration"},
+            {"path":["triggers",1,"hours"],"kind":"time_pattern"},
+            {"path":["triggers",1,"minutes"],"kind":"time_pattern"},
+            {"path":["triggers",1,"seconds"],"kind":"time_pattern"},
+            {"path":["triggers",2,"for"],"kind":"trigger_duration"}])
+    def test_invalid_timing_and_wrong_trigger_rejected(self):
+        raw=self.timing_fixture()
+        for i,leaf,value in ((0,"for",0),(0,"for","{{ now() }}"),(0,"seconds",1),
+                             (1,"minutes","/1"),(1,"seconds","*"),(1,"hours",24),(1,"for",5),
+                             (2,"for",{"days":1,"seconds":1})):
+            with self.subTest(index=i,leaf=leaf,value=value):
+                with self.assertRaises(BridgeError):
+                    c.patch_prior_and_desired(self.op(raw,[{"path":["triggers",i,leaf],"value":value}]),raw)
+        raw["triggers"][1]={"trigger":"time_pattern","seconds":0}
+        self.assertFalse(any(row["path"][:2]==["triggers",1] for row in c.patch_candidates("automation",raw)["items"]))
