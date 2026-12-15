@@ -204,7 +204,11 @@ def entity_configuration(dataset,entity,ws,read):
     # The registry unique ID is the configuration key, not the current
     # entity slug. In particular, renamed scripts must not use a guessed key.
     platform="homeassistant" if domain=="scene" else domain
-    if not isinstance(entry,dict) or entry.get("entity_id")!=entity or entry.get("platform")!=platform:
+    if not isinstance(entry,dict) or entry.get("entity_id")!=entity:
+        raise BridgeError("CONFIG_ID_UNVERIFIED")
+    actual_platform=entry.get("platform")
+    if actual_platform!=platform:
+        if safe_identifier(actual_platform,DOMAIN):raise BridgeError("CONFIG_PROVIDER_UNSUPPORTED")
         raise BridgeError("CONFIG_ID_UNVERIFIED")
     identifier=entry.get("unique_id")
     if not isinstance(identifier,str) or not CONFIG_ID.fullmatch(identifier) or SECRET.search(identifier):
