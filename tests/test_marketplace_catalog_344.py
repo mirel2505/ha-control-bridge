@@ -66,11 +66,33 @@ class MarketplaceCatalogTests(unittest.TestCase):
                     {k:v for k,v in {**row,"id":"130"}.items() if k!="domain"},
                     {**row,"id":"131","domain":""}]
         ws=Mock(return_value=[row,*candidates])
-        rows,summary=marketplace_catalog(ws,with_summary=True,with_diagnostics=True,with_unresolved=True)
+        rows,summary=marketplace_catalog(ws,with_summary=True,with_diagnostics=True,with_metadata_only=True)
         strict,legacy=marketplace_catalog(ws,with_summary=True,with_diagnostics=True)
         self.assertEqual(rows,strict)
-        self.assertEqual(summary.pop("unresolved_domain_rows"),[{"id":"124","full_name":"demo/integration","domain":None,"action_eligible":False}])
+        self.assertEqual(summary.pop("metadata_only_rows"),[{"id":"124","full_name":"demo/integration","domain":None,"metadata_status":"domain_unresolved","action_eligible":False}])
         self.assertEqual(summary,legacy)
         for candidate in candidates:
+            with self.assertRaisesRegex(BridgeError,"MARKETPLACE_REPOSITORY_UNVERIFIED"):
+                marketplace_state(candidate["id"],ws)
+
+    def test_native_commit_references_and_placeholder_identity_stay_read_only(self):
+        row={"id":"123","full_name":"demo/integration","domain":"demo","category":"integration","installed":False,"can_install":True,"custom":False,"installed_version":"","available_version":"1.0"}
+        commit="a"*40
+        cases=[{**row,"id":"124","available_version":commit},
+               {**row,"id":"125","installed":True,"installed_version":commit},
+               {**row,"id":"126","available_version":commit,"domain":None},
+               {**row,"id":"127","available_version":"x"*40},
+               {**row,"id":"128","available_version":commit,"installed_version":None},
+               {**row,"id":"129","available_version":commit,"domain":"ha_control"},
+               {**row,"id":"0"}]
+        ws=Mock(return_value=[row,*cases])
+        rows,summary=marketplace_catalog(ws,with_summary=True,with_diagnostics=True,with_metadata_only=True)
+        self.assertEqual([x["id"] for x in rows],["123"])
+        partial=summary["metadata_only_rows"]
+        self.assertEqual([(x["id"],x["metadata_status"]) for x in partial],[("124","commit_reference"),("125","commit_reference"),("126","domain_unresolved")])
+        self.assertTrue(all(x["action_eligible"] is False for x in partial))
+        self.assertNotIn(commit,str(partial))
+        self.assertEqual(summary["omitted"]["unsupported_identity"],1)
+        for candidate in cases:
             with self.assertRaisesRegex(BridgeError,"MARKETPLACE_REPOSITORY_UNVERIFIED"):
                 marketplace_state(candidate["id"],ws)
