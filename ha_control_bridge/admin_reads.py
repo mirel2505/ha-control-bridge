@@ -779,6 +779,18 @@ def action_selector(info):
             if key not in config:continue
             if type(config[key]) is not bool:return {"selector_status":"unverified"}
             constraints[key]=config[key]
+    # Only fixed UI shape metadata, never raw choice values, labels, defaults,
+    # text input types, filters, or arbitrary selector configuration.
+    modes={"number":("box","slider"),"select":("list","dropdown","box"),"duration":("positive","signed","offset")}
+    if kind in modes and "mode" in config:
+        if not isinstance(config["mode"],str) or config["mode"] not in modes[kind]:
+            return {"selector_status":"unverified"}
+        constraints["mode"]=config["mode"]
+    flags={"text":("multiline","multiple"),"duration":("enable_day","enable_second","enable_millisecond")}
+    for key in flags.get(kind,()):
+        if key in config:
+            if type(config[key]) is not bool:return {"selector_status":"unverified"}
+            constraints[key]=config[key]
     return {"selector_status":"projected","selector_type":kind,"selector_constraints":constraints}
 
 def action_fields(fields):
