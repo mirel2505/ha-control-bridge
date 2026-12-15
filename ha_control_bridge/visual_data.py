@@ -74,6 +74,13 @@ def visual_inner(k):
 def visual_leaf_path(path):
     return isinstance(path,list) and 2<=len(path)<=4 and isinstance(path[0],str) and path[0] in LEAF_ROOTS and all(visual_inner(k) for k in path[1:])
 
+# Dashboard-only additional presentation maps. Keep YAML path grammar unchanged.
+DASHBOARD_LEAF_ROOTS=LEAF_ROOTS|frozenset(("axis_options","legend_options","border_options","spacing_options","alignment_options","margin_options","padding_options","color_options"))
+def dashboard_visual_leaf_root(key):
+    return isinstance(key,str) and key in DASHBOARD_LEAF_ROOTS and visual_field(key)
+def dashboard_visual_leaf_path(path):
+    return isinstance(path,list) and 2<=len(path)<=4 and dashboard_visual_leaf_root(path[0]) and all(visual_inner(k) for k in path[1:])
+
 def visual_leaf_value(value):
     return type(value) in (bool,int,str) and visual_value(value)
 
