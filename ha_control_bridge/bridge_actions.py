@@ -154,6 +154,7 @@ class Plans:
                 and settings.get("core_reads") is True and config_editor.enabled(settings))
     def system_operation_enabled(self,settings,action):
         from operation_registry import CONFIG_ACTIONS, ACTIONS
+        if action=="native_config_patch":return self.configuration_action_enabled(settings)
         return isinstance(action,str) and action in ACTIONS and (
             self.system_enabled(settings) or
             (action in CONFIG_ACTIONS and self.configuration_action_enabled(settings)))
@@ -164,6 +165,7 @@ class Plans:
             if not self.configuration_action_enabled(settings):raise BridgeError("WRITE_DISABLED")
         elif not self.system_enabled(settings):raise BridgeError("WRITE_DISABLED")
         args=system_operations.parse(args)
+        if args["action"]=="native_config_patch" and not self.configuration_action_enabled(settings):raise BridgeError("WRITE_DISABLED")
         if configuration and args["action"] not in CONFIG_ACTIONS:raise BridgeError("OPERATION_NOT_ALLOWED")
         prior=system_operations.inspect(args)
         return self._save({"kind":"system",**args,"prior":prior})
