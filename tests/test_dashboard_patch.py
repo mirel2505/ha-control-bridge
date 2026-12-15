@@ -394,3 +394,47 @@ class NestedPresentationTests(unittest.TestCase):
         for edits in ([{"path":prefix+["width"],"value":12},{"path":prefix,"value":{"width":11}}],[{"path":prefix+["token"],"value":"none"}],[{"path":prefix+["width"],"value":{"width":10}}],[{"path":prefix+["values",0],"value":1}]):
             with self.assertRaises(BridgeError):p.patch_request({"configuration":json.dumps({"expected_sha256":"a"*64,"edits":edits})})
         with self.assertRaises(BridgeError):p.patch_request({"configuration":json.dumps({"edits":[{"path":prefix+["width"],"value":12}]})})
+
+
+class SingleChildWrapperTests(unittest.TestCase):
+    def fixture(self):
+        return {"views":[{"cards":[{"type":"conditional","conditions":[{"entity":"binary_sensor.demo","state":"on"}],"card":{"type":"custom:future-wrapper","opaque":{"private":"synthetic-private"},"card":{"type":"custom:future-card","title":"Old","display_options":{"font_size":12,"opaque":"synthetic-private"},"unknown":{"value":"synthetic-private"}}}}]}]}
+    def op(self,raw,path,value,hashed=True):
+        request={"edits":[{"path":path,"value":value}]}
+        if hashed:request["expected_sha256"]=p.digest(raw)
+        return {"action":"dashboard_patch","target":"dashboard-demo","configuration":json.dumps(request)}
+    def test_existing_typed_wrappers_preserve_opaque_configuration_and_inverse(self):
+        raw=self.fixture()
+        path=["views",0,"cards",0,"card","card","title"]
+        prior,wanted=p.prior_and_desired(self.op(raw,path,"New"),raw)
+        expected=copy.deepcopy(raw);expected["views"][0]["cards"][0]["card"]["card"]["title"]="New"
+        self.assertEqual(wanted,expected)
+        self.assertNotIn("synthetic-private",json.dumps(prior))
+        undo=self.op(wanted,path,"Old")
+        request=json.loads(undo["configuration"]);request["result_sha256"]=prior["sha256"];undo["configuration"]=json.dumps(request)
+        self.assertEqual(p.prior_and_desired(undo,wanted)[1],raw)
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):p.prior_and_desired(self.op(raw,path,"New"),wanted)
+        leaf=path[:-1]+["display_options","font_size"]
+        _,edited=p.prior_and_desired(self.op(raw,leaf,16),raw)
+        self.assertEqual(edited["views"][0]["cards"][0]["card"]["card"]["display_options"],{"font_size":16,"opaque":"synthetic-private"})
+    def test_wrapper_path_rejects_untyped_unhashed_structural_and_unsafe_edits(self):
+        raw=self.fixture()
+        path=["views",0,"cards",0,"card","card","title"]
+        with self.assertRaises(BridgeError):p.prior_and_desired(self.op(raw,path,"New",False),raw)
+        broken=copy.deepcopy(raw);broken["views"][0]["cards"][0]["type"]="tile"
+        with self.assertRaisesRegex(BridgeError,"DASHBOARD_PATH_UNVERIFIED"):p.prior_and_desired(self.op(broken,path,"New"),broken)
+        for invalid_path in (["views",0,"card","title"],path[:-1]+["token"],path[:-1]+["card"]):
+            with self.assertRaises(BridgeError):p.prior_and_desired(self.op(raw,invalid_path,"New"),raw)
+        self.assertFalse(p.array_path_valid(path[:-1]+["cards"]))
+    def test_wrapper_projection_and_popup_discovery(self):
+        from admin_reads import dashboard_projection,dashboard_popup_layouts
+        raw=self.fixture()
+        inner=raw["views"][0]["cards"][0]["card"]["card"]
+        inner["tap_action"]={"action":"fire-dom-event","browser_mod":{"service":"browser_mod.popup","data":{"content":{"type":"tile","entity":"sensor.demo"},"private":"synthetic-private"}}}
+        projected=dashboard_projection(raw)
+        self.assertEqual(projected["views"][0]["cards"][0]["card"]["card"]["title"],"Old")
+        self.assertNotIn("synthetic-private",json.dumps(projected))
+        result=dashboard_popup_layouts(raw)
+        self.assertEqual(result["items"][0]["path"],["views",0,"cards",0,"card","card","popup"])
+        self.assertEqual(result["items"][0]["content"]["type"],"tile")
+        self.assertNotIn("synthetic-private",json.dumps(result))
