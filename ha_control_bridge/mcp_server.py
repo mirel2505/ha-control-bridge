@@ -132,7 +132,7 @@ def definitions(settings=None):
             v=tool(name,description,props,required)
             v["annotations"]={"readOnlyHint":False,"destructiveHint":destructive}
             return v
-        base += [write_tool("bridge_prepare_change","Prepare an explicitly allowed operation for local owner approval",{"entity_id":{"type":"string"},"service":{"type":"string","enum":list(RULES)},"value":{"anyOf":[{"type":"number"},{"type":"string"}]}},("entity_id","service")),
+        base += [write_tool("bridge_prepare_change","Prepare an explicitly allowed operation for local owner approval",{"entity_id":{"type":"string"},"service":{"type":"string","enum":list(RULES)},"value":{"anyOf":[{"type":"number"},{"type":"string"},{"type":"boolean"}]}},("entity_id","service")),
                  tool("bridge_change_status","Read exact Bridge plan status",plan_id,("id",)),
                  write_tool("bridge_execute_change","Execute a locally approved exact plan once",plan_id,("id",),True)]
         if (settings.get("yaml_write_files") or managed_files.enabled(settings)) and not settings.get("yaml_raw_read_files"):

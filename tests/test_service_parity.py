@@ -28,7 +28,7 @@ CASES=[
 ]
 class ServiceParity(unittest.TestCase):
     def test_exact_approved_operations_and_readback(self):
-        self.assertEqual(len(RULES),31)
+        self.assertEqual(len(RULES),37)
         for service,initial,attrs,desired,observed_attr,data_key in CASES:
             with self.subTest(service=service):
                 entity=service.split(".")[0]+".demo"
@@ -129,5 +129,62 @@ class ServiceParity(unittest.TestCase):
                 with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):plans.execute(SETTINGS,p["id"],read,write)
                 self.assertEqual(plans.status(p["id"])["stage"],"uncertain")
                 write.assert_called_once()
+
+    def test_media_adapters_catalog_feature_value_and_readback(self):
+        cases=[
+            ("volume_set","volume_level",4,0.2,0.35,{"number":{"min":0,"max":1,"step":0.01}},[True,-1,1.1,0.123],{}),
+            ("volume_mute","is_volume_muted",8,True,False,{"boolean":None},[0,1,"false"],{}),
+            ("shuffle_set","shuffle",32768,False,True,{"boolean":None},[0,1,"true"],{}),
+            ("repeat_set","repeat",262144,"off","all",{"select":{"options":["off","all","one"]}},["invalid",True],{}),
+            ("select_source","source",2048,"HDMI 1","HDMI 2",{"state":{"attribute":"source"}},["unknown",True],{"source_list":["HDMI 1","HDMI 2"]}),
+            ("select_sound_mode","sound_mode",65536,"Music","Movie",{"state":{"attribute":"sound_mode"}},["unknown",True],{"sound_mode_list":["Music","Movie"]}),
+        ]
+        for name,kind,feature,prior,desired,selector,bad,extra in cases:
+            with self.subTest(service=name):
+                service="media_player."+name;entity="media_player.demo"
+                attrs={"supported_features":feature,kind:prior,**extra}
+                row={"entity_id":entity,"state":"playing","attributes":attrs}
+                catalog={"fields":{kind:{"required":True,"selector":selector}}}
+                read=lambda path:[{"domain":"media_player","services":{name:catalog}}] if path=="services" else row
+                args={"entity_id":entity,"service":service,"value":desired}
+                op=operation(SETTINGS,args,read)
+                self.assertEqual(op["prior"],prior)
+                self.assertEqual(op["data"],{"entity_id":entity,kind:desired})
+                for value in [None,*bad]:
+                    with self.assertRaises(BridgeError):operation(SETTINGS,{**args,"value":value},read)
+                for state in ("off","unavailable","unknown"):
+                    row["state"]=state
+                    with self.assertRaises(BridgeError):operation(SETTINGS,args,read)
+                row["state"]="playing"
+                for invalid in (0,True,None):
+                    attrs["supported_features"]=invalid
+                    with self.assertRaises(BridgeError):operation(SETTINGS,args,read)
+                attrs["supported_features"]=feature
+                with self.assertRaises(BridgeError):operation({**SETTINGS,"writes_enabled":False},args,read)
+                old=catalog.pop("fields")
+                with self.assertRaises(BridgeError):operation(SETTINGS,args,read)
+                catalog["fields"]=old
+                plans=Plans();p=plans.prepare(SETTINGS,args,read)
+                write=Mock()
+                with self.assertRaisesRegex(BridgeError,"CONFIRMATION_REQUIRED"):plans.execute(SETTINGS,p["id"],read,write)
+                write.assert_not_called()
+                plans.local_decision(p["id"],plans.local_pending()[0]["nonce"],"approve")
+                attrs["supported_features"]=0
+                with self.assertRaises(BridgeError):plans.execute(SETTINGS,p["id"],read,write)
+                write.assert_not_called()
+                attrs["supported_features"]=feature
+                plans=Plans();p=plans.prepare(SETTINGS,args,read)
+                plans.local_decision(p["id"],plans.local_pending()[0]["nonce"],"approve")
+                def apply(op):attrs[kind]=desired
+                write=Mock(side_effect=apply)
+                self.assertEqual(plans.execute(SETTINGS,p["id"],read,write)["observed"],desired)
+                plans.execute(SETTINGS,p["id"],read,write)
+                write.assert_called_once()
+                if type(desired) is bool:
+                    attrs[kind]=prior
+                    plans=Plans();p=plans.prepare(SETTINGS,args,read)
+                    plans.local_decision(p["id"],plans.local_pending()[0]["nonce"],"approve")
+                    def apply_wrong(op):attrs[kind]=int(desired)
+                    with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):plans.execute(SETTINGS,p["id"],read,Mock(side_effect=apply_wrong))
 
 if __name__=="__main__":unittest.main()

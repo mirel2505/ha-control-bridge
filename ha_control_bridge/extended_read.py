@@ -19,7 +19,7 @@ REDACTED = "[filtered]"
 MAX_YAML = 262144
 MAX_FILES = 4000
 TEXT_KEYS = frozenset(("alias","entity_id","platform","domain","service","action","trigger","condition","mode","id","name","unit_of_measurement","device_class","state_class","state","option","options","hvac_mode","hvac_modes","friendly_name","icon","type","integration","temperature_unit","unit","time","at","before","after"))
-ATTR_KEYS = TEXT_KEYS | frozenset(("min","max","step","min_temp","max_temp","target_temp_step","temperature","current_temperature","humidity","current_humidity","brightness","percentage","supported_features","current_position","current","voltage","power","energy","hvac_action","preset_mode","preset_modes","fan_mode","fan_modes","swing_mode","swing_modes","swing_horizontal_mode","swing_horizontal_modes","available_modes","min_humidity","max_humidity","target_humidity_step","last_reset","device_class","state_class","editable"))
+ATTR_KEYS = TEXT_KEYS | frozenset(("min","max","step","min_temp","max_temp","target_temp_step","temperature","current_temperature","humidity","current_humidity","brightness","percentage","supported_features","current_position","current","voltage","power","energy","hvac_action","preset_mode","preset_modes","fan_mode","fan_modes","swing_mode","swing_modes","swing_horizontal_mode","swing_horizontal_modes","available_modes","min_humidity","max_humidity","target_humidity_step","volume_level","is_volume_muted","shuffle","repeat","source","source_list","sound_mode","sound_mode_list","last_reset","device_class","state_class","editable"))
 
 def safe_text(v):
     if not isinstance(v,str) or len(v)>180 or SECRET.search(v):

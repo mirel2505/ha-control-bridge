@@ -28,6 +28,7 @@ RULES={
     "water_heater.set_temperature":"temperature","water_heater.set_operation_mode":"operation_mode",
     "fan.set_preset_mode":"preset_mode","humidifier.set_mode":"mode",
     "climate.set_swing_horizontal_mode":"swing_horizontal_mode","climate.set_humidity":"humidity",
+    "media_player.volume_set":"volume_level","media_player.volume_mute":"is_volume_muted","media_player.shuffle_set":"shuffle","media_player.repeat_set":"repeat","media_player.select_source":"source","media_player.select_sound_mode":"sound_mode",
 }
 PERCENT_ATTRS={"humidity":"humidity","percentage":"percentage","position":"current_position","tilt_position":"current_tilt_position"}
 MODE_KINDS={"option","hvac_mode","fan_mode","swing_mode","preset_mode","operation_mode","mode","swing_horizontal_mode"}
@@ -35,6 +36,32 @@ MODE_KINDS={"option","hvac_mode","fan_mode","swing_mode","preset_mode","operatio
 ACTIVE_MODE_SERVICES={"fan.set_preset_mode","humidifier.set_mode","climate.set_swing_horizontal_mode"}
 ACTIVE_CLIMATE_SERVICES={"climate.set_swing_horizontal_mode","climate.set_humidity"}
 ACTIVE_HVAC_STATES={"heat","cool","heat_cool","auto","dry","fan_only"}
+MEDIA_FEATURES={"media_player.volume_set":4,"media_player.volume_mute":8,"media_player.shuffle_set":32768,"media_player.repeat_set":262144,"media_player.select_source":2048,"media_player.select_sound_mode":65536}
+MEDIA_KINDS={"volume_level","is_volume_muted","shuffle","repeat","source","sound_mode"}
+MEDIA_BOOLEAN={"is_volume_muted","shuffle"}
+MEDIA_STATES={"on","idle","playing","paused","buffering"}
+
+def media_eligible(service,row):
+    state=row.get("state");attrs=row.get("attributes")
+    if not isinstance(state,str) or state not in MEDIA_STATES or not isinstance(attrs,dict):return False
+    features=attrs.get("supported_features")
+    return type(features) is int and 0<=features<2**53 and bool(features & MEDIA_FEATURES[service])
+
+def media_prior(service,row,kind,value):
+    if not media_eligible(service,row):raise BridgeError("INVALID_VALUE")
+    attrs=row["attributes"];prior=attrs.get(kind)
+    if kind in MEDIA_BOOLEAN:
+        valid=lambda v:type(v) is bool
+    elif kind=="volume_level":
+        valid=lambda v:numeric(v) and 0<=v<=1 and abs(v*100-round(v*100))<=1e-6
+    elif kind=="repeat":
+        valid=lambda v:isinstance(v,str) and v in ("off","all","one")
+    else:
+        options=attrs.get(kind+"_list")
+        if not isinstance(options,list) or not 1<=len(options)<=100:raise BridgeError("INVALID_VALUE")
+        valid=lambda v:isinstance(v,str) and 1<=len(v)<=120 and bool(v.strip()) and safe_text(v)==v and v!=REDACTED and v in options
+    if not valid(prior) or not valid(value):raise BridgeError("INVALID_VALUE")
+    return prior
 
 def active_service_state(service,row):
     state=row.get("state")
@@ -75,6 +102,7 @@ def observed_value(row,kind):
     if not isinstance(attrs,dict):raise BridgeError("STATE_UNAVAILABLE")
     if kind=="number":return float(row["state"])
     if kind=="temperature":return attrs.get("temperature")
+    if kind in MEDIA_KINDS:return attrs.get(kind)
     if kind in PERCENT_ATTRS:return attrs.get(PERCENT_ATTRS[kind])
     if kind=="operation_mode":return attrs.get("operation_mode",row["state"])
     if kind in MODE_KINDS and kind not in {"option","hvac_mode"}:return attrs.get(kind)
@@ -113,9 +141,13 @@ def ensure_service_available(read,service,data):
     supplied=set(data)-{"entity_id"}
     if any(f["required"] and key not in data for key,f in fields.items()) or fields and not supplied<=set(fields):
         raise BridgeError("SERVICE_SCHEMA_CHANGED")
+    if service in MEDIA_FEATURES and (not schema["fields_advertised"] or not supplied<=set(fields)):
+        raise BridgeError("SERVICE_SCHEMA_UNVERIFIED")
     for key in supplied&set(fields):
         field=fields[key];status=field["selector_status"];value=data[key]
-        if status=="not_advertised":continue
+        if status=="not_advertised":
+            if service in MEDIA_FEATURES:raise BridgeError("SERVICE_SCHEMA_UNVERIFIED")
+            continue
         if status!="projected":raise BridgeError("SERVICE_SCHEMA_UNVERIFIED")
         kind=field["selector_type"];limits=field["selector_constraints"]
         if kind=="number":
@@ -124,6 +156,11 @@ def ensure_service_available(read,service,data):
                 raise BridgeError("SERVICE_SCHEMA_CHANGED")
         elif kind in ("text","select"):
             if not isinstance(value,str) or limits.get("multiple") is True:raise BridgeError("SERVICE_SCHEMA_CHANGED")
+        elif service in MEDIA_FEATURES and kind=="boolean" and key in MEDIA_BOOLEAN:
+            if type(value) is not bool:raise BridgeError("SERVICE_SCHEMA_CHANGED")
+        elif service in MEDIA_FEATURES and kind=="state" and key in {"source","sound_mode"}:
+            raw=services[name].get("fields",{}).get(key,{})
+            if raw.get("selector")!={"state":{"attribute":key}} or not isinstance(value,str):raise BridgeError("SERVICE_SCHEMA_UNVERIFIED")
         else:raise BridgeError("SERVICE_SCHEMA_UNVERIFIED")
     return schema["native_schema_sha256"]
 
@@ -155,6 +192,9 @@ def operation(settings,args,read=read_core):
         except (ValueError,TypeError):raise BridgeError("STATE_UNAVAILABLE") from None
         if not numeric(prior):raise BridgeError("STATE_UNAVAILABLE")
         data["temperature" if kind=="temperature" else "value"]=value
+    elif service in MEDIA_FEATURES:
+        prior=media_prior(service,row,kind,value)
+        data[kind]=value
     elif service=="climate.set_humidity":
         if not active_service_state(service,row):raise BridgeError("INVALID_VALUE")
         prior=climate_humidity_prior(row,value)
@@ -437,10 +477,11 @@ class Plans:
             observed=read("states/"+op["entity_id"])
             if not isinstance(observed,dict) or observed.get("entity_id")!=op["entity_id"]:raise BridgeError("WRITE_UNVERIFIED")
             if op["service"] in ACTIVE_MODE_SERVICES|ACTIVE_CLIMATE_SERVICES and not active_service_state(op["service"],observed):raise BridgeError("WRITE_UNVERIFIED")
+            if op["service"] in MEDIA_FEATURES and not media_eligible(op["service"],observed):raise BridgeError("WRITE_UNVERIFIED")
             try:
                 value=observed_value(observed,op["kind"])
             except (KeyError,ValueError,TypeError):raise BridgeError("WRITE_UNVERIFIED") from None
-            if (numeric(op["desired"]) and not numeric(value)) or value!=op["desired"]:raise BridgeError("WRITE_UNVERIFIED")
+            if (numeric(op["desired"]) and not numeric(value)) or (type(op["desired"]) is bool and type(value) is not bool) or value!=op["desired"]:raise BridgeError("WRITE_UNVERIFIED")
             finish(value)
             stage="done"
             with self.lock: row["observed"]=value
