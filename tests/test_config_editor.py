@@ -242,3 +242,20 @@ class BlueprintInstanceTests(ConfigEditor):
     def test_native_blueprint_suffix(self):
         value={"alias":"Fixture","use_blueprint":{"path":"owner/demo.yml","input":{}}}
         with self.assertRaises(BridgeError):c.normalize("automation","demo",value)
+
+
+class NativeEditorShapeTests(unittest.TestCase):
+    def test_native_empty_data_and_single_weekday_are_preserved(self):
+        for service,entity in (("switch.turn_off","switch.demo"),("light.turn_on","light.demo"),("cover.open_cover","cover.demo")):
+            value={"alias":"Fixture","sequence":[{"condition":"time","weekday":"mon"},{"action":service,"target":{"entity_id":entity},"data":{}}]}
+            self.assertEqual(c.normalize("script","demo",value),value)
+            for bad in (None,[],{"unexpected":1}):
+                altered={**value,"sequence":[{**value["sequence"][1],"data":bad}]}
+                with self.assertRaises(BridgeError):c.normalize("script","demo",altered)
+        for day in ("Monday",[],["mon","mon"],[{}],True):
+            with self.assertRaises(BridgeError):c.normalize("script","demo",{"alias":"Fixture","sequence":[{"condition":"time","weekday":day}]})
+    def test_bounded_literal_time_list_preserves_native_shape(self):
+        value={"alias":"Fixture","triggers":[{"trigger":"time","at":["06:00","18:30:00"]}],"actions":[{"action":"light.turn_on","target":{"entity_id":"light.demo"},"data":{}}]}
+        self.assertEqual(c.normalize("automation","demo",value),value)
+        for times in ([],["06:00","06:00:00"],["24:00"],["{{ now() }}"],[{}],["06:00"]*21):
+            with self.assertRaises(BridgeError):c.normalize("automation","demo",{**value,"triggers":[{"trigger":"time","at":times}]})
