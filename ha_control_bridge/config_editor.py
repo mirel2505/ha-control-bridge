@@ -140,6 +140,13 @@ def action(v,depth=0):
             array(v[k],lambda x:clause(x,"trigger",depth+1),1)
         elif not predicate(v[k]):invalid()
         return
+    if "stop" in v:
+        keys(v,("stop","error","alias"),("stop",))
+        reason=v["stop"]
+        if not isinstance(reason,str) or len(reason)>120 or reason!="" and not text(reason) or any(x in reason for x in ("{{","{%","{#")):invalid()
+        if "error" in v and type(v["error"]) is not bool:invalid()
+        if "alias" in v and not text(v["alias"]):invalid()
+        return
     if "choose" in v:
         keys(v,("choose","default","alias"),("choose",))
         if "alias" in v and not text(v["alias"]):invalid()
