@@ -75,7 +75,7 @@ def _parse_adapter(args):
         if args["target"]=="self" or "ha_control_bridge" in args["target"]:fail("OPERATION_NOT_ALLOWED")
         return dict(args)
     if action in ("marketplace_install","marketplace_uninstall"):
-        if set(args)!={"action","target","version"} or not isinstance(args["target"],str) or not re.fullmatch(r"[0-9]{1,20}",args["target"]) or not identifier(args["version"],VERSION):
+        if set(args)!={"action","target","version"} or not isinstance(args["target"],str) or args["target"]=="0" or not re.fullmatch(r"[0-9]{1,20}",args["target"]) or not identifier(args["version"],VERSION):
             fail("INVALID_ARGUMENTS")
         return dict(args)
     if action in UPDATE_MARKER_ACTIONS:
@@ -284,18 +284,25 @@ def inspect_restore(op,ws,now):
         fail("RECOVERY_BACKUP_REQUIRED")
     return {"target":target,"recovery":recovery,"metadata_version":1}
 
-def marketplace_catalog(ws,*,with_summary=False,with_diagnostics=False,with_unresolved=False):
+def marketplace_version_kind(value):
+    if value=="" or store_identifier(value,VERSION):return "version"
+    # Core display versions may fall back to a Git commit. Never emit this
+    # opaque value or admit it into the strict lifecycle catalog.
+    if isinstance(value,str) and re.fullmatch(r"[0-9a-fA-F]{40}",value):return "commit"
+    return None
+
+def marketplace_catalog(ws,*,with_summary=False,with_diagnostics=False,with_metadata_only=False):
     """Eligible native Marketplace projection; ambiguous IDs never writable."""
     data=ws("marketplace/repositories/list",{"categories":["integration"]})
     if not isinstance(data,list) or len(data)>20000:fail("INVALID_UPSTREAM_RESPONSE")
-    rows=[];counts={};unresolved=[]
+    rows=[];counts={};metadata_only=[]
     omitted={"unsupported_identity":0,"duplicate_identity":0,"protected":0,"unsupported_metadata":0}
     rejected={k:{"missing":0,"invalid":0} for k in ("category","repository_name","domain","flags","installed_version","available_version")}
     for r in data:
         if isinstance(r,dict) and isinstance(r.get("id"),str):
             counts[r["id"]]=counts.get(r["id"],0)+1
     for r in data:
-        if not isinstance(r,dict) or not isinstance(r.get("id"),str) or not re.fullmatch(r"[0-9]{1,20}",r["id"]):
+        if not isinstance(r,dict) or not isinstance(r.get("id"),str) or r["id"]=="0" or not re.fullmatch(r"[0-9]{1,20}",r["id"]):
             omitted["unsupported_identity"]+=1;continue
         target=r["id"]
         if counts[target]!=1:
@@ -311,12 +318,12 @@ def marketplace_catalog(ws,*,with_summary=False,with_diagnostics=False,with_unre
             # Core Marketplace lists integration repositories before their domain
             # is resolved. Preserve the legacy strict catalog and expose only a
             # separate read-only projection of this documented native shape.
-            if (with_unresolved and problem[0]=="domain" and "domain" in r and domain is None
+            if (with_metadata_only and problem[0]=="domain" and "domain" in r and domain is None
                 and "ha-control" not in name.lower()
                 and r.get("installed") is False
                 and all(type(r.get(k)) is bool for k in ("installed","can_install","custom"))
-                and all(r.get(k)=="" or store_identifier(r.get(k),VERSION) for k in ("installed_version","available_version"))):
-                unresolved.append({"id":target,"full_name":name,"domain":None,"action_eligible":False})
+                and all(marketplace_version_kind(r.get(k)) is not None for k in ("installed_version","available_version"))):
+                metadata_only.append({"id":target,"full_name":name,"domain":None,"metadata_status":"domain_unresolved","action_eligible":False})
             omitted["unsupported_metadata"]+=1
             metadata_rejection(rejected,*problem)
             continue
@@ -327,6 +334,9 @@ def marketplace_catalog(ws,*,with_summary=False,with_diagnostics=False,with_unre
         if installed!="" and not store_identifier(installed,VERSION):problem=("installed_version",installed)
         elif latest!="" and not store_identifier(latest,VERSION):problem=("available_version",latest)
         if problem is not None:
+            kinds=[marketplace_version_kind(v) for v in (installed,latest)]
+            if with_metadata_only and None not in kinds and "commit" in kinds:
+                metadata_only.append({"id":target,"full_name":name,"domain":domain,"metadata_status":"commit_reference","action_eligible":False})
             omitted["unsupported_metadata"]+=1
             metadata_rejection(rejected,*problem)
             continue
@@ -335,7 +345,7 @@ def marketplace_catalog(ws,*,with_summary=False,with_diagnostics=False,with_unre
     if with_summary:
         summary={"source_total":len(data),"omitted":omitted}
         if with_diagnostics:summary["metadata_coverage"]=store_coverage(rejected,rows,("installed_version","available_version"))
-        if with_unresolved:summary["unresolved_domain_rows"]=sorted(unresolved,key=lambda r:r["id"])
+        if with_metadata_only:summary["metadata_only_rows"]=sorted(metadata_only,key=lambda r:r["id"])
         return rows,summary
     return rows
 
