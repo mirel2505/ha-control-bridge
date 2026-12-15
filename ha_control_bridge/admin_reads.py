@@ -976,9 +976,10 @@ def admin_read(settings,args,ws=local_ws,read=request):
         # Fingerprint of the full unfiltered configuration, not the projection.
         # This is read evidence only; Storage eligibility is checked by the
         # exact mutation adapter. Preserve legacy reads if hashing is unavailable.
-        from dashboard_patch import digest
+        from dashboard_patch import digest,patch_candidates
         try:result["configuration_sha256"]=digest(data)
         except BridgeError:pass
+        if "configuration_sha256" in result:result["patch_candidates"]=patch_candidates(data)
         result["popup_layouts"]=dashboard_popup_layouts(data)
         return result
     if dataset in SUPERVISOR:
