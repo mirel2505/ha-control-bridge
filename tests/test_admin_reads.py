@@ -233,7 +233,7 @@ class ContextReadTests(unittest.TestCase):
         with self.assertRaises(BridgeError):admin_read({**SETTINGS,"read_scope":"selected"},{"dataset":"live_context"},ws,read)
     def test_action_metadata_is_not_execution_permission(self):
         r=admin_read(SETTINGS,{"dataset":"action_search","query":"light turn on"},read=lambda _:[{"domain":"light","services":{"turn_on":{"name":"Turn on","fields":{"brightness":{"required":False,"default":"private-value"},"api_key":{}},"target":{"entity":{"domain":"light"}}}}}])
-        self.assertEqual(r["items"],[{"action":"light.turn_on","name":"Turn on","fields":[{"key":"brightness","required":False,"selector_status":"not_advertised"}],"has_target":True}])
+        self.assertEqual(r["items"],[{"action":"light.turn_on","name":"Turn on","fields":[{"key":"brightness","required":False,"selector_status":"not_advertised"}],"has_target":True,"field_listing_complete":False,"omitted_field_entries":1}])
         self.assertNotIn("private-value",json.dumps(r))
 
     def test_dynamic_selector_metadata_is_partial_and_does_not_expose_values(self):
