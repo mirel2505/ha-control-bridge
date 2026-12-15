@@ -353,3 +353,23 @@ class NestedNativePatchTests(NativePartialPatchTests):
         with self.assertRaises(BridgeError):c.patch_prior_and_desired(self.op(broken,edits),broken)
         for path in (["actions",0,"repeat","sequence",0,"delay"],["actions",0,"choose",0,"conditions",0,"delay"],["actions",0,"choose",30,"sequence",0,"delay"],["actions",0,"choose",0,"sequence",0,"then",9,"delay"]):
             with self.assertRaises(BridgeError):c.patch_prior_and_desired(self.op(raw,[{"path":path,"value":3}]),raw)
+
+
+class NativePatchCandidateTests(unittest.TestCase):
+    def test_candidate_discovery_reports_only_valid_existing_paths(self):
+        raw={"id":"123","alias":"Demo","description":"{{ existing_template }}","triggers":[{"trigger":"time","at":"08:00"}],
+             "actions":[{"delay":2},{"if":[{"condition":"state","entity_id":"binary_sensor.demo","state":"on"}],"then":[{"delay":3}]},
+                        {"variables":{"opaque":"fixture-private"}},{"delay":"{{ existing_template }}"}]}
+        result=c.patch_candidates("automation",raw)
+        self.assertEqual(result["scope"],"validated_existing_leaves")
+        self.assertFalse(result["truncated"])
+        self.assertEqual(result["items"],[{"path":["alias"],"kind":"metadata"},{"path":["actions",0,"delay"],"kind":"delay"},{"path":["actions",1,"then",0,"delay"],"kind":"delay"},{"path":["triggers",0,"at"],"kind":"time"}])
+        self.assertNotIn("fixture-private",json.dumps(result))
+        self.assertNotIn("existing_template",json.dumps(result))
+    def test_candidate_limit_and_invalid_root(self):
+        raw={"sequence":[{"delay":i+1} for i in range(50)]}
+        result=c.patch_candidates("script",raw)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(len(result["items"]),40)
+        raw={"sequence":[{"if":[{"condition":"state","entity_id":"binary_sensor.demo","state":"on"}],"then":[{"delay":2},{"variables":{"opaque":"fixture"}}]}]}
+        self.assertEqual(c.patch_candidates("script",raw)["items"],[])
