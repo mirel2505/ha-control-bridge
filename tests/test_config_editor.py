@@ -276,3 +276,12 @@ class BoundedNativeWaitTests(unittest.TestCase):
         self.assertEqual(c.normalize("script","demo",value),value)
         for block in ({"wait_for_trigger":[trigger]},{"wait_for_trigger":[],"timeout":5},{"wait_for_trigger":[trigger]*11,"timeout":5},{"wait_for_trigger":[{"trigger":"event","event_type":"demo"}],"timeout":5},{"wait_template":predicate},{"wait_template":"{{ now() }}","timeout":5},{"wait_template":predicate,"timeout":0},{"wait_template":predicate,"timeout":5,"continue_on_timeout":"false"},{"wait_template":predicate,"wait_for_trigger":[trigger],"timeout":5},{"wait_template":predicate,"timeout":5,"data":{}}):
             with self.assertRaises(BridgeError):c.normalize("script","demo",{"alias":"Fixture","sequence":[block]})
+
+
+class NativeStopTests(unittest.TestCase):
+    def test_literal_stop_preserves_configuration(self):
+        for step in ({"stop":""},{"stop":"Fixture complete","error":True},{"stop":"Fixture complete","enabled":False}):
+            value={"alias":"Fixture","sequence":[step]}
+            self.assertEqual(c.normalize("script","demo",value),value)
+        for step in ({"stop":None},{"stop":"{{ now() }}"},{"stop":"Fixture","response_variable":"result"},{"stop":"Fixture","error":"false"},{"stop":"Fixture","action":"switch.turn_on"}):
+            with self.assertRaises(BridgeError):c.normalize("script","demo",{"alias":"Fixture","sequence":[step]})
