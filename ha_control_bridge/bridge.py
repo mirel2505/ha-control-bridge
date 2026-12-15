@@ -31,7 +31,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def read_core(path, token=None, opener=None):
-    if path not in ("", "config", "states") and not (
+    if path not in ("", "config", "states", "services") and not (
         path.startswith("states/") and ALL_ENTITY.fullmatch(path[7:])
     ):
         raise BridgeError("OPERATION_NOT_ALLOWED")
