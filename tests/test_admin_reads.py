@@ -587,3 +587,30 @@ class NegotiatedCatalogRevisionTests(unittest.TestCase):
                 mocked.return_value=([row],{"source_total":2,"omitted":{"unsupported_metadata":1}})
                 with self.assertRaisesRegex(BridgeError,"CATALOG_CHANGED"):
                     admin_read(SETTINGS,{**args,"catalog_sha256":first["catalog_sha256"]},ws)
+
+
+class DashboardProjectionCoverageTests(unittest.TestCase):
+    def test_partial_coverage_is_diagnostic_and_does_not_change_projection(self):
+        import copy
+        from admin_reads import dashboard_projection
+        raw={"views":[{"cards":[{"type":"conditional","conditions":[{"entity":"sensor.demo","state":"on"}],
+              "card":{"type":"custom:future-card","title":"{{ demo }}","display_options":{"font_size":12,"opaque":"synthetic-private"},
+                      "unknown":"synthetic-private","tap_action":{"action":"none"}}}]}]}
+        original=copy.deepcopy(raw)
+        result=admin_read(SETTINGS,{"dataset":"dashboard_config","dashboard":"dashboard-demo"},Mock(return_value=raw))
+        self.assertEqual(raw,original)
+        self.assertEqual(result["result"],dashboard_projection(raw))
+        coverage=result["projection_coverage"]
+        self.assertEqual(coverage,{"scope":"dashboard_filter_pass","omitted_fields":2,
+            "filtered_markers":1,"partial_visual_fields":1,"custom_card_nodes":1,
+            "configuration_complete":False,"frontend_load_verified":False,"custom_schema_verified":False})
+        self.assertNotIn("synthetic-private",json.dumps(result))
+        self.assertEqual(result["result"]["views"][0]["cards"][0]["card"]["display_options"],{"font_size":12})
+    def test_omitted_tree_is_not_counted_as_traversed_card(self):
+        raw={"views":[],"unrecognized":{"type":"custom:future-card","title":"{{ demo }}"}}
+        result=admin_read(SETTINGS,{"dataset":"dashboard_config"},Mock(return_value=raw))
+        c=result["projection_coverage"]
+        self.assertEqual(c["omitted_fields"],1)
+        self.assertEqual(c["custom_card_nodes"],0)
+        self.assertEqual(c["filtered_markers"],0)
+        self.assertFalse(c["configuration_complete"])
