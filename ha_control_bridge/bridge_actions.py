@@ -37,8 +37,10 @@ ACTIVE_CLIMATE_SERVICES={"climate.set_swing_horizontal_mode","climate.set_humidi
 ACTIVE_HVAC_STATES={"heat","cool","heat_cool","auto","dry","fan_only"}
 
 def active_service_state(service,row):
-    if service in ACTIVE_CLIMATE_SERVICES:return row.get("state") in ACTIVE_HVAC_STATES
-    return row.get("state")=="on"
+    state=row.get("state")
+    if not isinstance(state,str):return False
+    if service in ACTIVE_CLIMATE_SERVICES:return state in ACTIVE_HVAC_STATES
+    return state=="on"
 
 def active_mode_prior(row,kind,value):
     attrs=row.get("attributes",{})
