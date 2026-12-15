@@ -330,3 +330,26 @@ class NativePartialPatchTests(unittest.TestCase):
         with self.assertRaises(BridgeError):c.patch_prior_and_desired(self.op(raw,[{"path":["alias"],"value":"Renamed"}]*2),raw)
         with self.assertRaises(BridgeError):c.patch_digest("automation","123",{**raw,"use_blueprint":{"path":"demo.yaml"}})
         with self.assertRaises(BridgeError):c.patch_digest("automation","123",{**raw,"id":"456"})
+
+
+class NestedNativePatchTests(NativePartialPatchTests):
+    def test_nested_delay_and_wait_timeout_preserve_other_top_level_actions(self):
+        import copy
+        raw=self.fixture()
+        condition={"condition":"state","entity_id":"binary_sensor.demo","state":"on"}
+        raw["actions"][0]={"choose":[{"conditions":[condition],"sequence":[{"if":[condition],"then":[{"delay":2}],"else":[{"wait_for_trigger":[{"trigger":"state","entity_id":"binary_sensor.demo","to":"on"}],"timeout":5}]}]}]}
+        delay=["actions",0,"choose",0,"sequence",0,"then",0,"delay"]
+        timeout=["actions",0,"choose",0,"sequence",0,"else",0,"timeout"]
+        edits=[{"path":delay,"value":3},{"path":timeout,"value":{"seconds":6}}]
+        prior,wanted=c.patch_prior_and_desired(self.op(raw,edits),raw)
+        expected=copy.deepcopy(raw)
+        branch=expected["actions"][0]["choose"][0]["sequence"][0]
+        branch["then"][0]["delay"]=3
+        branch["else"][0]["timeout"]={"seconds":6}
+        self.assertEqual(wanted,expected)
+        self.assertEqual(c.patch_prior_and_desired(self.op(wanted,prior["values"],prior["sha256"]),wanted)[1],raw)
+        with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):c.patch_prior_and_desired(self.op(raw,edits),wanted)
+        broken=copy.deepcopy(raw);broken["actions"][0]["choose"][0]["sequence"].append({"variables":{"opaque":"{{ existing_template }}"}})
+        with self.assertRaises(BridgeError):c.patch_prior_and_desired(self.op(broken,edits),broken)
+        for path in (["actions",0,"repeat","sequence",0,"delay"],["actions",0,"choose",0,"conditions",0,"delay"],["actions",0,"choose",30,"sequence",0,"delay"],["actions",0,"choose",0,"sequence",0,"then",9,"delay"]):
+            with self.assertRaises(BridgeError):c.patch_prior_and_desired(self.op(raw,[{"path":path,"value":3}]),raw)
