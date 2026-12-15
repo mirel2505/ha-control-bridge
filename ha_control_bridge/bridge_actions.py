@@ -51,6 +51,22 @@ def write_scope(value):
         raise BridgeError("INVALID_WRITE_SCOPE")
     return frozenset(value)
 
+def ensure_service_available(read,service):
+    # A native catalog observation is not permission or semantic validation.
+    # This gate never extends RULES or exposes upstream metadata.
+    if service not in RULES:raise BridgeError("OPERATION_NOT_ALLOWED")
+    domain,name=service.split(".",1)
+    rows=read("services")
+    if not isinstance(rows,list) or len(rows)>5000:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    if any(not isinstance(row,dict) or not isinstance(row.get("domain"),str) for row in rows):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    matches=[row for row in rows if row["domain"]==domain]
+    if len(matches)>1:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    if not matches:raise BridgeError("SERVICE_NOT_ADVERTISED")
+    services=matches[0].get("services")
+    if not isinstance(services,dict) or len(services)>2000:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    if name not in services:raise BridgeError("SERVICE_NOT_ADVERTISED")
+    if not isinstance(services[name],dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+
 def operation(settings,args,read=read_core):
     if not settings.get("writes_enabled"):
         raise BridgeError("WRITE_DISABLED")
@@ -98,6 +114,7 @@ def operation(settings,args,read=read_core):
     else:
         if "value" in args or prior not in {"on","off"}:raise BridgeError("INVALID_VALUE")
         value="on" if service.endswith(".turn_on") else "off"
+    ensure_service_available(read,service)
     return {"entity_id":entity,"service":service,"kind":kind,"prior":prior,"desired":value,"data":data}
 
 def write_core(op,token=None,opener=None):
