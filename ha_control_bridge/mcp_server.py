@@ -112,7 +112,7 @@ def definitions(settings=None):
     paging={"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}
     base += [
         tool("bridge_read_capabilities","Read the locally enabled scope and supported filtered reads",{}),
-        tool("bridge_inventory_page","Page authorized entity identifiers",{**paging,"domain":{"type":"string"}}),
+        tool("bridge_inventory_page","Page authorized entity identifiers",{**paging,"domain":{"type":"string"},"catalog_sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}}),
         tool("bridge_read_entity","Read an authorized entity, including integration-specific diagnostic attributes in Full Read; sensitive values filtered",{"entity_id":{"type":"string"}},("entity_id",)),
         tool("bridge_yaml_list","List authorized non-secret YAML files",paging),
         tool("bridge_yaml_read","Read filtered YAML structure, not raw content",{"path":{"type":"string"}},("path",)),
