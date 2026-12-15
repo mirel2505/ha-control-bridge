@@ -506,7 +506,10 @@ def patch_path(domain,path):
     if not isinstance(path,list):invalid()
     if len(path)==1 and (path[0] in ("alias","description") or domain=="script" and path[0]=="icon"):return "metadata"
     if not 3<=len(path)<=14 or type(path[1]) is not int or not 0<=path[1]<=999:invalid()
-    if domain=="automation" and path[0] in ("trigger","triggers") and len(path)==3 and path[2]=="at":return "time"
+    if domain=="automation" and path[0] in ("trigger","triggers") and len(path)==3:
+        if path[2]=="at":return "time"
+        if path[2]=="for":return "trigger_duration"
+        if path[2] in ("hours","minutes","seconds"):return "time_pattern"
     if not (path[0] in ("action","actions") if domain=="automation" else path[0]=="sequence") or path[-1] not in ("delay","timeout"):invalid()
     i=2;hops=0
     while i<len(path)-1:
@@ -524,8 +527,13 @@ def patch_path(domain,path):
 
 def patch_value(domain,path,value):
     kind=patch_path(domain,path)
-    if kind in ("delay","timeout"):duration(value)
+    if kind in ("delay","timeout","trigger_duration"):duration(value)
     elif kind=="time":clause({"trigger":"time","at":value},"trigger")
+    elif kind=="time_pattern":
+        # Validate the literal against the same bounded native pattern rules.
+        sample={"trigger":"time_pattern","hours":"*"}
+        sample[path[2]]=value
+        clause(sample,"trigger")
     elif path[0]=="icon":
         if not isinstance(value,str) or not re.fullmatch(r"mdi:[a-z0-9-]{1,80}",value):invalid()
     elif not (path[0]=="description" and value=="" or text(value,240 if path[0]=="description" else 120)) or not isinstance(value,str) or any(t in value for t in ("{{","{%","{#")):invalid()
@@ -586,7 +594,10 @@ def patch_node(domain,raw,path):
     node=group[index]
     # Validate the complete touched top-level action including its branches.
     # Other top-level actions remain untouched, even when opaque.
-    if kind=="time":clause(node,"trigger")
+    if kind in ("time","trigger_duration","time_pattern"):
+        clause(node,"trigger")
+        trigger=node.get("trigger",node.get("platform"))
+        if kind=="time" and trigger!="time" or kind=="time_pattern" and trigger!="time_pattern" or kind=="trigger_duration" and trigger not in ("state","numeric_state","template"):invalid()
     else:bounded_actions([node])
     for step in path[2:-1]:
         if isinstance(node,dict) and isinstance(step,str) and step in node:
@@ -643,7 +654,9 @@ def patch_candidates(domain,raw):
                 truncated=True;break
             if field in ("trigger","triggers"):
                 visited+=1
-                if isinstance(node,dict) and "at" in node:add([field,i,"at"])
+                if isinstance(node,dict):
+                    for leaf in ("at","for","hours","minutes","seconds"):
+                        if leaf in node:add([field,i,leaf])
             else:walk(node,[field,i],0)
     return {"scope":"validated_existing_leaves","items":items,"truncated":truncated}
 
