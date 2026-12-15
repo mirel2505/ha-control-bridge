@@ -331,6 +331,47 @@ class CompoundPatchTests(unittest.TestCase):
             y.apply(self.settings,op,"3"*32,self.root,self.backups,lambda:next(checks))
         self.assertEqual(self.file.read_bytes(),self.raw)
 
+    def test_patch_transaction_conflict_never_overwrites_concurrent_bytes(self):
+        op=self.prepare(); calls=0
+        other=self.raw.replace(b"1.0",b"9.0")
+        def check():
+            nonlocal calls
+            calls+=1
+            if calls==2:
+                self.file.write_bytes(other)
+                return False
+            return True
+        with self.assertRaisesRegex(BridgeError,"YAML_ROLLBACK_UNVERIFIED"):
+            y.apply(self.settings,op,"4"*32,self.root,self.backups,check)
+        self.assertEqual(self.file.read_bytes(),other)
+        self.assertEqual(calls,2)
+        self.assertEqual(y.load_backup(self.backups,"4"*32),y.backup_record(op))
+
+    def test_patch_duplicate_backup_preserves_original_and_archive(self):
+        op=self.prepare(); id="5"*32
+        self.file.chmod(0o640)
+        y.save_backup(self.backups,id,op)
+        archive=self.backups/(id+".json")
+        before=archive.read_bytes()
+        with self.assertRaisesRegex(BridgeError,"BACKUP_FAILED"):
+            y.apply(self.settings,op,id,self.root,self.backups,lambda:True)
+        self.assertEqual(self.file.read_bytes(),self.raw)
+        self.assertEqual(archive.read_bytes(),before)
+        self.assertEqual(self.file.stat().st_mode&0o777,0o640)
+
+    def test_patch_missing_archive_after_validation_not_confirmed(self):
+        op=self.prepare(); id="6"*32; calls=0
+        def check():
+            nonlocal calls
+            calls+=1
+            if calls==2:(self.backups/(id+".json")).unlink()
+            return True
+        with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):
+            y.apply(self.settings,op,id,self.root,self.backups,check)
+        self.assertEqual(y.digest(self.file.read_bytes()),op["desired_hash"])
+        self.assertEqual(list(self.backups.iterdir()),[])
+
+
 class FlowEntityListTests(unittest.TestCase):
     def test_exact_flow_list_inverse(self):
         raw=b"# keep\ndemo: {entities: [sensor.a, sensor.b], reference: !secret hidden}\n"
