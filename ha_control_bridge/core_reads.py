@@ -66,7 +66,7 @@ ADMIN_COMMANDS={
     "entities":"config/entity_registry/list","entity_detail":"config/entity_registry/get","devices":"config/device_registry/list",
     "areas":"config/area_registry/list","floors":"config/floor_registry/list",
     "labels":"config/label_registry/list","integrations":"config_entries/get",
-    "dashboards":"lovelace/dashboards/list","dashboard_config":"lovelace/config",
+    "dashboards":"lovelace/dashboards/list","dashboard_config":"lovelace/config","dashboard_resources":"lovelace/resources/list",
     "backups":"backup/info","backup_retention":"backup/config/info",
     "energy":"energy/get_prefs",
     "repairs":"repairs/list_issues","statistics_metadata":"recorder/list_statistic_ids","blueprints":"blueprint/list","trace_list":"trace/list","trace_detail":"trace/get","system_log":"system_log/list","system_health":"system_health/info","config_flows":"config_entries/flow/progress","integration_catalog":"integration/descriptions","todo_items":"todo/item/list",
