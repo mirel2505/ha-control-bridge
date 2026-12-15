@@ -1,3 +1,8 @@
+## 0.7.4 — post-release candidate (not published)
+- Dynamic catalogs, structured configuration and dashboard patches, typed service adapters, log/trace diagnostics, bounded inventory and YAML recovery improvements accumulated in development/4.0.
+- Reject duplicate Core service domains before pagination. Keep exact local authorization, review and rollback gates; no new default privileges or data migration.
+- Candidate for HA Control 4.0.1. Full non-HA regression and package validation required; native acceptance in the owner's installation after coordinated update.
+
 - Local history now shows safe operation labels, eligible targets, prior/requested/verified scalar values and expandable IDs. Uncertain results are never displayed as verified. No storage schema change.
 ## 0.7.3 (candidate)
 - Bounded read-only installation health audit and native entity dependency lookup; explicit literal references in one dashboard. No claim of exhaustive dependency coverage.
