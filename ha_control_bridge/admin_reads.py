@@ -733,8 +733,19 @@ def action_fields(fields):
     visit(fields)
     return params,omitted
 
+def schema_digest(value):
+    return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(",",":"),ensure_ascii=True,allow_nan=False).encode()).hexdigest()
+
+def action_schema(meta):
+    if not isinstance(meta,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    params,omitted=action_fields(meta.get("fields",{}))
+    schema={"fields":params,"has_target":isinstance(meta.get("target"),dict),"field_listing_complete":omitted==0,"omitted_field_entries":omitted,"fields_advertised":"fields" in meta}
+    return {**schema,"native_schema_sha256":schema_digest(schema)}
+
 def action_search(args,read):
-    offset,limit=page(args,("dataset","query","domain"))
+    offset,limit=page(args,("dataset","query","domain","catalog_sha256"))
+    expected=args.get("catalog_sha256")
+    if "catalog_sha256" in args and (not isinstance(expected,str) or not re.fullmatch(r"[a-f0-9]{64}",expected)):raise BridgeError("INVALID_ARGUMENTS")
     domain_filter=args.get("domain")
     if "domain" in args and not safe_identifier(domain_filter,DOMAIN):raise BridgeError("INVALID_ARGUMENTS")
     query=args.get("query")
@@ -755,10 +766,11 @@ def action_search(args,read):
             if not all(w in head for w in words):continue
             if action in seen:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
             seen.add(action)
-            params,omitted=action_fields(meta.get("fields",{}))
-            results.append({"action":action,"name":name,"fields":params,"has_target":isinstance(meta.get("target"),dict),"field_listing_complete":omitted==0,"omitted_field_entries":omitted})
+            results.append({"action":action,"name":name,**action_schema(meta)})
     results.sort(key=lambda r:(0 if search_text(r["action"])==search_text(query) else 1,r["action"]))
-    return {"dataset":"action_search",**paginate(results,offset,limit),"filtered":True,"scope":"service_metadata_only"}
+    revision=schema_digest(results)
+    if expected is not None and revision!=expected:raise BridgeError("CATALOG_CHANGED")
+    return {"dataset":"action_search",**paginate(results,offset,limit),"filtered":True,"scope":"service_metadata_only","catalog_sha256":revision}
 
 def admin_read(settings,args,ws=local_ws,read=request):
     if not settings.get("extended_read") or settings.get("read_scope")!="all":
@@ -938,11 +950,12 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if lookup is not None:
         if len(safe)!=1:raise BridgeError("REGISTRY_ID_UNVERIFIED")
         return {"dataset":dataset,"registry_id":lookup,"result":safe[0],"filtered":True}
-    if dataset=="entities":
+    if dataset in ("entities","dashboards"):
         # Hash the complete, sorted, filtered snapshot before slicing. No raw
         # registry metadata or secret values are included in the fingerprint.
-        safe.sort(key=lambda row:row["entity_id"])
-        if len({row["entity_id"] for row in safe})!=len(safe):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+        key="entity_id" if dataset=="entities" else "id"
+        safe.sort(key=lambda row:row[key])
+        if len({row[key] for row in safe})!=len(safe):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
         snapshot=hashlib.sha256(json.dumps(safe,sort_keys=True,separators=(",",":"),ensure_ascii=False,allow_nan=False).encode()).hexdigest()
         return {"dataset":dataset,**paginate(safe,offset,limit),"filtered":True,"snapshot":snapshot}
     return {"dataset":dataset,**paginate(safe,offset,limit),"filtered":True}
