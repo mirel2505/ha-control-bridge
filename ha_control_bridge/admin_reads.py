@@ -947,12 +947,12 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if dataset=="app_store":
         from system_operations import app_store_catalog
         offset,limit=page(args,("dataset",*REVISION_ARGS))
-        rows,summary=app_store_catalog(ws,with_summary=True)
+        rows,summary=app_store_catalog(ws,with_summary=True,with_diagnostics=True)
         return {"dataset":dataset,**paginate(rows,offset,limit),**summary,"filtered":True,"scope":"supervisor_store_catalog",**revision_metadata(args,{"items":rows,**summary})}
     if dataset=="marketplace_repositories":
         from system_operations import marketplace_catalog
         offset,limit=page(args,("dataset",*REVISION_ARGS))
-        rows,summary=marketplace_catalog(ws,with_summary=True)
+        rows,summary=marketplace_catalog(ws,with_summary=True,with_diagnostics=True)
         return {"dataset":dataset,**paginate(rows,offset,limit),**summary,"filtered":True,"scope":"marketplace_integration_catalog",**revision_metadata(args,{"items":rows,**summary})}
     if dataset=="registry_search":return registry_search(args,ws)
     if dataset=="live_context":return live_context(settings,args,ws,read)

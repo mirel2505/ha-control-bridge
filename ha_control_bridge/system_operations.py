@@ -124,7 +124,15 @@ STORE_OPAQUE=re.compile(r"[A-Za-z0-9+/=_-]{36,}|(?:\d{1,3}\.){3}\d{1,3}")
 def store_identifier(value,pattern):
     return identifier(value,pattern) and not STORE_HIDDEN.search(value) and not STORE_OPAQUE.search(value)
 
-def app_store_catalog(ws,*,with_summary=False):
+def metadata_rejection(counts,field,value,empty_missing=False):
+    key="missing" if value is None or empty_missing and value=="" else "invalid"
+    counts[field][key]+=1
+
+def store_coverage(rejected,rows,version_fields):
+    return {"unsupported_fields":rejected,"eligible_missing_version":{k:sum(r.get(k) in (None,"") for r in rows) for k in version_fields},
+            "authorization_verified":False,"effective_complete":False}
+
+def app_store_catalog(ws,*,with_summary=False,with_diagnostics=False):
     """Project eligible entries; one unsupported row must not hide the store.
     Duplicate identity is never eligible for a write. No raw fields or
     rejected identifiers leave this adapter.
@@ -139,6 +147,7 @@ def app_store_catalog(ws,*,with_summary=False):
             counts[target]=counts.get(target,0)+1
     result=[]
     omitted={"unsupported_identity":0,"duplicate_identity":0,"protected":0,"unsupported_metadata":0}
+    rejected={k:{"missing":0,"invalid":0} for k in ("repository","available_version","flags","installed_version")}
     for r in rows:
         if not isinstance(r,dict) or not store_identifier(r.get("slug"),APP):
             omitted["unsupported_identity"]+=1;continue
@@ -147,13 +156,22 @@ def app_store_catalog(ws,*,with_summary=False):
             omitted["duplicate_identity"]+=1;continue
         if target=="self" or "ha_control_bridge" in target:
             omitted["protected"]+=1;continue
-        if (not store_identifier(r.get("repository"),APP) or not store_identifier(r.get("version_latest"),VERSION)
-            or type(r.get("installed")) is not bool or type(r.get("available")) is not bool
-            or (r["installed"] and not store_identifier(r.get("version"),VERSION))):
-            omitted["unsupported_metadata"]+=1;continue
+        problem=None
+        if not store_identifier(r.get("repository"),APP):problem=("repository",r.get("repository"),True)
+        elif not store_identifier(r.get("version_latest"),VERSION):problem=("available_version",r.get("version_latest"),True)
+        elif type(r.get("installed")) is not bool or type(r.get("available")) is not bool:
+            problem=("flags",None if r.get("installed") is None or r.get("available") is None else False,False)
+        elif r["installed"] and not store_identifier(r.get("version"),VERSION):problem=("installed_version",r.get("version"),True)
+        if problem is not None:
+            omitted["unsupported_metadata"]+=1
+            metadata_rejection(rejected,*problem)
+            continue
         result.append({"slug":target,"repository":r["repository"],"version":r["version"] if r["installed"] else None,"version_latest":r["version_latest"],"installed":r["installed"],"available":r["available"]})
     result.sort(key=lambda r:r["slug"])
-    if with_summary:return result,{"source_total":len(rows),"omitted":omitted}
+    if with_summary:
+        summary={"source_total":len(rows),"omitted":omitted}
+        if with_diagnostics:summary["metadata_coverage"]=store_coverage(rejected,result,("version","version_latest"))
+        return result,summary
     return result
 
 def app_store_state(target,ws):
@@ -266,12 +284,13 @@ def inspect_restore(op,ws,now):
         fail("RECOVERY_BACKUP_REQUIRED")
     return {"target":target,"recovery":recovery,"metadata_version":1}
 
-def marketplace_catalog(ws,*,with_summary=False):
+def marketplace_catalog(ws,*,with_summary=False,with_diagnostics=False):
     """Eligible native Marketplace projection; ambiguous IDs never writable."""
     data=ws("marketplace/repositories/list",{"categories":["integration"]})
     if not isinstance(data,list) or len(data)>20000:fail("INVALID_UPSTREAM_RESPONSE")
     rows=[];counts={}
     omitted={"unsupported_identity":0,"duplicate_identity":0,"protected":0,"unsupported_metadata":0}
+    rejected={k:{"missing":0,"invalid":0} for k in ("category","repository_name","domain","flags","installed_version","available_version")}
     for r in data:
         if isinstance(r,dict) and isinstance(r.get("id"),str):
             counts[r["id"]]=counts.get(r["id"],0)+1
@@ -282,18 +301,32 @@ def marketplace_catalog(ws,*,with_summary=False):
         if counts[target]!=1:
             omitted["duplicate_identity"]+=1;continue
         name=r.get("full_name");domain=r.get("domain")
-        if (r.get("category")!="integration" or not store_identifier(name,re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}\Z"))
-            or not store_identifier(domain,re.compile(r"[a-z0-9_]{1,80}\Z"))
-            or any(type(r.get(k)) is not bool for k in ("installed","can_install","custom"))):
-            omitted["unsupported_metadata"]+=1;continue
+        problem=None
+        if r.get("category")!="integration":problem=("category",r.get("category"),True)
+        elif not store_identifier(name,re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}\Z")):problem=("repository_name",name,True)
+        elif not store_identifier(domain,re.compile(r"[a-z0-9_]{1,80}\Z")):problem=("domain",domain,True)
+        elif any(type(r.get(k)) is not bool for k in ("installed","can_install","custom")):
+            problem=("flags",None if any(r.get(k) is None for k in ("installed","can_install","custom")) else False,False)
+        if problem is not None:
+            omitted["unsupported_metadata"]+=1
+            metadata_rejection(rejected,*problem)
+            continue
         if domain in ("ha_control","ha_control_bridge","marketplace","homeassistant","hassio","websocket_api","auth") or "ha-control" in name.lower():
             omitted["protected"]+=1;continue
         installed,latest=r.get("installed_version"),r.get("available_version")
-        if (installed!="" and not store_identifier(installed,VERSION)) or (latest!="" and not store_identifier(latest,VERSION)):
-            omitted["unsupported_metadata"]+=1;continue
+        problem=None
+        if installed!="" and not store_identifier(installed,VERSION):problem=("installed_version",installed)
+        elif latest!="" and not store_identifier(latest,VERSION):problem=("available_version",latest)
+        if problem is not None:
+            omitted["unsupported_metadata"]+=1
+            metadata_rejection(rejected,*problem)
+            continue
         rows.append({"id":target,"full_name":name,"domain":domain,"installed":r["installed"],"can_install":r["can_install"],"custom":r["custom"],"installed_version":installed,"available_version":latest})
     rows.sort(key=lambda x:x["id"])
-    if with_summary:return rows,{"source_total":len(data),"omitted":omitted}
+    if with_summary:
+        summary={"source_total":len(data),"omitted":omitted}
+        if with_diagnostics:summary["metadata_coverage"]=store_coverage(rejected,rows,("installed_version","available_version"))
+        return rows,summary
     return rows
 
 def marketplace_state(target,ws):
