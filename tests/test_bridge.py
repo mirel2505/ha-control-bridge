@@ -20,6 +20,14 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(req.full_url, "http://supervisor/core/api/config")
         self.assertEqual(req.get_method(), "GET")
 
+    def test_service_catalog_is_a_fixed_get(self):
+        opener=Mock()
+        opener.open.return_value.__enter__=Mock(return_value=io.BytesIO(b'[]'))
+        opener.open.return_value.__exit__=Mock(return_value=False)
+        self.assertEqual(bridge.read_core("services","test-token",opener),[])
+        req=opener.open.call_args.args[0]
+        self.assertEqual(req.full_url,"http://supervisor/core/api/services")
+        self.assertEqual(req.get_method(),"GET")
     def test_reject_arbitrary_paths(self):
         for path in ("http://example.org", "services/switch/turn_on", "../", "states/sensor.a/../b"):
             with self.subTest(path=path), self.assertRaisesRegex(bridge.BridgeError, "OPERATION_NOT_ALLOWED"):
