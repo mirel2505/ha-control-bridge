@@ -23,10 +23,12 @@ CASES=[
  ("water_heater.set_operation_mode","electric",{"operation_list":["electric","eco"]},"eco",None,"operation_mode"),
  ("fan.set_preset_mode","on",{"preset_mode":"low","preset_modes":["low","high"]},"high","preset_mode","preset_mode"),
  ("humidifier.set_mode","on",{"mode":"normal","available_modes":["normal","eco"]},"eco","mode","mode"),
+ ("climate.set_swing_horizontal_mode","cool",{"swing_horizontal_mode":"off","swing_horizontal_modes":["off","on"]},"on","swing_horizontal_mode","swing_horizontal_mode"),
+ ("climate.set_humidity","dry",{"humidity":45,"min_humidity":30,"max_humidity":80,"target_humidity_step":5},55,"humidity","humidity"),
 ]
 class ServiceParity(unittest.TestCase):
     def test_exact_approved_operations_and_readback(self):
-        self.assertEqual(len(RULES),29)
+        self.assertEqual(len(RULES),31)
         for service,initial,attrs,desired,observed_attr,data_key in CASES:
             with self.subTest(service=service):
                 entity=service.split(".")[0]+".demo"
@@ -90,6 +92,38 @@ class ServiceParity(unittest.TestCase):
                 plans.local_decision(p["id"],plans.local_pending()[0]["nonce"],"approve")
                 def apply(op):
                     row["attributes"][kind]="eco"
+                    row["state"]="off"
+                write=Mock(side_effect=apply)
+                with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):plans.execute(SETTINGS,p["id"],read,write)
+                self.assertEqual(plans.status(p["id"])["stage"],"uncertain")
+                write.assert_called_once()
+
+    def test_climate_adapters_recheck_state_limits_and_readback(self):
+        for service,kind,desired,attributes in (
+            ("climate.set_swing_horizontal_mode","swing_horizontal_mode","on",{"swing_horizontal_mode":"off","swing_horizontal_modes":["off","on"]}),
+            ("climate.set_humidity","humidity",55,{"humidity":45,"min_humidity":30,"max_humidity":80,"target_humidity_step":5}),
+        ):
+            with self.subTest(service=service):
+                row={"entity_id":"climate.demo","state":"cool","attributes":dict(attributes)}
+                read=lambda path:[{"domain":"climate","services":{service.split(".")[1]:{}}}] if path=="services" else row
+                args={"entity_id":"climate.demo","service":service,"value":desired}
+                for state in ("off","idle","unavailable","unknown"):
+                    row["state"]=state
+                    with self.assertRaises(BridgeError):operation(SETTINGS,args,read)
+                row["state"]="cool"
+                for bad in (True,None,"not_listed",56 if kind=="humidity" else 1):
+                    with self.assertRaises(BridgeError):operation(SETTINGS,{**args,"value":bad},read)
+                plans=Plans();p=plans.prepare(SETTINGS,args,read)
+                plans.local_decision(p["id"],plans.local_pending()[0]["nonce"],"approve")
+                row["state"]="off"
+                write=Mock()
+                with self.assertRaises(BridgeError):plans.execute(SETTINGS,p["id"],read,write)
+                write.assert_not_called()
+                row["state"]="cool"
+                plans=Plans();p=plans.prepare(SETTINGS,args,read)
+                plans.local_decision(p["id"],plans.local_pending()[0]["nonce"],"approve")
+                def apply(op):
+                    row["attributes"][kind]=desired
                     row["state"]="off"
                 write=Mock(side_effect=apply)
                 with self.assertRaisesRegex(BridgeError,"WRITE_UNVERIFIED"):plans.execute(SETTINGS,p["id"],read,write)

@@ -27,21 +27,44 @@ RULES={
     "climate.set_fan_mode":"fan_mode","climate.set_swing_mode":"swing_mode","climate.set_preset_mode":"preset_mode",
     "water_heater.set_temperature":"temperature","water_heater.set_operation_mode":"operation_mode",
     "fan.set_preset_mode":"preset_mode","humidifier.set_mode":"mode",
+    "climate.set_swing_horizontal_mode":"swing_horizontal_mode","climate.set_humidity":"humidity",
 }
 PERCENT_ATTRS={"humidity":"humidity","percentage":"percentage","position":"current_position","tilt_position":"current_tilt_position"}
-MODE_KINDS={"option","hvac_mode","fan_mode","swing_mode","preset_mode","operation_mode","mode"}
+MODE_KINDS={"option","hvac_mode","fan_mode","swing_mode","preset_mode","operation_mode","mode","swing_horizontal_mode"}
 # New mode adapters require an active device and a restorable advertised prior mode.
-ACTIVE_MODE_SERVICES={"fan.set_preset_mode","humidifier.set_mode"}
+ACTIVE_MODE_SERVICES={"fan.set_preset_mode","humidifier.set_mode","climate.set_swing_horizontal_mode"}
+ACTIVE_CLIMATE_SERVICES={"climate.set_swing_horizontal_mode","climate.set_humidity"}
+ACTIVE_HVAC_STATES={"heat","cool","heat_cool","auto","dry","fan_only"}
+
+def active_service_state(service,row):
+    if service in ACTIVE_CLIMATE_SERVICES:return row.get("state") in ACTIVE_HVAC_STATES
+    return row.get("state")=="on"
 
 def active_mode_prior(row,kind,value):
     attrs=row.get("attributes",{})
-    options=attrs.get("available_modes" if kind=="mode" else "preset_modes")
+    options=attrs.get({"mode":"available_modes","preset_mode":"preset_modes","swing_horizontal_mode":"swing_horizontal_modes"}[kind])
     prior=attrs.get(kind)
-    if row["state"]!="on" or not isinstance(options,list) or not 1<=len(options)<=100:
+    if not isinstance(options,list) or not 1<=len(options)<=100:
         raise BridgeError("INVALID_VALUE")
     if not all(isinstance(v,str) and 1<=len(v)<=120 and bool(v.strip()) and safe_text(v)!=REDACTED and safe_text(v)==v for v in (prior,value)) or prior not in options or value not in options:
         raise BridgeError("INVALID_VALUE")
     return prior
+
+def climate_humidity_prior(row,value):
+    attrs=row["attributes"]
+    low,high=attrs.get("min_humidity"),attrs.get("max_humidity")
+    step=attrs.get("target_humidity_step")
+    prior=attrs.get("humidity")
+    if not numeric(low) or not numeric(high) or not 0<=low<=high<=100:
+        raise BridgeError("INVALID_VALUE")
+    if step is not None and (not numeric(step) or step<=0):raise BridgeError("INVALID_VALUE")
+    for v in (prior,value):
+        if not numeric(v) or int(v)!=v or not low<=v<=high:
+            raise BridgeError("INVALID_VALUE")
+        if step is not None and abs((v-low)/step-round((v-low)/step))>1e-6:
+            raise BridgeError("INVALID_VALUE")
+    return prior
+
 def numeric(v):
     return type(v) in (int,float) and -1e12<=v<=1e12 and math.isfinite(v)
 
@@ -130,6 +153,10 @@ def operation(settings,args,read=read_core):
         except (ValueError,TypeError):raise BridgeError("STATE_UNAVAILABLE") from None
         if not numeric(prior):raise BridgeError("STATE_UNAVAILABLE")
         data["temperature" if kind=="temperature" else "value"]=value
+    elif service=="climate.set_humidity":
+        if not active_service_state(service,row):raise BridgeError("INVALID_VALUE")
+        prior=climate_humidity_prior(row,value)
+        data[kind]=value
     elif kind in PERCENT_ATTRS:
         low=attrs.get("min_humidity") if kind=="humidity" else 0
         high=attrs.get("max_humidity") if kind=="humidity" else 100
@@ -141,6 +168,7 @@ def operation(settings,args,read=read_core):
             raise BridgeError("INVALID_VALUE")
         data[kind]=value
     elif service in ACTIVE_MODE_SERVICES:
+        if not active_service_state(service,row):raise BridgeError("INVALID_VALUE")
         prior=active_mode_prior(row,kind,value)
         data[kind]=value
     elif kind in MODE_KINDS:
@@ -406,7 +434,7 @@ class Plans:
             write(op)
             observed=read("states/"+op["entity_id"])
             if not isinstance(observed,dict) or observed.get("entity_id")!=op["entity_id"]:raise BridgeError("WRITE_UNVERIFIED")
-            if op["service"] in ACTIVE_MODE_SERVICES and observed.get("state")!="on":raise BridgeError("WRITE_UNVERIFIED")
+            if op["service"] in ACTIVE_MODE_SERVICES|ACTIVE_CLIMATE_SERVICES and not active_service_state(op["service"],observed):raise BridgeError("WRITE_UNVERIFIED")
             try:
                 value=observed_value(observed,op["kind"])
             except (KeyError,ValueError,TypeError):raise BridgeError("WRITE_UNVERIFIED") from None
