@@ -459,3 +459,44 @@ class IntegrationRevisionTests(unittest.TestCase):
         ws.return_value=[rows[1],rows[1]]
         with self.assertRaisesRegex(BridgeError,"INVALID_UPSTREAM_RESPONSE"):
             admin_read(SETTINGS,args,ws)
+
+
+class DashboardResourceCatalogTests(unittest.TestCase):
+    def test_summary_detects_new_packages_without_urls_or_content(self):
+        rows=[{"id":"a","url":"/hacsfiles/mushroom/mushroom.js?v=hidden-value","type":"module"},
+              {"id":"b","url":"/local/private-file.js","type":"module"},
+              {"id":"c","url":"https://example.invalid/private-url","type":"css"},
+              {"id":"d","url":"data:text/javascript,private-source","type":"module"}]
+        ws=Mock(return_value=rows)
+        args={"dataset":"dashboard_resources"}
+        result=admin_read(SETTINGS,args,ws)
+        self.assertEqual(ws.call_args.args,("lovelace/resources/list",{}))
+        self.assertEqual(sum(r["resource_count"] for r in result["items"]),4)
+        self.assertIn({"origin":"hacsfiles","package":"mushroom","resource_type":"module","resource_count":1},result["items"])
+        self.assertFalse(result["frontend_load_verified"])
+        for value in ("hidden-value","private-file","private-url","private-source"):
+            self.assertNotIn(value,json.dumps(result))
+        ws.return_value=list(reversed(rows))
+        self.assertEqual(admin_read(SETTINGS,{**args,"catalog_sha256":result["catalog_sha256"]},ws),result)
+        ws.return_value=rows+[{"url":"/hacsfiles/future-card/card.js","type":"module"}]
+        with self.assertRaisesRegex(BridgeError,"CATALOG_CHANGED"):
+            admin_read(SETTINGS,{**args,"catalog_sha256":result["catalog_sha256"]},ws)
+    def test_safe_grouping_and_scope(self):
+        ws=Mock(return_value=[{"url":"/hacsfiles/api_key/card.js","type":"module"},
+                             {"url":"/hacsfiles/demo/card.js","type":"future_type"},
+                             {"url":"/hacsfiles/demo/card2.js","type":"future_type"}])
+        args={"dataset":"dashboard_resources","limit":1}
+        first=admin_read(SETTINGS,args,ws)
+        self.assertEqual(first["total"],2)
+        self.assertEqual(first["next_offset"],1)
+        self.assertIsNone(first["items"][0]["package"])
+        second=admin_read(SETTINGS,{**args,"offset":1,"catalog_sha256":first["catalog_sha256"]},ws)
+        self.assertEqual(second["items"],[{"origin":"hacsfiles","package":"demo","resource_type":"other","resource_count":2}])
+        self.assertNotIn("api_key",json.dumps(first))
+        ws.reset_mock()
+        for bad in ({**args,"catalog_sha256":"invalid"},{**args,"url":"https://example.invalid"}):
+            with self.assertRaises(BridgeError):admin_read(SETTINGS,bad,ws)
+        with self.assertRaises(BridgeError):admin_read({**SETTINGS,"read_scope":"selected"},args,ws)
+        ws.assert_not_called()
+        ws.return_value=[{"url":"/local/demo.js"}]
+        with self.assertRaisesRegex(BridgeError,"INVALID_UPSTREAM_RESPONSE"):admin_read(SETTINGS,args,ws)
