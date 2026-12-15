@@ -55,3 +55,22 @@ class MarketplaceCatalogTests(unittest.TestCase):
         self.assertNotIn("metadata_coverage",app_store_catalog(ws,with_summary=True)[1])
         for item in bad:
             with self.assertRaisesRegex(BridgeError,"APP_STORE_UNVERIFIED"):app_store_state(item["slug"],ws)
+
+    def test_unresolved_domain_read_only_projection(self):
+        row={"id":"123","full_name":"demo/integration","domain":"demo","category":"integration","installed":False,"can_install":True,"custom":False,"installed_version":"","available_version":"1.0"}
+        candidates=[{**row,"id":"124","domain":None},{**row,"id":"125","domain":None,"installed":True},
+                    {**row,"id":"126","domain":None,"full_name":"demo/ha-control"},
+                    {**row,"id":"127","domain":None,"can_install":None},
+                    {**row,"id":"128","domain":None,"available_version":None},
+                    {**row,"id":"129","domain":None},{**row,"id":"129","domain":None},
+                    {k:v for k,v in {**row,"id":"130"}.items() if k!="domain"},
+                    {**row,"id":"131","domain":""}]
+        ws=Mock(return_value=[row,*candidates])
+        rows,summary=marketplace_catalog(ws,with_summary=True,with_diagnostics=True,with_unresolved=True)
+        strict,legacy=marketplace_catalog(ws,with_summary=True,with_diagnostics=True)
+        self.assertEqual(rows,strict)
+        self.assertEqual(summary.pop("unresolved_domain_rows"),[{"id":"124","full_name":"demo/integration","domain":None,"action_eligible":False}])
+        self.assertEqual(summary,legacy)
+        for candidate in candidates:
+            with self.assertRaisesRegex(BridgeError,"MARKETPLACE_REPOSITORY_UNVERIFIED"):
+                marketplace_state(candidate["id"],ws)
