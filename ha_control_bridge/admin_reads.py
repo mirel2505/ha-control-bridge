@@ -232,9 +232,13 @@ def exact_config_projection(dataset,identifier,read):
 def config_projection(dataset,identifier,data,entity=None):
     domain=dataset.removesuffix("_config")
     if not isinstance(data,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-    if domain in {"automation","scene"} and data.get("id")!=identifier:raise BridgeError("CONFIG_ID_UNVERIFIED")
+    identity_bound=domain in {"automation","scene"}
+    if identity_bound and (not isinstance(identifier,str) or not CONFIG_ID.fullmatch(identifier) or SECRET.search(identifier) or data.get("id")!=identifier):raise BridgeError("CONFIG_ID_UNVERIFIED")
     coverage={"scope":"bridge_filter_pass","omitted_fields":0,"redacted_values":0}
-    result=filtered_tree(data,CONFIG_FIELDS,coverage=coverage)
+    # The root ID has already been checked against the exact native identity.
+    # Keep it separate from generic free-text filtering; nested IDs stay filtered.
+    result=filtered_tree({k:v for k,v in data.items() if k!="id"} if identity_bound else data,CONFIG_FIELDS,coverage=coverage)
+    if identity_bound:result["id"]=identifier
     if domain in ("automation","script"):
         ref=data.get("use_blueprint")
         if isinstance(ref,dict) and blueprint_path(ref.get("path")):
