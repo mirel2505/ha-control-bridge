@@ -39,7 +39,7 @@ HELPER_TYPES=("input_number","input_boolean","input_datetime","input_select","in
 HELPER_PLATFORMS=frozenset((*HELPER_TYPES,"group","template","utility_meter","integration","derivative","threshold","statistics","min_max"))
 HELPER_FIELDS=("id","name","icon","min","max","step","mode","unit_of_measurement","device_class","has_date","has_time","duration","restore","initial","initial_state","options")
 ENERGY_FIELDS=frozenset(("energy_sources","device_consumption","device_consumption_water","type","name","flow_from","flow_to","stat_energy_from","stat_energy_to","stat_cost","stat_compensation","stat_consumption","stat_rate","entity_energy_price","entity_energy_price_from","entity_energy_price_to","number_energy_price","number_energy_price_from","number_energy_price_to","cost_adjustment_day","config_entry_solar_forecast","included_in_stat"))
-CONFIG_FIELDS=frozenset(("id","alias","mode","max","max_exceeded","initial_state","trigger","triggers","condition","conditions","action","actions","sequence","platform","entity_id","device_id","domain","type","event_type","from","to","not_from","not_to","above","below","attribute","match","continue_on_error","for","hours","minutes","seconds","at","before","after","weekday","enabled","service","target","data","value","temperature","hvac_mode","brightness","percentage","option","state","delay","days","milliseconds","timeout","continue_on_timeout","wait_for_trigger","choose","default","if","then","else","parallel","repeat","count","while","until","name","entities"))
+CONFIG_FIELDS=frozenset(("id","alias","mode","max","max_exceeded","initial_state","trigger","triggers","condition","conditions","action","actions","sequence","platform","entity_id","device_id","domain","type","event_type","from","to","not_from","not_to","above","below","attribute","match","continue_on_error","for","hours","minutes","seconds","at","before","after","weekday","enabled","service","target","data","value","temperature","hvac_mode","brightness","percentage","option","state","delay","days","milliseconds","timeout","continue_on_timeout","wait_for_trigger","stop","error","choose","default","if","then","else","parallel","repeat","count","while","until","name","entities"))
 CONFIG_ID=re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,149}\Z")
 DATASETS=tuple(REGISTRIES)+tuple(k for k in SUPERVISOR if k!="apps")+("dashboard_config","helpers","helper_configs","energy","automation_config","script_config","scene_config","catalog_snapshot","trace_list","trace_detail","system_health","config_flows","integration_catalog","blueprint_detail","todo_items","local_clock","registry_search","live_context","action_search","supervisor_log_sample","marketplace_repositories","app_store","supervisor_access","health_audit","entity_dependencies","dashboard_references","maintenance_audit")
 DASH_ID=re.compile(r"[a-z0-9_-]{1,80}\Z")
@@ -700,15 +700,43 @@ def action_selector(info):
             constraints[key]=config[key]
     return {"selector_status":"projected","selector_type":kind,"selector_constraints":constraints}
 
+def action_fields(fields):
+    """Project flat fields and one native presentation section, not raw schemas."""
+    if not isinstance(fields,dict) or len(fields)>200:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+    params=[];seen=set();omitted=0;visited=0
+    def visit(items,section=None):
+        nonlocal omitted,visited
+        for key,info in sorted(items.items()):
+            visited+=1
+            if visited>400:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            if not safe_identifier(key,DOMAIN):
+                omitted+=1
+                continue
+            if not isinstance(info,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            if "fields" in info:
+                children=info["fields"]
+                if section is not None or not isinstance(children,dict) or len(children)>200 or "selector" in info or "required" in info:
+                    omitted+=1
+                    continue
+                visit(children,key)
+                continue
+            if key in seen or len(params)>=200:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
+            seen.add(key)
+            params.append({"key":key,"required":info.get("required") is True,**action_selector(info),**({"section":section} if section is not None else {})})
+    visit(fields)
+    return params,omitted
+
 def action_search(args,read):
-    offset,limit=page(args,("dataset","query"))
+    offset,limit=page(args,("dataset","query","domain"))
+    domain_filter=args.get("domain")
+    if "domain" in args and not safe_identifier(domain_filter,DOMAIN):raise BridgeError("INVALID_ARGUMENTS")
     query=args.get("query")
     if not isinstance(query,str) or not query.strip() or len(query)>100 or SECRET.search(query) or limit>50:raise BridgeError("INVALID_ARGUMENTS")
     words=search_text(query).replace("."," ").split()
     results=[];seen=set()
     for row in rows_checked(read("services")):
         domain=row.get("domain")
-        if not safe_identifier(domain,DOMAIN):continue
+        if not safe_identifier(domain,DOMAIN) or domain_filter is not None and domain!=domain_filter:continue
         services=row.get("services")
         if not isinstance(services,dict) or len(services)>2000:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
         for service,meta in services.items():
@@ -720,14 +748,8 @@ def action_search(args,read):
             if not all(w in head for w in words):continue
             if action in seen:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
             seen.add(action)
-            fields=meta.get("fields",{})
-            if not isinstance(fields,dict) or len(fields)>200:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-            params=[]
-            for key,info in sorted(fields.items()):
-                if not safe_identifier(key,DOMAIN):continue
-                if not isinstance(info,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-                params.append({"key":key,"required":info.get("required") is True,**action_selector(info)})
-            results.append({"action":action,"name":name,"fields":params,"has_target":isinstance(meta.get("target"),dict)})
+            params,omitted=action_fields(meta.get("fields",{}))
+            results.append({"action":action,"name":name,"fields":params,"has_target":isinstance(meta.get("target"),dict),"field_listing_complete":omitted==0,"omitted_field_entries":omitted})
     results.sort(key=lambda r:(0 if search_text(r["action"])==search_text(query) else 1,r["action"]))
     return {"dataset":"action_search",**paginate(results,offset,limit),"filtered":True,"scope":"service_metadata_only"}
 
