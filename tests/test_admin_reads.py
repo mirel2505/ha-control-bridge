@@ -233,7 +233,11 @@ class ContextReadTests(unittest.TestCase):
         with self.assertRaises(BridgeError):admin_read({**SETTINGS,"read_scope":"selected"},{"dataset":"live_context"},ws,read)
     def test_action_metadata_is_not_execution_permission(self):
         r=admin_read(SETTINGS,{"dataset":"action_search","query":"light turn on"},read=lambda _:[{"domain":"light","services":{"turn_on":{"name":"Turn on","fields":{"brightness":{"required":False,"default":"private-value"},"api_key":{}},"target":{"entity":{"domain":"light"}}}}}])
-        self.assertEqual(r["items"],[{"action":"light.turn_on","name":"Turn on","fields":[{"key":"brightness","required":False,"selector_status":"not_advertised"}],"has_target":True,"field_listing_complete":False,"omitted_field_entries":1}])
+        self.assertEqual(len(r["items"]),1)
+        item=r["items"][0]
+        self.assertRegex(item.pop("native_schema_sha256"),r"^[a-f0-9]{64}$")
+        self.assertEqual(item,{"action":"light.turn_on","name":"Turn on","fields":[{"key":"brightness","required":False,"selector_status":"not_advertised"}],"has_target":True,"field_listing_complete":False,"omitted_field_entries":1,"fields_advertised":True})
+        self.assertRegex(r["catalog_sha256"],r"^[a-f0-9]{64}$")
         self.assertNotIn("private-value",json.dumps(r))
 
     def test_dynamic_selector_metadata_is_partial_and_does_not_expose_values(self):
@@ -399,3 +403,22 @@ class NativeServiceSectionTests(unittest.TestCase):
         rows=[{"domain":"future_extension","services":{"adjust":{"fields":{"advanced":{"fields":{"amount":{}}},"amount":{}}}}}]
         with self.assertRaisesRegex(BridgeError,"INVALID_UPSTREAM_RESPONSE"):
             admin_read(SETTINGS,{"dataset":"action_search","query":"adjust"},read=lambda _:rows)
+
+
+class DynamicServiceRevisionTests(unittest.TestCase):
+    def test_projected_catalog_revision_refresh_and_drift(self):
+        rows=[{"domain":"future_extension","services":{"adjust":{"fields":{"amount":{"required":True,"selector":{"number":{"min":0,"max":10}}}}}}}]
+        args={"dataset":"action_search","query":"future_extension","limit":1}
+        one=admin_read(SETTINGS,args,read=lambda _:rows)
+        same=admin_read(SETTINGS,{**args,"catalog_sha256":one["catalog_sha256"]},read=lambda _:rows)
+        self.assertEqual(one,same)
+        rows[0]["services"]["adjust"]["fields"]["amount"]["selector"]["number"]["max"]=9
+        with self.assertRaisesRegex(BridgeError,"CATALOG_CHANGED"):
+            admin_read(SETTINGS,{**args,"catalog_sha256":one["catalog_sha256"]},read=lambda _:rows)
+        two=admin_read(SETTINGS,args,read=lambda _:rows)
+        self.assertNotEqual(one["catalog_sha256"],two["catalog_sha256"])
+        self.assertNotEqual(one["items"][0]["native_schema_sha256"],two["items"][0]["native_schema_sha256"])
+        rows[0]["services"]["another"]={}
+        three=admin_read(SETTINGS,args,read=lambda _:rows)
+        self.assertEqual(three["total"],2)
+        self.assertNotEqual(two["catalog_sha256"],three["catalog_sha256"])
