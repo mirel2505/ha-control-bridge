@@ -284,11 +284,11 @@ def inspect_restore(op,ws,now):
         fail("RECOVERY_BACKUP_REQUIRED")
     return {"target":target,"recovery":recovery,"metadata_version":1}
 
-def marketplace_catalog(ws,*,with_summary=False,with_diagnostics=False):
+def marketplace_catalog(ws,*,with_summary=False,with_diagnostics=False,with_unresolved=False):
     """Eligible native Marketplace projection; ambiguous IDs never writable."""
     data=ws("marketplace/repositories/list",{"categories":["integration"]})
     if not isinstance(data,list) or len(data)>20000:fail("INVALID_UPSTREAM_RESPONSE")
-    rows=[];counts={}
+    rows=[];counts={};unresolved=[]
     omitted={"unsupported_identity":0,"duplicate_identity":0,"protected":0,"unsupported_metadata":0}
     rejected={k:{"missing":0,"invalid":0} for k in ("category","repository_name","domain","flags","installed_version","available_version")}
     for r in data:
@@ -308,6 +308,15 @@ def marketplace_catalog(ws,*,with_summary=False,with_diagnostics=False):
         elif any(type(r.get(k)) is not bool for k in ("installed","can_install","custom")):
             problem=("flags",None if any(r.get(k) is None for k in ("installed","can_install","custom")) else False,False)
         if problem is not None:
+            # Core Marketplace lists integration repositories before their domain
+            # is resolved. Preserve the legacy strict catalog and expose only a
+            # separate read-only projection of this documented native shape.
+            if (with_unresolved and problem[0]=="domain" and "domain" in r and domain is None
+                and "ha-control" not in name.lower()
+                and r.get("installed") is False
+                and all(type(r.get(k)) is bool for k in ("installed","can_install","custom"))
+                and all(r.get(k)=="" or store_identifier(r.get(k),VERSION) for k in ("installed_version","available_version"))):
+                unresolved.append({"id":target,"full_name":name,"domain":None,"action_eligible":False})
             omitted["unsupported_metadata"]+=1
             metadata_rejection(rejected,*problem)
             continue
@@ -326,6 +335,7 @@ def marketplace_catalog(ws,*,with_summary=False,with_diagnostics=False):
     if with_summary:
         summary={"source_total":len(data),"omitted":omitted}
         if with_diagnostics:summary["metadata_coverage"]=store_coverage(rejected,rows,("installed_version","available_version"))
+        if with_unresolved:summary["unresolved_domain_rows"]=sorted(unresolved,key=lambda r:r["id"])
         return rows,summary
     return rows
 
