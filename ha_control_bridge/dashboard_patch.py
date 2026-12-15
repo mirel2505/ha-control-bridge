@@ -47,7 +47,11 @@ def parent_path_valid(path):
     while i<len(path):
         token=path[i]
         if token=="popup":
-            if i==0 or path[i-2]!="cards":return False
+            if i<2 or not (path[i-2]=="cards" or path[i-1]=="card"):return False
+            i+=1
+            continue
+        if token=="card":
+            if i<4 or not (path[i-1] in ("card","popup") or path[i-2] in ("cards","badges")):return False
             i+=1
             continue
         if token not in (("views",) if i==0 else ("cards","sections","badges")) or i+1>=len(path) or type(path[i+1]) is not int or not 0<=path[i+1]<=999:return False
@@ -58,7 +62,7 @@ def nested_path(path):
     if not isinstance(path,list) or not 6<=len(path)<=15:return None
     for count in range(2,5):
         prefix,suffix=path[:-count],path[-count:]
-        if len(prefix)>=4 and (prefix[-1]=="popup" or prefix[-2] in ("cards","badges")) and parent_path_valid(prefix) and visual_leaf_path(suffix):return prefix,suffix
+        if len(prefix)>=4 and (prefix[-1] in ("popup","card") or prefix[-2] in ("cards","badges")) and parent_path_valid(prefix) and visual_leaf_path(suffix):return prefix,suffix
     return None
 
 def path_valid(path):
@@ -68,7 +72,7 @@ def path_valid(path):
 
 def array_path_valid(path):
     if path==["views"]:return True
-    return isinstance(path,list) and 3<=len(path)<=15 and path[-1] in ("cards","sections","badges") and parent_path_valid(path[:-1])
+    return isinstance(path,list) and 3<=len(path)<=15 and "card" not in path and path[-1] in ("cards","sections","badges") and parent_path_valid(path[:-1])
 
 def order_valid(order):
     return isinstance(order,list) and 2<=len(order)<=100 and all(type(i) is int for i in order) and sorted(order)==list(range(len(order))) and order!=list(range(len(order)))
@@ -313,7 +317,7 @@ def patch_request(op):
         if set(edit) not in ({"path","value"},{"path","remove"}):fail()
         path=path_valid(edit["path"])
         nested=nested_path(path) is not None
-        if (nested or path[-1] in DISPLAY_FIELDS or visual_field(path[-1])) and "expected_sha256" not in v:fail()
+        if (nested or "card" in path or path[-1] in DISPLAY_FIELDS or visual_field(path[-1])) and "expected_sha256" not in v:fail()
         k=tuple(path)
         if any(k[:len(old)]==old or old[:len(k)]==k for old in seen):fail()
         if "remove" in edit:
@@ -350,6 +354,17 @@ def popup_content(card):
     if not isinstance(content,dict) or not isinstance(content.get("type"),str):fail("DASHBOARD_PATH_UNVERIFIED")
     return content
 
+def single_child_card(wrapper):
+    """Recognize existing typed single-card wrappers, not arbitrary map paths."""
+    if not isinstance(wrapper,dict):return None
+    kind=wrapper.get("type")
+    if kind!="conditional" and not custom_kind(kind):return None
+    child=wrapper.get("card")
+    if not isinstance(child,dict):return None
+    child_kind=child.get("type")
+    if not isinstance(child_kind,str) or not re.fullmatch(r"(?:custom:)?[a-z][a-z0-9_-]{0,99}",child_kind) or SECRET.search(child_kind):return None
+    return child
+
 def parent_node(raw,path):
     if not parent_path_valid(path):fail("DASHBOARD_PATH_UNVERIFIED")
     current=raw
@@ -357,6 +372,10 @@ def parent_node(raw,path):
     while i<len(path):
         if path[i]=="popup":
             current=popup_content(current)
+            i+=1
+        elif path[i]=="card":
+            current=single_child_card(current)
+            if current is None:fail("DASHBOARD_PATH_UNVERIFIED")
             i+=1
         else:
             if not isinstance(current,dict) or not isinstance(current.get(path[i]),list) or path[i+1]>=len(current[path[i]]):fail("DASHBOARD_PATH_UNVERIFIED")
