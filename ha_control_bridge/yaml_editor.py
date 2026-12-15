@@ -86,7 +86,12 @@ def blueprint_default_path(path):
 def entity_value_path(path):
     return blueprint_input_path(path) or blueprint_default_path(path)
 
-def block_entity_list(v):
+WEEKDAYS=frozenset(("mon","tue","wed","thu","fri","sat","sun"))
+
+def list_member(v,weekday=False):
+    return v in WEEKDAYS if weekday else bool(LIST_ENTITY.fullmatch(v) and not SECRET.search(v))
+
+def block_entity_list(v,weekday=False):
     if not isinstance(v,str) or not v.startswith("- ") or not 3<=len(v)<=512:return None
     lines=v.split("\n")
     if len(lines)>8:return None
@@ -99,17 +104,18 @@ def block_entity_list(v):
             if indent is not None and indent!=len(match[1]):return None
             indent=len(match[1])
         ids.append(match[2])
-    if len(set(ids))!=len(ids) or any(not LIST_ENTITY.fullmatch(x) or SECRET.search(x) for x in ids):return None
+    if len(set(ids))!=len(ids) or any(not list_member(x,weekday) for x in ids):return None
     return ids,indent
 
 def entity_list_lexeme(v,path):
-    if not path or (path[-1] not in ("entity_id","entities") and not entity_value_path(path)) or not isinstance(v,str) or not 3<=len(v)<=512:return None
+    weekday=bool(path and path[-1]=="weekday")
+    if not path or (path[-1] not in ("entity_id","entities","weekday") and not entity_value_path(path)) or not isinstance(v,str) or not 3<=len(v)<=512:return None
     if v.startswith("- "):
-        block=block_entity_list(v)
+        block=block_entity_list(v,weekday)
         return block[0] if block is not None else None
     if not v.startswith("[") or not v.endswith("]"):return None
     ids=[x.strip(" ") for x in v[1:-1].split(",")]
-    if not 1<=len(ids)<=8 or len(set(ids))!=len(ids) or any(not LIST_ENTITY.fullmatch(x) or SECRET.search(x) for x in ids):return None
+    if not 1<=len(ids)<=8 or len(set(ids))!=len(ids) or any(not list_member(x,weekday) for x in ids):return None
     return ids
 
 PACKAGE_NAME=re.compile(r"[a-z][a-z0-9_]{0,39}\Z")
@@ -185,7 +191,7 @@ def valid_scalar_patch(p,receipt=False):
         before_block,after_block=p["prior"].startswith("- "),p["value"].startswith("- ")
         if before_block!=after_block:return False
         if before_block:
-            before,after=block_entity_list(p["prior"]),block_entity_list(p["value"])
+            before,after=block_entity_list(p["prior"],path[-1]=="weekday"),block_entity_list(p["value"],path[-1]=="weekday")
             if before is None or after is None or before[1] is not None and after[1] is not None and before[1]!=after[1]:return False
     if entity_value_path(path) and tag=="tag:yaml.org,2002:str":
         prior,value=p["prior"][1:-1],p["value"][1:-1]
@@ -239,6 +245,14 @@ def validate_visual_card(node):
     matches=[v for k,v in node.value if isinstance(k,yaml.ScalarNode) and k.tag=="tag:yaml.org,2002:str" and k.value=="type"]
     if len(matches)!=1 or not isinstance(matches[0],yaml.ScalarNode) or matches[0].tag!="tag:yaml.org,2002:str" or not custom_kind(matches[0].value):raise BridgeError("YAML_EDIT_UNSAFE")
 
+def validate_weekday_parent(node):
+    if not isinstance(node,yaml.MappingNode) or node.tag!="tag:yaml.org,2002:map":raise BridgeError("YAML_EDIT_UNSAFE")
+    keys=[k.value for k,v in node.value if isinstance(k,yaml.ScalarNode) and k.tag=="tag:yaml.org,2002:str"]
+    if len(keys)!=len(node.value) or len(set(keys))!=len(keys):raise BridgeError("YAML_EDIT_UNSAFE")
+    values={k.value:v for k,v in node.value}
+    condition=values.get("condition")
+    if not isinstance(condition,yaml.ScalarNode) or condition.tag!="tag:yaml.org,2002:str" or condition.value!="time":raise BridgeError("YAML_EDIT_UNSAFE")
+
 def scalar_patch(data,p):
     if not valid_scalar_patch(p):raise BridgeError("INVALID_ARGUMENTS")
     if not isinstance(data,bytes) or not 0<len(data)<=MAX_EDIT:raise BridgeError("YAML_EDIT_SIZE")
@@ -252,6 +266,7 @@ def scalar_patch(data,p):
         visual_string=visual_yaml_string(p["value"],path)
         visual_context=visual_yaml_path(path) if visual_string is not None else None
         for pos,k in enumerate(path):
+            if pos==len(path)-1 and k=="weekday":validate_weekday_parent(node)
             if visual_context is not None and pos==len(visual_context[0]):validate_visual_card(node)
             if isinstance(k,str):
                 if not isinstance(node,yaml.MappingNode) or node.tag!="tag:yaml.org,2002:map":raise BridgeError("YAML_EDIT_UNSAFE")
@@ -293,7 +308,7 @@ def scalar_patch(data,p):
             elif node.flow_style in (False,None):
                 # Match original indentation and literal block style. Never
                 # remove comments inside the replaced range or consume sibling keys.
-                before=block_entity_list(prior);after=block_entity_list(p["value"])
+                before=block_entity_list(prior,path[-1]=="weekday");after=block_entity_list(p["value"],path[-1]=="weekday")
                 if before is None or after is None or any(x[1] is not None and x[1]!=node.start_mark.column for x in (before,after)):raise BridgeError("YAML_EDIT_UNSAFE")
             else:raise BridgeError("YAML_EDIT_UNSAFE")
         elif not isinstance(node,yaml.ScalarNode):raise BridgeError("YAML_EDIT_UNSAFE")
@@ -305,7 +320,7 @@ def scalar_patch(data,p):
         if prior==p["value"]:raise BridgeError("CONFIG_NO_CHANGE")
         new_text=raw[:start]+p["value"]+raw[end:]
         block_after=visual_block(p["value"],path)
-        if visual_context is not None or block_after is not None or node.tag=="tag:yaml.org,2002:seq" and node.flow_style in (False,None):
+        if visual_context is not None or block_after is not None or node.tag=="tag:yaml.org,2002:seq" and (node.flow_style in (False,None) or path[-1]=="weekday"):
             # Compare the complete syntax trees with the one target masked.
             # This does not resolve opaque tags or disclose their contents.
             def signature(n,remaining=None):
@@ -334,7 +349,7 @@ def scalar_patch(data,p):
                 if not isinstance(check,yaml.ScalarNode) or check.tag!="tag:yaml.org,2002:str" or check.style!=node.style or check.value!=visual_string:raise BridgeError("YAML_EDIT_UNSAFE")
             elif block_after is not None:
                 if not visual_block_matches(check,block_after):raise BridgeError("YAML_EDIT_UNSAFE")
-            elif not isinstance(check,yaml.SequenceNode) or check.tag!=node.tag or check.flow_style not in (False,None) or any(not isinstance(x,yaml.ScalarNode) or x.tag!="tag:yaml.org,2002:str" or x.style is not None for x in check.value) or [x.value for x in check.value]!=entity_list_lexeme(p["value"],path):raise BridgeError("YAML_EDIT_UNSAFE")
+            elif not isinstance(check,yaml.SequenceNode) or check.tag!=node.tag or check.flow_style!=node.flow_style or any(not isinstance(x,yaml.ScalarNode) or x.tag!="tag:yaml.org,2002:str" or x.style is not None for x in check.value) or [x.value for x in check.value]!=entity_list_lexeme(p["value"],path):raise BridgeError("YAML_EDIT_UNSAFE")
         desired=new_text.encode("utf-8")
         if len(desired)>MAX_EDIT:raise BridgeError("YAML_EDIT_SIZE")
         return desired,{"node_path":p["node_path"],"prior":prior,"value":p["value"]}

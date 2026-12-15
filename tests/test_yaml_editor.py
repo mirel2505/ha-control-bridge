@@ -390,3 +390,23 @@ class NestedVisualYamlTests(unittest.TestCase):
             with self.assertRaises(BridgeError):y.scalar_patch(raw,{"node_path":["appearance","color"],"value":'"blue"'})
             raw=b'appearance:\n  visible: true\n  width: 10\n'+suffix
             with self.assertRaises(BridgeError):y.scalar_patch(raw,{"node_path":["appearance"],"value":"visible: false\n  width: 20"})
+
+
+class WeekdayPatchTests(unittest.TestCase):
+    def test_existing_time_condition_lists_and_exact_inverse(self):
+        for raw,value in (
+            (b"# keep\nconditions:\n  - condition: time\n    weekday: [mon, tue] # keep\n    after: !input start\n","[wed, fri, sun]"),
+            (b"conditions:\n  - condition: time\n    weekday:\n      - mon\n      - tue\n    after: !input start\n","- wed\n      - fri"),
+        ):
+            patch={"node_path":["conditions",0,"weekday"],"value":value}
+            changed,receipt=y.compound_patch(raw,patch)
+            self.assertTrue(y.valid_patch(receipt,True))
+            self.assertEqual(y.compound_patch(changed,y.patch_request(receipt,True))[0],raw)
+            self.assertIn(b"after: !input start",changed)
+            self.assertIn(value.encode(),changed)
+    def test_refuse_non_time_context_or_lossy_list(self):
+        raw=b"conditions:\n  - condition: time\n    weekday: [mon, tue]\n"
+        for value in ("[]","[mon, mon]","[sensor.a]","[monday]","[mon, !input day]","['mon']","- mon\n- fri"):
+            with self.assertRaises(BridgeError):y.compound_patch(raw,{"node_path":["conditions",0,"weekday"],"value":value})
+        for document in (raw.replace(b"time",b"state"),raw.replace(b"[mon, tue]",b"[mon, # keep\n      tue]"),raw.replace(b"condition: time",b"condition: time\n    condition: time")):
+            with self.assertRaises(BridgeError):y.compound_patch(document,{"node_path":["conditions",0,"weekday"],"value":"[wed]"})
