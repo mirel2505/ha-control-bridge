@@ -955,8 +955,10 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if dataset=="marketplace_repositories":
         from system_operations import marketplace_catalog
         offset,limit=page(args,("dataset",*REVISION_ARGS))
-        rows,summary=marketplace_catalog(ws,with_summary=True,with_diagnostics=True)
-        return {"dataset":dataset,**paginate(rows,offset,limit),**summary,"filtered":True,"scope":"marketplace_integration_catalog",**revision_metadata(args,{"items":rows,**summary})}
+        rows,summary=marketplace_catalog(ws,with_summary=True,with_diagnostics=True,with_unresolved=True)
+        unresolved=summary.pop("unresolved_domain_rows")
+        revision=revision_metadata(args,{"items":rows,**summary,"unresolved_domain_rows":unresolved})
+        return {"dataset":dataset,**paginate(rows,offset,limit),**summary,"unresolved_domain":{**paginate(unresolved,offset,limit),"offset":offset,"action_eligible":False},"filtered":True,"scope":"marketplace_integration_catalog",**revision}
     if dataset=="registry_search":return registry_search(args,ws)
     if dataset=="live_context":return live_context(settings,args,ws,read)
     if dataset=="action_search":return action_search(args,read)
