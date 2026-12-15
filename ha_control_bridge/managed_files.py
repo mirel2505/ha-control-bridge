@@ -144,7 +144,7 @@ def operation(settings,args,root=ROOT):
     if not isinstance(args,dict) or not isinstance(args.get("action"),str) or args.get("action") not in ACTIONS:raise BridgeError("INVALID_ARGUMENTS")
     action=args["action"]
     expected={"action","path"}|({"content"} if action=="create_file" else {"content","sha256"} if action=="edit_file" else {"sha256"} if action=="delete_file" else {"sha256","destination"} if action in ("rename_file","copy_file") else {"destination"} if action=="rename_directory" else set())
-    if set(args)!=expected:raise BridgeError("INVALID_ARGUMENTS")
+    if set(args)!=expected:raise BridgeError("MANAGED_FIELDS_INVALID")
     path=args["path"];directory=action.endswith("directory")
     authorize_source(settings,action,path,args.get("destination"))
     prior=inspect(root,path,directory)
@@ -153,7 +153,7 @@ def operation(settings,args,root=ROOT):
     elif prior is None:raise BridgeError("MANAGED_TARGET_MISSING")
     if action in {"edit_file","delete_file","rename_file","copy_file"}:
         if not isinstance(args["sha256"],str) or not HASH.fullmatch(args["sha256"]):
-            raise BridgeError("INVALID_ARGUMENTS")
+            raise BridgeError("MANAGED_HASH_INVALID")
         if prior["sha256"]!=args["sha256"]:
             raise BridgeError("STATE_CHANGED")
     if action in {"create_file","edit_file"}:
