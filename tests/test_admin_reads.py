@@ -500,3 +500,26 @@ class DashboardResourceCatalogTests(unittest.TestCase):
         ws.assert_not_called()
         ws.return_value=[{"url":"/local/demo.js"}]
         with self.assertRaisesRegex(BridgeError,"INVALID_UPSTREAM_RESPONSE"):admin_read(SETTINGS,args,ws)
+
+
+class VerifiedConfigIdentityTests(unittest.TestCase):
+    def test_root_id_is_preserved_without_unmasking_nested_values(self):
+        from admin_reads import config_projection
+        identifier="a"*40
+        raw={"id":identifier,"alias":identifier,"actions":[{"id":identifier,"data":{"token":"fixture"}}]}
+        result=config_projection("automation_config",identifier,raw)
+        self.assertEqual(result["result"]["id"],identifier)
+        self.assertEqual(result["result"]["alias"],"[filtered]")
+        self.assertEqual(result["result"]["actions"][0]["id"],"[filtered]")
+        self.assertEqual(result["result"]["actions"][0]["data"],{})
+        self.assertEqual(result["projection_coverage"],{"scope":"bridge_filter_pass","omitted_fields":1,"redacted_values":2})
+        self.assertFalse(result["editable"])
+        self.assertEqual(config_projection("scene_config",identifier,{"id":identifier},"scene.demo")["result"]["id"],identifier)
+        self.assertEqual(config_projection("script_config","demo",{"id":identifier})["result"]["id"],"[filtered]")
+
+    def test_unverified_or_sensitive_root_identity_is_rejected(self):
+        from admin_reads import config_projection
+        for identifier,actual in (("other","mismatch"),("api_key","api_key"),("bad/path","bad/path"),("","")):
+            with self.subTest(identifier=identifier):
+                with self.assertRaisesRegex(BridgeError,"CONFIG_ID_UNVERIFIED"):
+                    config_projection("automation_config",identifier,{"id":actual})
