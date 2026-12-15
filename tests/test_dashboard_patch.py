@@ -425,7 +425,7 @@ class SingleChildWrapperTests(unittest.TestCase):
         with self.assertRaisesRegex(BridgeError,"DASHBOARD_PATH_UNVERIFIED"):p.prior_and_desired(self.op(broken,path,"New"),broken)
         for invalid_path in (["views",0,"card","title"],path[:-1]+["token"],path[:-1]+["card"]):
             with self.assertRaises(BridgeError):p.prior_and_desired(self.op(raw,invalid_path,"New"),raw)
-        self.assertFalse(p.structural_path("card",path[:-1]+["cards"]))
+        self.assertFalse(p.structural_path("section",path[:-1]+["sections"]))
     def test_wrapper_projection_and_popup_discovery(self):
         from admin_reads import dashboard_projection,dashboard_popup_layouts
         raw=self.fixture()
@@ -458,3 +458,22 @@ class WrappedReorderTests(unittest.TestCase):
         with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):p.prior_and_desired(operation(raw,p.digest(raw)),wanted)
         unsupported=copy.deepcopy(raw);unsupported["views"][0]["cards"][0]["card"]["type"]="custom:unknown"
         with self.assertRaisesRegex(BridgeError,"DASHBOARD_FIELD_UNSUPPORTED"):p.prior_and_desired(operation(unsupported,p.digest(unsupported)),unsupported)
+
+
+class WrappedStructuralTests(unittest.TestCase):
+    def test_validated_insert_replace_delete_and_inverse_preserve_opaque_siblings(self):
+        raw={"views":[{"cards":[{"type":"conditional","conditions":[{"entity":"binary_sensor.demo","state":"on"}],"card":{"type":"vertical-stack","cards":[{"type":"custom:future-card","opaque":{"value":"fixture-private"}},{"type":"tile","entity":"sensor.demo"}]}}]}]}
+        path=["views",0,"cards",0,"card","cards"]
+        def operation(config,edit,result=None):
+            request={"expected_sha256":p.digest(config),"edits":[{"path":path,**edit}]}
+            if result is not None:request["result_sha256"]=result
+            return {"action":"dashboard_patch","target":"dashboard-demo","configuration":json.dumps(request)}
+        new={"type":"tile","entity":"sensor.other"}
+        for edit,reverse in (({"index":1,"card":new},{"index":1,"delete_card":True}),({"index":1,"replace_card":new},{"index":1,"replace_card":{"type":"tile","entity":"sensor.demo"}}),({"index":1,"delete_card":True},{"index":1,"card":{"type":"tile","entity":"sensor.demo"}})):
+            prior,wanted=p.prior_and_desired(operation(raw,edit),raw)
+            self.assertEqual(wanted["views"][0]["cards"][0]["card"]["cards"][0],raw["views"][0]["cards"][0]["card"]["cards"][0])
+            self.assertNotIn("fixture-private",json.dumps(prior))
+            self.assertEqual(p.prior_and_desired(operation(wanted,reverse,p.digest(raw)),wanted)[1],raw)
+        with self.assertRaisesRegex(BridgeError,"DASHBOARD_FIELD_UNSUPPORTED"):p.prior_and_desired(operation(raw,{"index":0,"delete_card":True}),raw)
+        unsupported=copy.deepcopy(raw);unsupported["views"][0]["cards"][0]["card"]["type"]="custom:unknown"
+        with self.assertRaisesRegex(BridgeError,"DASHBOARD_FIELD_UNSUPPORTED"):p.prior_and_desired(operation(unsupported,{"index":1,"card":new}),unsupported)
