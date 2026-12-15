@@ -12,11 +12,11 @@ import helper_operations
 
 class RegistryTests(unittest.TestCase):
     def test_existing_actions(self):
-        self.assertEqual(len(ACTIONS), 26)
-        self.assertEqual(REGISTRY_VERSION,4)
+        self.assertEqual(len(ACTIONS), 27)
+        self.assertEqual(REGISTRY_VERSION,5)
         self.assertEqual(ACTIONS, system_operations.ACTIONS)
         self.assertEqual({a for a in ACTIONS if OPERATIONS[a]["required_access"] == "read_write"},
-                         {"dashboard_patch", "registry_create", "group_create", "template_create", *helper_operations.ACTIONS})
+                         {"dashboard_patch", "native_config_patch", "registry_create", "group_create", "template_create", *helper_operations.ACTIONS})
         self.assertTrue(all(v["current_gate"] == v["required_access"] for v in OPERATIONS.values()))
 
     def test_adapter_and_unknown(self):
@@ -43,6 +43,7 @@ class RegistryTests(unittest.TestCase):
         self.assertFalse(plans.system_enabled(rw))
         for action in ACTIONS:
             self.assertEqual(plans.system_operation_enabled(rw,action), action in CONFIG_ACTIONS)
+        self.assertFalse(plans.system_operation_enabled({**rw,"system_writes":True,"config_writes":False},"native_config_patch"))
         for settings in ({**rw,"writes_enabled":False},{**rw,"config_writes":False},
                          {**rw,"write_scope":"selected"},{**rw,"read_scope":"selected"}):
             self.assertFalse(plans.system_operation_enabled(settings,"helper_create"))
