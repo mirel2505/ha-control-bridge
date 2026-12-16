@@ -32,7 +32,7 @@ MASKED={"text","input_text","conversation","event","notify","camera","image"}
 def fail(code="INVALID_CONFIGURATION"):raise BridgeError(code)
 def entity(v):return isinstance(v,str) and ENTITY.fullmatch(v) is not None and not SECRET.search(v) and v.split(".")[0] not in MASKED
 def text(v):return isinstance(v,str) and 0<len(v)<=120 and safe_text(v)!=REDACTED
-def template(v):
+def template_expression(v):
     if not isinstance(v,str) or len(v)>180:return False
     m=TEMPLATE.fullmatch(v)
     if not m or not entity(m[2]):return False
@@ -40,6 +40,19 @@ def template(v):
     if fn=="state_attr":return arg in ATTR_KEYS and not SECRET.search(arg)
     if fn=="is_state":return arg is not None and not SECRET.search(arg)
     return arg is None
+def template_fragment(v):
+    return re.fullmatch(r" *",v) is not None or card_plain(v) and not SECRET.search(v)
+
+def template(v):
+    # Compose only the existing read-only expression grammar and literal text.
+    if not isinstance(v,str) or len(v)>180:return False
+    end=count=0
+    for m in re.finditer(r"\{\{[^{}]*\}\}",v):
+        count+=1
+        if count>3 or not template_fragment(v[end:m.start()]) or not template_expression(m[0]):return False
+        end=m.end()
+    return count>0 and template_fragment(v[end:])
+
 # "popup" is a virtual, typed hop: only an existing Browser Mod popup
 # content card, never an arbitrary object path or writable action/service.
 def parent_path_valid(path):
