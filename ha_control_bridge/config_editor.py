@@ -514,19 +514,28 @@ def patch_path(domain,path):
         if path[2] in ("hours","minutes","seconds"):return "time_pattern"
         if path[2] in ("above","below"):return "trigger_threshold"
         if path[2] in ("from","to","not_from","not_to"):return "trigger_state"
-    if domain=="automation" and path[0] in ("condition","conditions"):
-        hops=path[2:-1]
-        if len(hops)%2 or len(hops)>6 or any(hops[i]!="conditions" or type(hops[i+1]) is not int or not 0<=hops[i+1]<=29 for i in range(0,len(hops),2)):invalid()
+    def condition_kind(start,budget):
+        hops=path[start:-1]
+        if len(hops)%2 or len(hops)>budget*2 or any(hops[i]!="conditions" or type(hops[i+1]) is not int or not 0<=hops[i+1]<=29 for i in range(0,len(hops),2)):invalid()
         kinds={"above":"condition_threshold","below":"condition_threshold","before":"condition_time","after":"condition_time","weekday":"condition_weekday","for":"condition_duration","state":"condition_state","alias":"step_alias","enabled":"step_enabled"}
         if not isinstance(path[-1],str) or path[-1] not in kinds:invalid()
         return kinds[path[-1]]
-    if not (path[0] in ("action","actions") if domain=="automation" else path[0]=="sequence") or path[-1] not in ("delay","timeout","alias","enabled","continue_on_error","continue_on_timeout"):invalid()
+    if domain=="automation" and path[0] in ("condition","conditions"):return condition_kind(2,3)
+    if not (path[0] in ("action","actions") if domain=="automation" else path[0]=="sequence"):invalid()
     i=2;hops=0
     while i<len(path)-1:
         key=path[i]
         if key=="choose":
-            if i+4>=len(path) or type(path[i+1]) is not int or not 0<=path[i+1]<=29 or path[i+2]!="sequence" or type(path[i+3]) is not int or not 0<=path[i+3]<=29:invalid()
+            if i+4>=len(path) or type(path[i+1]) is not int or not 0<=path[i+1]<=29 or path[i+2] not in ("sequence","conditions") or type(path[i+3]) is not int or not 0<=path[i+3]<=29:invalid()
+            if path[i+2]=="conditions":
+                if hops>=3:invalid()
+                return condition_kind(i+4,2-hops)
             i+=4
+        elif key=="if":
+            if hops>=3 or i+2>=len(path) or type(path[i+1]) is not int or not 0<=path[i+1]<=29:invalid()
+            return condition_kind(i+2,2-hops)
+        elif key=="conditions":
+            return condition_kind(i,3-hops)
         elif key=="repeat":
             if i+3>=len(path) or path[i+1]!="sequence" or type(path[i+2]) is not int or not 0<=path[i+2]<=29:invalid()
             i+=3
@@ -536,6 +545,7 @@ def patch_path(domain,path):
         else:invalid()
         hops+=1
         if hops>3:invalid()
+    if path[-1] not in ("delay","timeout","alias","enabled","continue_on_error","continue_on_timeout"):return condition_kind(i,3-hops)
     return {"alias":"step_alias","enabled":"step_enabled","continue_on_error":"action_continue_on_error","continue_on_timeout":"action_continue_on_timeout"}.get(path[-1],path[-1])
 
 def patch_value(domain,path,value):
@@ -677,10 +687,18 @@ def patch_candidates_page(domain,raw,offset=0,limit=40):
         if not visit() or not isinstance(node,dict):return
         for field in ("delay","timeout","alias","enabled","continue_on_error","continue_on_timeout"):
             if field in node:add(path+[field])
+        if "condition" in node:
+            for leaf in ("above","below","before","after","weekday","for","state"):
+                if leaf in node:add(path+[leaf])
         repeat=node.get("repeat")
         if depth>=3:
-            if any(isinstance(node.get(k),list) and node[k] for k in ("default","then","else","parallel","sequence","choose")) or isinstance(repeat,dict) and repeat.get("sequence"):scan_limited=True
+            if any(isinstance(node.get(k),list) and node[k] for k in ("default","then","else","parallel","sequence","choose","if","conditions")) or isinstance(repeat,dict) and repeat.get("sequence"):scan_limited=True
             return
+        for field in ("if","conditions"):
+            children=node.get(field)
+            if isinstance(children,list):
+                for i,child in enumerate(children[:30]):conditions(child,path+[field,i],depth+1)
+                if len(children)>30:scan_limited=True
         for field in ("default","then","else","parallel","sequence"):
             children=node.get(field)
             if isinstance(children,list):
@@ -693,6 +711,10 @@ def patch_candidates_page(domain,raw,offset=0,limit=40):
         if isinstance(branches,list):
             for i,branch in enumerate(branches[:30]):
                 if not isinstance(branch,dict) or not isinstance(branch.get("sequence"),list):continue
+                guards=branch.get("conditions")
+                if isinstance(guards,list):
+                    for j,child in enumerate(guards[:30]):conditions(child,path+["choose",i,"conditions",j],depth+1)
+                    if len(guards)>30:scan_limited=True
                 for j,child in enumerate(branch["sequence"][:30]):
                     walk(child,path+["choose",i,"sequence",j],depth+1)
                 if len(branch["sequence"])>30:scan_limited=True
