@@ -49,7 +49,10 @@ def formula_expression(desired):
     sources=desired["sources"]
     variables=["v"+str(i) for i in range(len(sources))]
     prefix="".join("{%- set "+v+" = states('"+s+"') | float(none) -%}" for v,s in zip(variables,sources))
-    guard=" and ".join("is_number("+v+") and ("+v+" | abs) <= "+str(FORMULA_LIMIT) for v in variables)
+    unit=desired["unit"]
+    unit_literal="none" if unit is None else "'"+unit+"'"
+    guard=" and ".join("is_number("+v+") and ("+v+" | abs) <= "+str(FORMULA_LIMIT)
+        +" and state_attr('"+s+"', 'unit_of_measurement') == "+unit_literal for v,s in zip(variables,sources))
     expr=(" - " if desired["formula"]=="difference" else " + ").join(variables)
     if desired["formula"]=="mean":expr="("+expr+") / "+str(len(variables))
     return (prefix+"{%- if "+guard+" -%}{%- set result = "+expr+" -%}"

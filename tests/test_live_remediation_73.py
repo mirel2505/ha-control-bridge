@@ -21,10 +21,13 @@ class Remediation73Tests(unittest.TestCase):
             self.assertIn("states('sensor.demo_a')",expression)
             self.assertIn("states('sensor.demo_b')",expression)
             self.assertIn("is_number(v0)",expression)
+            self.assertIn("state_attr('sensor.demo_a', 'unit_of_measurement') == 'kWh'",expression)
+            self.assertIn("state_attr('sensor.demo_b', 'unit_of_measurement') == 'kWh'",expression)
             self.assertIn("else none",expression)
             self.assertIn({"difference":"v0 - v1","sum":"v0 + v1","mean":"(v0 + v1) / 2"}[mode],expression)
         for kw in ({"formula":"{{ arbitrary }}"},{"formula":"product"},{"sources":["sensor.demo_a"]},{"sources":["sensor.demo_a","sensor.demo_a"]},{"sources":["sensor.demo_a","switch.demo"]},{"sources":["sensor.demo_a","sensor.token"]},{"sources":["sensor.demo_a","sensor.demo_b","sensor.demo_c"]},{"sources":["sensor.demo_a","sensor.bad')"]},{"unit":"secret"},{"expression":"{{ arbitrary }}"}):
             with self.assertRaises(BridgeError):parse(self.op(**kw))
+        self.assertIn("state_attr('sensor.demo_a', 'unit_of_measurement') == none",formula_expression(config(self.op(unit=None))))
         legacy={"action":"template_create","target":"sensor","configuration":'{"name":"Demo","source":"sensor.demo_a","unit":"kWh"}'}
         self.assertEqual(parse(legacy),legacy)
     def test_native_numeric_verification_is_ordered_and_unit_bound(self):
