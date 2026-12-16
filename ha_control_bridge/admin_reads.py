@@ -1047,7 +1047,7 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if dataset=="catalog_snapshot":
         if set(args)!={"dataset"}:raise BridgeError("INVALID_ARGUMENTS")
         return catalog_snapshot(ws,read)
-    extra={"dashboard_config":("dashboard","catalog_sha256"),"helper_configs":("helper_type",),"automation_config":("entity_id","config_id"),"script_config":("entity_id","config_id"),"scene_config":("entity_id",)}
+    extra={"dashboard_config":("dashboard","catalog_sha256"),"helper_configs":("helper_type",),"automation_config":("entity_id","config_id","catalog_sha256"),"script_config":("entity_id","config_id","catalog_sha256"),"scene_config":("entity_id",)}
     extra.update({"integrations":("domains","status","catalog_sha256"),"repairs":("domains","severity","include_ignored"),"statistics_metadata":("query","unit_class","statistic_type"),"blueprints":("domain",),"system_log":("level","logger","include_traceback")})
     if dataset in DETAIL_DATASETS:extra[dataset]=("registry_id",)
     offset,limit=page(args,("dataset",*extra.get(dataset,()),*(REVISION_ARGS if dataset in REVISION_DATASETS else ())))

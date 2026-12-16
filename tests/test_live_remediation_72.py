@@ -6,12 +6,12 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"ha_control_bridge"))
 from bridge import BridgeError
 from config_editor import patch_candidates_page,patch_candidates,patch_digest
-from admin_reads import config_projection
+from admin_reads import config_projection,admin_read
 from managed_files import operation
 
 class Remediation72Tests(unittest.TestCase):
     def test_native_candidate_pages(self):
-        raw={"id":"123","alias":"Demo","actions":[{"delay":"00:01:00","alias":"Pause","enabled":True} for _ in range(25)]}
+        raw={"id":"123","alias":"Demo","triggers":[],"actions":[{"delay":"00:01:00","alias":"Pause","enabled":True} for _ in range(25)]}
         rev=patch_digest("automation","123",raw)
         first,p1=patch_candidates_page("automation",raw,0,40)
         second,p2=patch_candidates_page("automation",raw,p1["next_offset"],40)
@@ -24,6 +24,9 @@ class Remediation72Tests(unittest.TestCase):
         out=config_projection("automation_config","123",raw,candidate_args={"offset":40,"catalog_sha256":rev})
         self.assertEqual(out["patch_candidates"],second)
         self.assertEqual(out["candidate_page"],p2)
+        routed=admin_read({"extended_read":True,"read_scope":"all","core_reads":True},{"dataset":"automation_config","config_id":"123","offset":40,"catalog_sha256":rev},read=lambda path:raw)
+        self.assertEqual(routed["candidate_page"],p2)
+        self.assertEqual(routed["patch_candidates"],second)
         with self.assertRaisesRegex(BridgeError,"CATALOG_CHANGED"):
             config_projection("automation_config","123",raw,candidate_args={"offset":40,"catalog_sha256":"0"*64})
     def test_scan_limit_reported_even_when_deep_branch_not_supported(self):
