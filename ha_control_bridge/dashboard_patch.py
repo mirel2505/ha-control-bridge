@@ -96,7 +96,7 @@ def array_path_valid(path):
     return isinstance(path,list) and 3<=len(path)<=15 and path[-1] in ("cards","sections","badges") and parent_path_valid(path[:-1])
 
 def wrapped_reorder_path(path):
-    return "card" in path and path[-1]=="cards"
+    return ("card" in path or "popup" in path) and path[-1]=="cards"
 
 def order_valid(order):
     return isinstance(order,list) and 2<=len(order)<=100 and all(type(i) is int for i in order) and sorted(order)==list(range(len(order))) and order!=list(range(len(order)))
@@ -198,6 +198,9 @@ CARD_FIELDS={
     "tile":{"entity","name","icon","show_entity_picture","hide_state","vertical"},
     "entity":{"entity","name","icon","state_color"},
     "sensor":{"entity","name","icon","graph","hours_to_show","detail"},
+    "heading":{"heading","icon"},
+    "custom:mushroom-title-card":{"title","subtitle","alignment"},
+    "custom:mushroom-legacy-template-card":{"entity","primary","secondary","icon","icon_color","layout","fill_container","multiline_secondary"},
     "custom:mushroom-entity-card":{"entity","name","icon","icon_color","layout","fill_container"},
     "custom:mushroom-template-card":{"entity","primary","secondary","icon","icon_color","layout","fill_container","multiline_secondary"},
 }
@@ -241,7 +244,11 @@ def card_valid(card,depth=0):
         if not isinstance(entities,list) or not 1<=len(entities)<=(8 if kind=="history-graph" else 12) or not all(card_row_valid(e,kind) for e in entities):return False
         ids=[e if isinstance(e,str) else e["entity"] for e in entities]
         if len(set(ids))!=len(ids):return False
-    elif kind=="custom:mushroom-template-card":
+    elif kind=="heading":
+        if not card_plain(card.get("heading")):return False
+    elif kind=="custom:mushroom-title-card":
+        if not card_plain(card.get("title")):return False
+    elif kind in TEMPLATE_CARDS:
         if "primary" not in card:return False
     elif "entity" not in card:return False
     if "tap_action" in card and (kind not in TAP_CARDS or not entity(card.get("entity"))):return False
@@ -259,7 +266,7 @@ def card_valid(card,depth=0):
             if v not in ("side","below"):return False
         elif k in CARD_BOOLEANS or k in ("show_name","show_icon","show_state","show_names","logarithmic_scale","fit_y_data","expand_legend","needle"):
             if type(v) is not bool:return False
-        elif k in ("title","name","primary","secondary"):
+        elif k in ("title","name","heading","primary","secondary"):
             if not (card_plain(v) or k in ("primary","secondary") and template(v)):return False
         elif not value_valid(k,v):return False
     if not display_consistent(card,set(card)|({"min","max"} if kind=="gauge" else set())):return False
@@ -316,7 +323,7 @@ def structural_valid(kind,item):
 
 def structural_path(kind,path):
     if not array_path_valid(path):return False
-    if "card" in path:return kind=="card" and path[-1]=="cards"
+    if "card" in path or "popup" in path:return kind=="card" and path[-1]=="cards"
     if kind=="view":return path==["views"]
     if kind=="section":return len(path)==3 and path[0]=="views" and path[-1]=="sections"
     return path[-1]=="cards"
@@ -328,7 +335,7 @@ def view_shift_safe(items,index,adding,replacing):
     return all(view_path(v.get("path")) for v in shifted)
 
 def validate_structural_parent(raw,path,kind):
-    if "card" in path:
+    if "card" in path or "popup" in path:
         parent=parent_node(raw,path[:-1])
         if kind!="card" or parent.get("type") not in ("grid","horizontal-stack","vertical-stack"):fail("DASHBOARD_FIELD_UNSUPPORTED")
     if kind=="section":
@@ -361,7 +368,7 @@ def patch_request(op):
         if set(edit)=={"path","order"}:
             # One reorder per plan; no ambiguous scalar/index changes in same plan.
             if len(v["edits"])!=1 or not array_path_valid(edit["path"]) or not order_valid(edit["order"]):fail()
-            if "card" in edit["path"] and (not wrapped_reorder_path(edit["path"]) or "expected_sha256" not in v):fail()
+            if ("card" in edit["path"] or "popup" in edit["path"]) and (not wrapped_reorder_path(edit["path"]) or "expected_sha256" not in v):fail()
             continue
         if set(edit) not in ({"path","value"},{"path","remove"}):fail()
         path=path_valid(edit["path"])
@@ -579,6 +586,11 @@ def prior_and_desired(op,raw):
             adding=kind in edit
             replacing="replace_"+kind in edit
             if count>100:fail("DASHBOARD_FIELD_UNSUPPORTED")
+            if kind=="card":
+                parent=parent_node(raw,path[:-1])
+                # Keep native panel cardinality and nonempty stack content.
+                if parent.get("type")=="panel" and (count!=1 or not replacing):fail("DASHBOARD_FIELD_UNSUPPORTED")
+                if parent.get("type") in ("grid","horizontal-stack","vertical-stack") and not adding and not replacing and count<=1:fail("DASHBOARD_FIELD_UNSUPPORTED")
             columns=validate_structural_parent(raw,path,kind)
             backup={"path":path,"index":index,"count":count}
             new=edit.get(kind,edit.get("replace_"+kind))
@@ -609,6 +621,10 @@ def prior_and_desired(op,raw):
             original=array_at(raw,path)
             order=edit["order"]
             if len(original)!=len(order):fail("STATE_CHANGED")
+            if path==["views"]:
+                # Preserve index-derived navigation and reject ambiguous paths.
+                paths=[item.get("path") for item in original]
+                if any(i!=source and (not view_path(paths[source]) or paths.count(paths[source])!=1) for i,source in enumerate(order)):fail("DASHBOARD_FIELD_UNSUPPORTED")
             prior["values"].append({"path":path,"present":True,"order":inverse_order(order)})
             array_at(wanted,path)[:]=[copy.deepcopy(original[i]) for i in order]
             continue
