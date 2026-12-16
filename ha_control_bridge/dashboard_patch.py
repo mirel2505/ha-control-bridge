@@ -20,7 +20,7 @@ DISPLAY_FIELDS={
     "show_entity_picture":{"tile"},"hide_state":{"tile"},"vertical":{"tile"},
     "state_color":{"entity","entities"},"show_header_toggle":{"entities"},
 }
-FIELDS={"title","name","heading","icon","entity","primary","secondary","icon_color","layout","fill_container","multiline_secondary","columns","square","tap_action","card_mod"}|set(DISPLAY_FIELDS)
+FIELDS={"title","name","heading","icon","entity","primary","secondary","subtitle","alignment","icon_color","layout","fill_container","multiline_secondary","columns","square","tap_action","card_mod"}|set(DISPLAY_FIELDS)
 MUSHROOM={"custom:mushroom-template-card","custom:mushroom-legacy-template-card","custom:mushroom-entity-card","custom:mushroom-light-card","custom:mushroom-climate-card","custom:mushroom-number-card","custom:mushroom-fan-card","custom:mushroom-cover-card","custom:mushroom-select-card"}
 TEMPLATE_CARDS={"custom:mushroom-template-card","custom:mushroom-legacy-template-card"}
 ENTITY=re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}\Z")
@@ -173,6 +173,8 @@ def value_valid(field,v):
     if field in ("max_columns","column_span"):return type(v) is int and 1<=v<=8
     if field in DISPLAY_FIELDS:return display_value(field,v)
     if field not in FIELDS and visual_field(field):return visual_value(v)
+    if field=="subtitle":return v=="" or card_plain(v)
+    if field=="alignment":return isinstance(v,str) and v in ("start","center","end","justify")
     if field=="card_mod":return safe_card_mod(v)
     if field=="tap_action":return safe_tap(v)
     if field in ("title","name","heading"):return text(v)
@@ -274,6 +276,9 @@ def typed_display_projection(card):
     if kind in MUSHROOM:
         for field in ("icon_color","fill_container","multiline_secondary"):
             if field in card and value_valid(field,card[field]) and (field!="icon_color" or safe_text(card[field])==card[field]):result[field]=card[field]
+    if kind=="custom:mushroom-title-card":
+        for field in ("subtitle","alignment"):
+            if field in card and value_valid(field,card[field]):result[field]=card[field]
     if kind=="heading" and "heading" in card and card_plain(card["heading"]):result["heading"]=card["heading"]
     return result
 
@@ -361,11 +366,11 @@ def patch_request(op):
         if set(edit) not in ({"path","value"},{"path","remove"}):fail()
         path=path_valid(edit["path"])
         nested=nested_path(path) is not None
-        if (nested or section_layout_path(path) or "card" in path or path[-1] in DISPLAY_FIELDS or visual_field(path[-1])) and "expected_sha256" not in v:fail()
+        if (nested or section_layout_path(path) or "card" in path or path[-1] in DISPLAY_FIELDS or path[-1] in ("subtitle","alignment") or visual_field(path[-1])) and "expected_sha256" not in v:fail()
         k=tuple(path)
         if any(k[:len(old)]==old or old[:len(k)]==k for old in seen):fail()
         if "remove" in edit:
-            if nested or section_layout_path(path) or edit["remove"] is not True or "expected_sha256" not in v or "result_sha256" not in v:fail()
+            if nested or section_layout_path(path) or path[-1] in ("subtitle","alignment") or edit["remove"] is not True or "expected_sha256" not in v or "result_sha256" not in v:fail()
         elif not (nested_value(path,edit["value"]) if nested else value_valid(path[-1],edit["value"])):fail()
         seen.add(k)
     return v
@@ -458,6 +463,7 @@ def node(raw,path):
         if not custom_kind(card):fail("DASHBOARD_FIELD_UNSUPPORTED")
         return current
     if field in DISPLAY_FIELDS and card not in DISPLAY_FIELDS[field] and not (custom_kind(card) and visual_field(field)):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    if field in ("subtitle","alignment") and (card!="custom:mushroom-title-card" or field not in current):fail("DASHBOARD_FIELD_UNSUPPORTED")
     if field in ("primary","secondary") and card not in TEMPLATE_CARDS:fail()
     if field in ("icon_color","layout","fill_container","multiline_secondary") and card not in MUSHROOM:fail()
     if field=="entity" and card not in MUSHROOM|{"entity","sensor","tile"}:fail()
