@@ -147,7 +147,7 @@ def display_value(field,v):
     if field=="detail":return type(v) is int and v in (1,2)
     if field=="graph":return isinstance(v,str) and v in ("none","line")
     if field=="label_position":return isinstance(v,str) and v in ("side","below")
-    if field=="color":return isinstance(v,str) and re.fullmatch(r"(?:#[0-9a-fA-F]{6}|[a-z][a-z0-9_-]{0,39})",v) is not None and not SECRET.search(v) and safe_text(v)==v
+    if field=="color":return isinstance(v,str) and re.fullmatch(r"(?:#[0-9a-fA-F]{6}|[a-z][a-z0-9_-]{0,39})",v) is not None and not SECRET.search(v) and (v.startswith("#") or safe_text(v)==v)
     if field=="limits":
         return isinstance(v,dict) and bool(v) and not set(v)-{"min","max"} and all(card_numeric(x) for x in v.values()) and ("min" not in v or "max" not in v or v["min"]<v["max"])
     if field=="severity":
