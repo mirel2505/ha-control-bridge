@@ -19,6 +19,7 @@ DISPLAY_FIELDS={
     "limits":{"sensor"},"color":{"sensor","tile","glance","custom:mushroom-template-card"},
     "show_entity_picture":{"tile"},"hide_state":{"tile"},"vertical":{"tile","custom:mushroom-template-card"},
     "state_color":{"entity","entities"},"show_header_toggle":{"entities"},
+    "badge_icon":{"custom:mushroom-template-card"},"badge_text":{"custom:mushroom-template-card"},"badge_color":{"custom:mushroom-template-card"},"features_position":{"custom:mushroom-template-card"},
 }
 FIELDS={"title","name","heading","icon","entity","primary","secondary","subtitle","alignment","icon_color","layout","fill_container","multiline_secondary","columns","square","tap_action","card_mod"}|set(DISPLAY_FIELDS)
 MUSHROOM={"custom:mushroom-template-card","custom:mushroom-legacy-template-card","custom:mushroom-entity-card","custom:mushroom-light-card","custom:mushroom-climate-card","custom:mushroom-number-card","custom:mushroom-fan-card","custom:mushroom-cover-card","custom:mushroom-select-card"}
@@ -58,6 +59,26 @@ def parent_path_valid(path):
         i+=2
     return True
 
+POPUP_OPTION_FIELDS=("title","size","initial_style","icon")
+EXISTING_MUSHROOM_FIELDS={"badge_icon","badge_text","badge_color","features_position"}
+
+def popup_option_path(path):
+    return isinstance(path,list) and 6<=len(path)<=15 and path[-2]=="popup_options" and path[-1] in POPUP_OPTION_FIELDS and parent_path_valid(path[:-2]+["popup"])
+
+def popup_option_value(field,value):
+    if field=="title":return value=="" or card_plain(value)
+    if field=="icon":return isinstance(value,str) and re.fullmatch(r"mdi:[a-z0-9-]{1,80}",value) is not None
+    if field=="size":return isinstance(value,str) and value in ("normal","wide","fullscreen")
+    if field=="initial_style":return isinstance(value,str) and value in ("normal","classic","wide","fullscreen")
+    return False
+
+def requires_existing(path):
+    return popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None or path[-1] in ("subtitle","alignment") or path[-1] in EXISTING_MUSHROOM_FIELDS
+
+def patch_value(path,value):
+    if popup_option_path(path):return popup_option_value(path[-1],value)
+    return nested_value(path,value) if nested_path(path) is not None else value_valid(path[-1],value)
+
 def grid_leaf_path(path):
     # Existing direct cards in native sections; never infer plugin schemas.
     return (isinstance(path,list) and len(path)==8 and path[::2]==["views","sections","cards","grid_options"]
@@ -87,7 +108,7 @@ def nested_path(path):
     return None
 
 def path_valid(path):
-    if section_layout_path(path) or nested_path(path) is not None:return path
+    if popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None:return path
     if not isinstance(path,list) or not 3<=len(path)<=15 or not isinstance(path[-1],str) or (path[-1] not in FIELDS and not visual_field(path[-1])) or not parent_path_valid(path[:-1]):fail()
     return path
 
@@ -142,6 +163,10 @@ def safe_card_mod(v):
     return bool(selectors)
 
 def display_value(field,v):
+    if field=="badge_icon":return isinstance(v,str) and re.fullmatch(r"mdi:[a-z0-9-]{1,80}",v) is not None
+    if field=="badge_text":return v=="" or card_plain(v)
+    if field=="badge_color":return display_value("color",v)
+    if field=="features_position":return isinstance(v,str) and v in ("bottom","inline")
     if field in ("min","max","min_y_axis","max_y_axis"):return card_numeric(v)
     if field=="hours_to_show":return type(v) is int and 1<=v<=720
     if field=="detail":return type(v) is int and v in (1,2)
@@ -373,12 +398,12 @@ def patch_request(op):
         if set(edit) not in ({"path","value"},{"path","remove"}):fail()
         path=path_valid(edit["path"])
         nested=nested_path(path) is not None
-        if (nested or section_layout_path(path) or "card" in path or path[-1] in DISPLAY_FIELDS or path[-1] in ("subtitle","alignment") or visual_field(path[-1])) and "expected_sha256" not in v:fail()
+        if (requires_existing(path) or "card" in path or path[-1] in DISPLAY_FIELDS or path[-1] in ("subtitle","alignment") or visual_field(path[-1])) and "expected_sha256" not in v:fail()
         k=tuple(path)
         if any(k[:len(old)]==old or old[:len(k)]==k for old in seen):fail()
         if "remove" in edit:
-            if nested or section_layout_path(path) or path[-1] in ("subtitle","alignment") or edit["remove"] is not True or "expected_sha256" not in v or "result_sha256" not in v:fail()
-        elif not (nested_value(path,edit["value"]) if nested else value_valid(path[-1],edit["value"])):fail()
+            if requires_existing(path) or edit["remove"] is not True or "expected_sha256" not in v or "result_sha256" not in v:fail()
+        elif not patch_value(path,edit["value"]):fail()
         seen.add(k)
     return v
 
@@ -400,7 +425,7 @@ def digest(value):
     except (TypeError,ValueError,RecursionError):fail("INVALID_UPSTREAM_RESPONSE")
     if len(raw)>1000000:fail("RESPONSE_TOO_LARGE")
     return hashlib.sha256(raw).hexdigest()
-def popup_content(card):
+def popup_data(card):
     tap=card.get("tap_action") if isinstance(card,dict) else None
     if not isinstance(tap,dict) or tap.get("action")!="fire-dom-event":fail("DASHBOARD_PATH_UNVERIFIED")
     browser=tap.get("browser_mod")
@@ -408,7 +433,18 @@ def popup_content(card):
     data=browser.get("data")
     content=data.get("content") if isinstance(data,dict) else None
     if not isinstance(content,dict) or not isinstance(content.get("type"),str):fail("DASHBOARD_PATH_UNVERIFIED")
-    return content
+    return data
+
+def popup_content(card):
+    return popup_data(card)["content"]
+
+def popup_options(card):
+    data=popup_data(card)
+    result={}
+    for field in POPUP_OPTION_FIELDS:
+        if field in ("size","initial_style") and "size" in data and "initial_style" in data:continue
+        if field in data and popup_option_value(field,data[field]):result[field]=data[field]
+    return result
 
 def single_child_card(wrapper):
     """Recognize existing typed single-card wrappers, not arbitrary map paths."""
@@ -441,6 +477,12 @@ def parent_node(raw,path):
     return current
 
 def node(raw,path):
+    if popup_option_path(path):
+        host=parent_node(raw,path[:-2])
+        data=popup_data(host)
+        field=path[-1]
+        if field not in popup_options(host):fail("DASHBOARD_FIELD_UNSUPPORTED")
+        return data
     if section_layout_path(path):
         view=parent_node(raw,path[:2])
         current=parent_node(raw,path[:-1])
@@ -471,6 +513,7 @@ def node(raw,path):
         return current
     if field in DISPLAY_FIELDS and card not in DISPLAY_FIELDS[field] and not (custom_kind(card) and visual_field(field)):fail("DASHBOARD_FIELD_UNSUPPORTED")
     if field in ("subtitle","alignment") and (card!="custom:mushroom-title-card" or field not in current):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    if field in EXISTING_MUSHROOM_FIELDS and (card!="custom:mushroom-template-card" or field not in current):fail("DASHBOARD_FIELD_UNSUPPORTED")
     if field in ("primary","secondary") and card not in TEMPLATE_CARDS:fail()
     if field in ("icon_color","layout","fill_container","multiline_secondary") and card not in MUSHROOM:fail()
     if field=="entity" and card not in MUSHROOM|{"entity","sensor","tile"}:fail()
@@ -504,9 +547,7 @@ def patch_candidates_page(raw,offset=0,limit=40):
             current=node(raw,path)
             field=path[-1]
             if field not in current:return
-            if kind in ("visual_leaf","grid_leaf"):
-                if not nested_value(path,current[field]):return
-            elif not value_valid(field,current[field]):return
+            if not patch_value(path,current[field]):return
             if kind!="visual_leaf" and field in DISPLAY_FIELDS and not display_consistent(current,{field}):return
         except BridgeError:return
         eligible+=1
@@ -547,7 +588,9 @@ def patch_candidates_page(raw,offset=0,limit=40):
         if len(path)>=2 and (path[-2]=="cards" or path[-1]=="card"):
             try:content=popup_content(card)
             except BridgeError:content=None
-            if content is not None:walk(content,path+["popup"])
+            if content is not None:
+                for field in POPUP_OPTION_FIELDS:add(path+["popup_options",field],"popup_option")
+                walk(content,path+["popup"])
         child=single_child_card(card)
         if child is not None:walk(child,path+["card"])
         for key in (("views",) if not path else ("cards","sections","badges")):
@@ -632,7 +675,7 @@ def prior_and_desired(op,raw):
         if section_layout_path(path):layouts.add(tuple(path[:2]))
         if not nested and field in DISPLAY_FIELDS:touched.setdefault(tuple(path[:-1]),set()).add(field)
         present=field in original
-        if nested and not present or present and not (nested_value(path,original[field]) if nested else value_valid(field,original[field])):fail("DASHBOARD_FIELD_UNSUPPORTED")
+        if requires_existing(path) and not present or present and not patch_value(path,original[field]):fail("DASHBOARD_FIELD_UNSUPPORTED")
         if (nested or field not in FIELDS) and present and "value" in edit and type(original[field]) is not type(edit["value"]):fail("DASHBOARD_FIELD_UNSUPPORTED")
         prior["values"].append({"path":path,"present":present,**({"value":original[field]} if present else {})})
         if "remove" in edit:

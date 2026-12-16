@@ -151,7 +151,7 @@ def dashboard_projection(value,depth=0,budget=None,coverage=None):
 
 def dashboard_popup_layouts(raw):
     """Bounded discovery of only the typed popup syntax the patch adapter knows."""
-    from dashboard_patch import parent_path_valid, popup_content, single_child_card
+    from dashboard_patch import parent_path_valid, popup_content, popup_options, single_child_card
     items=[]
     budget=[1500]
     visited=0
@@ -175,7 +175,11 @@ def dashboard_popup_layouts(raw):
                         projected=dashboard_projection(content,budget=budget)
                     except BridgeError:truncated=True
                     else:
-                        items.append({"path":popup_path,"content":projected})
+                        options=popup_options(node)
+                        if options and budget[0]>=len(options)+1:
+                            budget[0]-=len(options)+1
+                        else:options={}
+                        items.append({"path":popup_path,"content":projected,**({"options":options} if options else {})})
                         walk(content,popup_path)
         child=single_child_card(node)
         if child is not None:
