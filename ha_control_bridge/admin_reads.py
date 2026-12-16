@@ -156,17 +156,24 @@ def dashboard_projection(value,depth=0,budget=None,coverage=None):
     return projected
 
 def dashboard_popup_layouts(raw):
-    """Bounded discovery of only the typed popup syntax the patch adapter knows."""
+    """Legacy shape for callers without an exact snapshot revision."""
+    result=dashboard_popup_layouts_page(raw)
+    result.pop("page")
+    return result
+
+def dashboard_popup_layouts_page(raw,offset=0,limit=16):
+    """Page typed popup paths in deterministic order without exposing raw actions."""
     from dashboard_patch import parent_path_valid, popup_content, popup_options, single_child_card
+    if type(offset) is not int or not 0<=offset<=4000 or type(limit) is not int or not 1<=limit<=16:raise BridgeError("INVALID_ARGUMENTS")
     items=[]
     budget=[1500]
-    visited=0
-    truncated=False
+    visited=eligible=0
+    scan_limited=more=stop=False
     def walk(node,path):
-        nonlocal visited,truncated
-        if not isinstance(node,dict):return
+        nonlocal visited,eligible,scan_limited,more,stop
+        if stop or not isinstance(node,dict):return
         if visited>=3000 or len(path)>14:
-            truncated=True
+            scan_limited=True
             return
         visited+=1
         if len(path)>=2 and (path[-2]=="cards" or path[-1]=="card"):
@@ -174,35 +181,53 @@ def dashboard_popup_layouts(raw):
             except BridgeError:content=None
             if content is not None:
                 popup_path=path+["popup"]
-                if len(items)>=16 or not parent_path_valid(popup_path):
-                    truncated=True
+                if not parent_path_valid(popup_path):
+                    scan_limited=True
                 else:
-                    try:
-                        projected=dashboard_projection(content,budget=budget)
-                    except BridgeError:truncated=True
-                    else:
-                        options=popup_options(node)
-                        if options and budget[0]>=len(options)+1:
-                            budget[0]-=len(options)+1
-                        else:options={}
+                    eligible+=1
+                    if eligible>offset:
+                        if len(items)>=limit:
+                            more=stop=True
+                            return
+                        remaining=budget.copy()
+                        try:
+                            projected=dashboard_projection(content,budget=remaining)
+                            options=popup_options(node)
+                            if options:
+                                remaining[0]-=len(options)+1
+                                if remaining[0]<0:raise BridgeError("RESPONSE_TOO_LARGE")
+                        except BridgeError:
+                            # Retry the first unreturned item on the next page.
+                            # An item that cannot fit alone is an explicit scan limit,
+                            # not a silently skipped popup.
+                            more=bool(items)
+                            scan_limited=not more
+                            stop=True
+                            return
+                        budget[0]=remaining[0]
                         items.append({"path":popup_path,"content":projected,**({"options":options} if options else {})})
-                        walk(content,popup_path)
+                    # Walk skipped hosts too, so nested popup ordinals remain stable.
+                    walk(content,popup_path)
         child=single_child_card(node)
         if child is not None:
             child_path=path+["card"]
             if parent_path_valid(child_path):walk(child,child_path)
-            else:truncated=True
+            else:scan_limited=True
         for key in (("views",) if not path else ("cards","sections","badges")):
             children=node.get(key)
             if not isinstance(children,list):continue
-            if len(children)>1000:truncated=True
+            if len(children)>1000:scan_limited=True
             for i,child in enumerate(children[:1000]):
+                if stop:break
                 if visited>=3000:
-                    truncated=True
+                    scan_limited=True
                     break
                 walk(child,path+[key,i])
     walk(raw,[])
-    return {"scope":"typed_tap_action_popup","items":items,"truncated":truncated}
+    next_offset=offset+len(items) if more and items and offset+len(items)<=4000 else None
+    if more and next_offset is None:scan_limited=True
+    return {"scope":"typed_tap_action_popup","items":items,"truncated":next_offset is not None or scan_limited,
+            "page":{"offset":offset,"limit":limit,"next_offset":next_offset,"scan_limited":scan_limited}}
 
 def time_pattern_read_fields(node):
     """Native literal schedule metadata only; independent of write eligibility."""
@@ -1162,7 +1187,7 @@ def admin_read(settings,args,ws=local_ws,read=request):
         if expected is not None and result.get("configuration_sha256")!=expected:raise BridgeError("CATALOG_CHANGED")
         if "configuration_sha256" in result:
             result["patch_candidates"],result["candidate_page"]=patch_candidates_page(data,offset,min(args.get("limit",40),40))
-        result["popup_layouts"]=dashboard_popup_layouts(data)
+        result["popup_layouts"]=dashboard_popup_layouts_page(data,offset,min(args.get("limit",16),16)) if "configuration_sha256" in result else dashboard_popup_layouts(data)
         return result
     if dataset in SUPERVISOR:
         data=response_data(ws("supervisor/api",{"endpoint":SUPERVISOR[dataset],"method":"get"}))
