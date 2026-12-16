@@ -516,6 +516,19 @@ def read_trace(dataset,args,ws):
             steps.append({"path":valid,"timestamp":stamp(instant(step["timestamp"])),"has_error":bool(step.get("error")) or template_error,"has_result":"result" in step,"has_template_error":template_error})
     return {"dataset":dataset,"entity_id":entity,"trace_id":args["trace_id"],"result":{**summary,"steps":sorted(steps,key=lambda r:r["timestamp"])},"filtered":True,"scope":"trace_metadata_only"}
 
+def log_occurrence_summary(rows):
+    """Counts of repeated native log entries, not an event stream or cause."""
+    severity={k:0 for k in ("warning","error","critical")}
+    for row in rows:
+        severity[row["level"]]+=row["count"]
+    total=sum(severity.values())
+    if total>2**53-1:return None
+    return {"scope":"filtered_log_matches","matched_rows":len(rows),
+            "severity_occurrences":severity,"total_occurrences":total,
+            "repeated_rows":sum(r["count"]>1 for r in rows),
+            "exception_rows":sum(r["has_exception"] for r in rows),
+            "cause_confirmed":False,"complete":False}
+
 def system_log(args,ws,offset,limit):
     level=args.get("level")
     logger=args.get("logger","")
@@ -542,7 +555,8 @@ def system_log(args,ws,offset,limit):
         safe.append({"name":name,"level":rowlevel.lower(),"count":count,"timestamp":stamp(timestamp),"first_occurred":stamp(first),"has_exception":bool(row.get("exception"))})
     safe.sort(key=lambda r:r["timestamp"],reverse=True)
     coverage={"source_rows":len(rows),"filtered_name":filtered_name,"filter_mismatch":filter_mismatch,"matched_rows":len(safe),"cause_confirmed":False,"complete":False}
-    return {"dataset":"system_log",**paginate(safe,offset,limit),"filtered":True,"scope":"log_metadata_only","log_coverage":coverage}
+    summary=log_occurrence_summary(safe)
+    return {"dataset":"system_log",**paginate(safe,offset,limit),"filtered":True,"scope":"log_metadata_only","log_coverage":coverage,**({"occurrence_summary":summary} if summary is not None else {})}
 
 def blueprint_path(path):
     return isinstance(path,str) and len(path)<=240 and not SECRET.search(path) and path.endswith((".yaml",".yml")) and all(PATH_PART.fullmatch(p) for p in path.split("/"))
@@ -1079,10 +1093,10 @@ def admin_read(settings,args,ws=local_ws,read=request):
                 projected["options"]=[scalar(x) for x in row["options"]]
             # The exact validated storage configuration is useful for a
             # complete update; never reconstruct it from filtered fields.
-            from helper_operations import normalize, ID
+            from helper_operations import normalize, helper_object_id
             projected["update_candidate"]=None
             projected["update_candidate_status"]="identity_unsupported"
-            if ID.fullmatch(identifier):
+            if helper_object_id(identifier) and len(kind)+1+len(identifier)<=120:
                 try: normalized=normalize(kind,{k:v for k,v in row.items() if k!="id"})
                 except BridgeError:projected["update_candidate_status"]="configuration_unsupported"
                 else:

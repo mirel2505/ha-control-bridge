@@ -11,6 +11,15 @@ WEEKDAYS=("monday","tuesday","wednesday","thursday","friday","saturday","sunday"
 DOMAINS=("input_number","input_boolean","input_button","input_select","input_datetime","timer","counter","input_text","schedule")
 ACTIONS=("helper_create","helper_update","helper_delete")
 ID=re.compile(r"[a-z0-9_]{1,120}\Z")
+# These extra terms match the Worker technical-text privacy filter.
+HELPER_HIDDEN=re.compile(r"wifi_key|network_key|signing|master_key|access_code|refresh.?key",re.I)
+HELPER_SEGMENTED_ID=re.compile(r"[a-z0-9]{1,35}(?:_[a-z0-9]{1,35})+\Z")
+def helper_object_id(value):
+    """Typed native helper identity only; never use for arbitrary text."""
+    if not isinstance(value,str) or not ID.fullmatch(value) or SECRET.search(value) or HELPER_HIDDEN.search(value):
+        return False
+    return safe_text(value)==value or (HELPER_SEGMENTED_ID.fullmatch(value) is not None
+        and all(safe_text(part)==part for part in value.split("_")))
 FIELDS={
     "input_number":("min","max","step","mode","initial","unit_of_measurement","device_class"),
     "input_boolean":("initial",),
@@ -116,7 +125,7 @@ def parse(args):
     expected={"action","target"}|({"configuration"} if a!="helper_delete" else set())
     if a not in ACTIONS or set(args)!=expected or not isinstance(t,str):fail("INVALID_ARGUMENTS")
     domain,sep,id=t.partition(".")
-    if domain not in DOMAINS or (a=="helper_create" and sep) or (a!="helper_create" and (not sep or not ID.fullmatch(id) or SECRET.search(id))):fail("INVALID_ARGUMENTS")
+    if domain not in DOMAINS or len(t)>120 or (a=="helper_create" and sep) or (a!="helper_create" and (not sep or not helper_object_id(id))):fail("INVALID_ARGUMENTS")
     if a!="helper_delete":
         c=args["configuration"]
         if not isinstance(c,str) or len(c)>1500:fail()
@@ -154,7 +163,7 @@ def inspect(op,ws):
 def verify(op,prior,receipt,ws):
     domain,_,target_id=op["target"].partition(".")
     id=receipt.get("id")
-    if not isinstance(id,str) or not ID.fullmatch(id) or SECRET.search(id) or (target_id and id!=target_id):fail("WRITE_UNVERIFIED")
+    if not helper_object_id(id) or (target_id and id!=target_id):fail("WRITE_UNVERIFIED")
     rows=collection(domain,ws)
     if op["action"]=="helper_delete":
         if id in rows:fail("WRITE_UNVERIFIED")
@@ -170,7 +179,7 @@ def dispatch(op,prior,ws,receipt,retry):
     a=op["action"];domain,_,id=op["target"].partition(".")
     if a=="helper_create":
         raw=ws(domain+"/create",normalize(domain,json.loads(op["configuration"])))
-        if not isinstance(raw,dict) or not isinstance(raw.get("id"),str) or not ID.fullmatch(raw["id"]) or SECRET.search(raw["id"]):fail("WRITE_UNVERIFIED")
+        if not isinstance(raw,dict) or not helper_object_id(raw.get("id")):fail("WRITE_UNVERIFIED")
         id=raw["id"]
     elif a=="helper_update":
         ws(domain+"/update",{domain+"_id":id,**normalize(domain,json.loads(op["configuration"]))})
