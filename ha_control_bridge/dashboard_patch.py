@@ -12,8 +12,10 @@ from visual_data import visual_field, visual_value, custom_kind, dashboard_visua
 DISPLAY_FIELDS={
     "show_name":{"glance"},"show_icon":{"glance"},"show_state":{"glance"},
     "show_names":{"history-graph"},"label_position":{"history-graph"},
-    "logarithmic_scale":{"history-graph"},"fit_y_data":{"history-graph"},"expand_legend":{"history-graph"},
-    "min_y_axis":{"history-graph"},"max_y_axis":{"history-graph"},
+    "logarithmic_scale":{"history-graph","statistics-graph"},"fit_y_data":{"history-graph","statistics-graph"},"expand_legend":{"history-graph","statistics-graph"},
+    "min_y_axis":{"history-graph","statistics-graph"},"max_y_axis":{"history-graph","statistics-graph"},
+    "days_to_show":{"statistics-graph"},"chart_type":{"statistics-graph"},"period":{"statistics-graph"},"stat_types":{"statistics-graph"},"hide_legend":{"statistics-graph"},
+    "content":{"markdown"},"card_size":{"markdown"},"show_empty":{"markdown"},"text_only":{"markdown"},
     "hours_to_show":{"history-graph","sensor"},"detail":{"sensor"},"graph":{"sensor"},
     "min":{"gauge"},"max":{"gauge"},"needle":{"gauge"},"severity":{"gauge"},
     "limits":{"sensor"},"color":{"sensor","tile","glance","custom:mushroom-template-card"},
@@ -61,6 +63,7 @@ def parent_path_valid(path):
 
 POPUP_OPTION_FIELDS=("title","size","initial_style","icon")
 EXISTING_MUSHROOM_FIELDS={"badge_icon","badge_text","badge_color","features_position"}
+NATIVE_CARD_FIELDS={"days_to_show","chart_type","period","stat_types","hide_legend","content","card_size","show_empty","text_only"}
 
 def popup_option_path(path):
     return isinstance(path,list) and 6<=len(path)<=15 and path[-2]=="popup_options" and path[-1] in POPUP_OPTION_FIELDS and parent_path_valid(path[:-2]+["popup"])
@@ -76,7 +79,7 @@ def popup_option_value(field,value):
     return False
 
 def requires_existing(path):
-    return popup_root_path(path) or popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None or path[-1] in ("subtitle","alignment") or path[-1] in EXISTING_MUSHROOM_FIELDS
+    return popup_root_path(path) or popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None or path[-1] in ("subtitle","alignment") or path[-1] in EXISTING_MUSHROOM_FIELDS or path[-1] in NATIVE_CARD_FIELDS
 
 def patch_value(path,value):
     if popup_root_path(path):return card_valid(value)
@@ -166,7 +169,23 @@ def safe_card_mod(v):
             seen.add(k)
     return bool(selectors)
 
+def markdown_literal(v):
+    if not isinstance(v,str) or len(v)>240:return False
+    lines=v.split("\n")
+    if len(lines)>8:return False
+    for line in lines:
+        if line=="":continue
+        body=re.sub(r"^(?:#{1,6} |[-*] )","",line)
+        if not card_plain(body) or not body.strip() or re.search(r"\bwww\.",body,re.I):return False
+    return True
+
 def display_value(field,v):
+    if field=="content":return markdown_literal(v)
+    if field=="card_size":return type(v) is int and 1<=v<=20
+    if field=="days_to_show":return type(v) is int and 1<=v<=365
+    if field=="chart_type":return isinstance(v,str) and v in ("line","bar","line-stack","bar-stack")
+    if field=="period":return isinstance(v,str) and v in ("5minute","hour","day","week","month","year","auto")
+    if field=="stat_types":return isinstance(v,list) and 1<=len(v)<=6 and all(isinstance(x,str) and x in ("min","max","mean","sum","state","change") for x in v) and len(set(v))==len(v)
     if field=="badge_icon":return isinstance(v,str) and re.fullmatch(r"mdi:[a-z0-9-]{1,80}",v) is not None
     if field=="badge_text":return v=="" or card_plain(v)
     if field=="badge_color":return display_value("color",v)
@@ -190,12 +209,13 @@ def display_consistent(card,fields):
         if not card_numeric(lo) or not card_numeric(hi) or lo>=hi:return False
         if "severity" in card:
             if "segments" in card or not display_value("severity",card["severity"]) or any(not lo<=v<=hi for v in card["severity"].values()):return False
-    if kind=="history-graph" and fields&{"min_y_axis","max_y_axis","logarithmic_scale"}:
+    if kind in ("history-graph","statistics-graph") and fields&{"min_y_axis","max_y_axis","logarithmic_scale"}:
         lo,hi=card.get("min_y_axis"),card.get("max_y_axis")
         if "min_y_axis" in card and not card_numeric(lo) or "max_y_axis" in card and not card_numeric(hi):return False
         if lo is not None and hi is not None and lo>=hi:return False
         log=card.get("logarithmic_scale",False)
         if type(log) is not bool or log and any(v is not None and v<=0 for v in (lo,hi)):return False
+    if kind=="statistics-graph" and "period" in fields and card.get("period")=="auto" and card.get("energy_date_selection") is not True:return False
     return True
 
 def value_valid(field,v):
@@ -221,6 +241,8 @@ CARD_FIELDS={
     "horizontal-stack":{"cards","title"},
     "grid":{"cards","title","columns","square"},
     "entities":{"entities","title","show_header_toggle","state_color"},
+    "markdown":{"content","title","card_size","show_empty","text_only"},
+    "statistics-graph":{"entities","title","days_to_show","chart_type","period","stat_types","hide_legend","logarithmic_scale","min_y_axis","max_y_axis","fit_y_data","expand_legend"},
     "history-graph":{"entities","title","hours_to_show","show_names","label_position","logarithmic_scale","min_y_axis","max_y_axis","fit_y_data","expand_legend"},
     "glance":{"entities","title","show_name","show_icon","show_state","columns"},
     "gauge":{"entity","name","min","max","needle"},
@@ -242,14 +264,14 @@ MOD_CARDS={"tile","entity","sensor","gauge","history-graph","glance","entities",
 for kind in MOD_CARDS: CARD_FIELDS[kind].add("card_mod")
 for field,kinds in DISPLAY_FIELDS.items():
     for kind in kinds:CARD_FIELDS[kind].add(field)
-CARD_LISTS={"entities","glance","history-graph"}
+CARD_LISTS={"entities","glance","history-graph","statistics-graph"}
 
 def card_plain(v):
     return text(v) and "://" not in v and all(unicodedata.category(c)[0] in ("L","N") or c in " ._:/°%³²µ+(),-" for c in v)
 
 def card_row_valid(row,kind):
     if entity(row):return True
-    allowed={"entity","name","icon","tap_action"} if kind!="history-graph" else {"entity","name","color"}
+    allowed={"entity","name","icon","tap_action"} if kind not in ("history-graph","statistics-graph") else {"entity","name","color"}
     if not isinstance(row,dict) or set(row)-allowed or not entity(row.get("entity")):return False
     if "tap_action" in row and not safe_tap(row["tap_action"]):return False
     if "name" in row and not card_plain(row["name"]):return False
@@ -270,9 +292,11 @@ def card_valid(card,depth=0):
         if not isinstance(children,list) or not 1<=len(children)<=8 or not all(card_valid(c,depth+1) for c in children):return False
     elif kind in CARD_LISTS:
         entities=card.get("entities")
-        if not isinstance(entities,list) or not 1<=len(entities)<=(8 if kind=="history-graph" else 12) or not all(card_row_valid(e,kind) for e in entities):return False
+        if not isinstance(entities,list) or not 1<=len(entities)<=(8 if kind in ("history-graph","statistics-graph") else 12) or not all(card_row_valid(e,kind) for e in entities):return False
         ids=[e if isinstance(e,str) else e["entity"] for e in entities]
         if len(set(ids))!=len(ids):return False
+    elif kind=="markdown":
+        if not markdown_literal(card.get("content")):return False
     elif kind=="heading":
         if not card_plain(card.get("heading")):return False
     elif kind=="custom:mushroom-title-card":
@@ -591,6 +615,7 @@ def node(raw,path):
     if field in DISPLAY_FIELDS and card not in DISPLAY_FIELDS[field] and not (custom_kind(card) and visual_field(field)):fail("DASHBOARD_FIELD_UNSUPPORTED")
     if field in ("subtitle","alignment") and (card!="custom:mushroom-title-card" or field not in current):fail("DASHBOARD_FIELD_UNSUPPORTED")
     if field in EXISTING_MUSHROOM_FIELDS and (card!="custom:mushroom-template-card" or field not in current):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    if field in NATIVE_CARD_FIELDS and (card not in DISPLAY_FIELDS[field] or field not in current):fail("DASHBOARD_FIELD_UNSUPPORTED")
     if field in ("primary","secondary") and card not in TEMPLATE_CARDS:fail()
     if field in ("icon_color","layout","fill_container","multiline_secondary") and card not in MUSHROOM:fail()
     if field=="entity" and card not in MUSHROOM|{"entity","sensor","tile"}:fail()

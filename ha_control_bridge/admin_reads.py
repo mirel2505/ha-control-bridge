@@ -109,9 +109,9 @@ def dashboard_projection(value,depth=0,budget=None,coverage=None):
         if isinstance(kind,str):
             for field,kinds in DISPLAY_FIELDS.items():
                 if kind in kinds and field in value and display_value(field,value[field]):
-                    cost=1+len(value[field]) if isinstance(value[field],dict) else 1
+                    cost=1+len(value[field]) if isinstance(value[field],(dict,list)) else 1
                     budget[0]-=cost
-                    if budget[0]<0 or depth+(2 if isinstance(value[field],dict) else 1)>18:raise BridgeError("RESPONSE_TOO_LARGE")
+                    if budget[0]<0 or depth+(2 if isinstance(value[field],(dict,list)) else 1)>18:raise BridgeError("RESPONSE_TOO_LARGE")
                     result[field]=value[field]
         # Reuse the typed patch grammar only for bounded, literal display values.
         for field,option in typed_display_projection(value).items():
