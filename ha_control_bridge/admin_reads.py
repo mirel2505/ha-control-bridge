@@ -500,12 +500,16 @@ def system_log(args,ws,offset,limit):
     logger=args.get("logger","")
     if ("level" in args and level not in ("warning","error","critical")) or not isinstance(logger,str) or len(logger)>100 or SECRET.search(logger) or ("include_traceback" in args and args["include_traceback"] is not False):raise BridgeError("INVALID_ARGUMENTS")
     safe=[]
-    for row in rows_checked(ws(ADMIN_COMMANDS["system_log"],{})):
+    rows=rows_checked(ws(ADMIN_COMMANDS["system_log"],{}))
+    filtered_name=0;filter_mismatch=0
+    for row in rows:
         name=row.get("name")
-        if not safe_identifier(name,re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,179}\Z")):continue
+        if not safe_identifier(name,re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,179}\Z")):
+            filtered_name+=1;continue
         rowlevel=row.get("level")
         if not isinstance(rowlevel,str) or rowlevel.lower() not in ("warning","error","critical"):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-        if level and rowlevel.lower()!=level or logger.casefold() not in name.casefold():continue
+        if level and rowlevel.lower()!=level or logger.casefold() not in name.casefold():
+            filter_mismatch+=1;continue
         count=row.get("count")
         if type(count) is not int or count<1 or count>2**53-1:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
         def log_time(v):
@@ -516,7 +520,8 @@ def system_log(args,ws,offset,limit):
         if first>timestamp:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
         safe.append({"name":name,"level":rowlevel.lower(),"count":count,"timestamp":stamp(timestamp),"first_occurred":stamp(first),"has_exception":bool(row.get("exception"))})
     safe.sort(key=lambda r:r["timestamp"],reverse=True)
-    return {"dataset":"system_log",**paginate(safe,offset,limit),"filtered":True,"scope":"log_metadata_only"}
+    coverage={"source_rows":len(rows),"filtered_name":filtered_name,"filter_mismatch":filter_mismatch,"matched_rows":len(safe),"cause_confirmed":False,"complete":False}
+    return {"dataset":"system_log",**paginate(safe,offset,limit),"filtered":True,"scope":"log_metadata_only","log_coverage":coverage}
 
 def blueprint_path(path):
     return isinstance(path,str) and len(path)<=240 and not SECRET.search(path) and path.endswith((".yaml",".yml")) and all(PATH_PART.fullmatch(p) for p in path.split("/"))
@@ -928,6 +933,23 @@ def action_search(args,read):
     if expected is not None and revision!=expected:raise BridgeError("CATALOG_CHANGED")
     return {"dataset":"action_search",**paginate(results,offset,limit),"filtered":True,"scope":"service_metadata_only","catalog_sha256":revision}
 
+def backup_size_evidence(row):
+    """Only numeric metadata; no agent names, URLs or archive access."""
+    agents=row.get("agents")
+    native=row.get("size_bytes")
+    valid=lambda v:type(v) is int and 0<v<=2**53-1
+    if "agents" in row:
+        if not isinstance(agents,dict) or not agents or len(agents)>1000:
+            return None,"unverified"
+        sizes=[v.get("size") if isinstance(v,dict) else None for v in agents.values()]
+        if not all(valid(x) and x==sizes[0] for x in sizes):
+            return None,"unverified"
+        if "size_bytes" in row and (not valid(native) or native!=sizes[0]):
+            return None,"unverified"
+        return sizes[0],"reported_destinations_agree"
+    if valid(native):return native,"reported_native_size"
+    return None,"unverified"
+
 def admin_read(settings,args,ws=local_ws,read=request):
     if not settings.get("extended_read") or settings.get("read_scope")!="all":
         raise BridgeError("OPERATION_NOT_ALLOWED")
@@ -1038,10 +1060,13 @@ def admin_read(settings,args,ws=local_ws,read=request):
             # complete update; never reconstruct it from filtered fields.
             from helper_operations import normalize, ID
             projected["update_candidate"]=None
+            projected["update_candidate_status"]="identity_unsupported"
             if ID.fullmatch(identifier):
                 try: normalized=normalize(kind,{k:v for k,v in row.items() if k!="id"})
-                except BridgeError:pass
-                else:projected["update_candidate"]={"scope":"validated_storage_configuration","configuration":normalized,"authorization_checked":False}
+                except BridgeError:projected["update_candidate_status"]="configuration_unsupported"
+                else:
+                    projected["update_candidate"]={"scope":"validated_storage_configuration","configuration":normalized,"authorization_checked":False}
+                    projected["update_candidate_status"]="validated"
             if kind=="schedule":
                 from helper_operations import normalize, WEEKDAYS
                 try: schedule=normalize("schedule",{k:v for k,v in row.items() if k!="id"})
@@ -1121,13 +1146,15 @@ def admin_read(settings,args,ws=local_ws,read=request):
             if not isinstance(identifier,str) or not IDENTIFIER.fullmatch(identifier) or SECRET.search(identifier):
                 continue
             # Only aggregate backup sizes; agent identifiers and URLs stay local.
-            agents=row.get("agents")
-            if isinstance(agents,dict):
-                sizes=[a.get("size") for a in agents.values() if isinstance(a,dict)]
-                if sizes and all(type(x) is int and x>=0 and x==sizes[0] for x in sizes):
-                    projected["size_bytes"]=sizes[0]
+            size,size_status=backup_size_evidence(row)
+            projected.pop("size_bytes",None)
+            if size is not None:projected["size_bytes"]=size
+            projected["size_evidence"]=size_status
+            projected["archive_verified"]=False
+            projected["restore_verified"]=False
             failed=row.get("failed_agent_ids")
-            if isinstance(failed,list):projected["failed_destinations"]=len(failed)
+            if isinstance(failed,list) and len(failed)<=1000 and all(isinstance(x,str) for x in failed) and len(set(failed))==len(failed):
+                projected["failed_destinations"]=len(failed)
         if lookup is None or identifier==lookup:safe.append(projected)
     if lookup is not None:
         if len(safe)!=1:raise BridgeError("REGISTRY_ID_UNVERIFIED")

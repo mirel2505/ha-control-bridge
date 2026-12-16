@@ -124,6 +124,14 @@ STORE_OPAQUE=re.compile(r"[A-Za-z0-9+/=_-]{36,}|(?:\d{1,3}\.){3}\d{1,3}")
 def store_identifier(value,pattern):
     return identifier(value,pattern) and not STORE_HIDDEN.search(value) and not STORE_OPAQUE.search(value)
 
+def repository_name_reason(value):
+    """Classify rejected names locally, without returning the rejected value."""
+    if value is None or value=="":return "missing"
+    if not isinstance(value,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}",value):return "shape"
+    if SECRET.search(value) or STORE_HIDDEN.search(value):return "sensitive_filter"
+    if STORE_OPAQUE.search(value):return "opaque_filter"
+    return "accepted"
+
 def metadata_rejection(counts,field,value,empty_missing=False):
     key="missing" if value is None or empty_missing and value=="" else "invalid"
     counts[field][key]+=1
@@ -296,6 +304,7 @@ def marketplace_catalog(ws,*,with_summary=False,with_diagnostics=False,with_meta
     data=ws("marketplace/repositories/list",{"categories":["integration"]})
     if not isinstance(data,list) or len(data)>20000:fail("INVALID_UPSTREAM_RESPONSE")
     rows=[];counts={};metadata_only=[]
+    name_rejections={k:0 for k in ("missing","shape","sensitive_filter","opaque_filter")}
     omitted={"unsupported_identity":0,"duplicate_identity":0,"protected":0,"unsupported_metadata":0}
     rejected={k:{"missing":0,"invalid":0} for k in ("category","repository_name","domain","flags","installed_version","available_version")}
     for r in data:
@@ -326,6 +335,10 @@ def marketplace_catalog(ws,*,with_summary=False,with_diagnostics=False,with_meta
                 metadata_only.append({"id":target,"full_name":name,"domain":None,"metadata_status":"domain_unresolved","action_eligible":False})
             omitted["unsupported_metadata"]+=1
             metadata_rejection(rejected,*problem)
+            if problem[0]=="repository_name":
+                reason=repository_name_reason(name)
+                if reason=="accepted":fail("INVALID_UPSTREAM_RESPONSE")
+                name_rejections[reason]+=1
             continue
         if domain in ("ha_control","ha_control_bridge","marketplace","homeassistant","hassio","websocket_api","auth") or "ha-control" in name.lower():
             omitted["protected"]+=1;continue
@@ -345,6 +358,7 @@ def marketplace_catalog(ws,*,with_summary=False,with_diagnostics=False,with_meta
     if with_summary:
         summary={"source_total":len(data),"omitted":omitted}
         if with_diagnostics:summary["metadata_coverage"]=store_coverage(rejected,rows,("installed_version","available_version"))
+        if with_diagnostics:summary["repository_name_rejections"]=name_rejections
         if with_metadata_only:summary["metadata_only_rows"]=sorted(metadata_only,key=lambda r:r["id"])
         return rows,summary
     return rows
