@@ -273,7 +273,7 @@ def typed_display_projection(card):
             if field in card and card_plain(card[field]):result[field]=card[field]
     if kind in MUSHROOM:
         for field in ("icon_color","fill_container","multiline_secondary"):
-            if field in card and value_valid(field,card[field]):result[field]=card[field]
+            if field in card and value_valid(field,card[field]) and (field!="icon_color" or safe_text(card[field])==card[field]):result[field]=card[field]
     if kind=="heading" and "heading" in card and card_plain(card["heading"]):result["heading"]=card["heading"]
     return result
 

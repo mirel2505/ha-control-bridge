@@ -18,6 +18,7 @@ class DashboardTypedProjectionTests(unittest.TestCase):
     def test_opaque_fields_stay_filtered(self):
         card={"type":"custom:mushroom-template-card","primary":"{{ states('sensor.demo') }}","secondary":"https://example.invalid/path","icon_color":"{{ states('sensor.demo') }}","fill_container":"true","multiline_secondary":1,"tap_action":{"action":"fire-dom-event","browser_mod":{"service":"browser_mod.popup","data":{"content":{"type":"tile"}}}}}
         self.assertEqual(typed_display_projection(card),{})
+        self.assertEqual(typed_display_projection({"type":card["type"],"icon_color":"a"*40}),{})
         result=dashboard_projection(card)
         self.assertEqual(result,{"type":card["type"]})
     def test_native_and_unknown_types(self):

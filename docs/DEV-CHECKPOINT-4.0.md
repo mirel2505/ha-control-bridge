@@ -595,3 +595,5 @@ Bridge runtime d9e820b70337d5428c64884ebb8edebba0427398 plus this follow-up root
 
 ## P67 — R4 literal presentation projection (2026-12-16)
 Bridge candidate source changes in dashboard_patch.py/admin_reads.py and tests/test_live_remediation_66_dashboard.py. Found existing typed patch fields primary/secondary/icon_color/fill_container/multiline_secondary and native heading absent from filtered read; now return only exact bounded literals of already recognized Mushroom/template or heading types using existing card_plain/value_valid. Raw templates, URLs, action data, unknown types and malformed values still omitted; no expansion of patch eligibility, authorizations, dispatch or exact hash/inverse logic. Existing values outside the supported read subset still unavailable, and dashboard remains filtered/non-complete. Python fixture staged, not executed; Worker parity and focused checks follow. No live operations, Work, CI or build.
+
+P67 follow-up: apply existing opaque/sensitive text filter to literal icon_color too; synthetic fixture rejects long opaque-like value. No suite or live test run.
