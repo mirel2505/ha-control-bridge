@@ -555,7 +555,7 @@ def patch_value(domain,path,value):
         clause(sample,"trigger")
     elif kind=="execution_setting":
         if path[0]=="mode" and (not isinstance(value,str) or value not in ("single","restart","queued","parallel")):invalid()
-        if path[0]=="max" and (type(value) is not int or not 2<=value<=20):invalid()
+        if path[0]=="max" and (type(value) is not int or not 2<=value<=30):invalid()
         if path[0]=="max_exceeded" and (not isinstance(value,str) or value not in ("debug","info","warning","error","critical","silent")):invalid()
     elif path[0]=="icon":
         if not isinstance(value,str) or not re.fullmatch(r"mdi:[a-z0-9-]{1,80}",value):invalid()

@@ -16,8 +16,8 @@ DISPLAY_FIELDS={
     "min_y_axis":{"history-graph"},"max_y_axis":{"history-graph"},
     "hours_to_show":{"history-graph","sensor"},"detail":{"sensor"},"graph":{"sensor"},
     "min":{"gauge"},"max":{"gauge"},"needle":{"gauge"},"severity":{"gauge"},
-    "limits":{"sensor"},"color":{"sensor","tile","glance"},
-    "show_entity_picture":{"tile"},"hide_state":{"tile"},"vertical":{"tile"},
+    "limits":{"sensor"},"color":{"sensor","tile","glance","custom:mushroom-template-card"},
+    "show_entity_picture":{"tile"},"hide_state":{"tile"},"vertical":{"tile","custom:mushroom-template-card"},
     "state_color":{"entity","entities"},"show_header_toggle":{"entities"},
 }
 FIELDS={"title","name","heading","icon","entity","primary","secondary","subtitle","alignment","icon_color","layout","fill_container","multiline_secondary","columns","square","tap_action","card_mod"}|set(DISPLAY_FIELDS)
@@ -147,7 +147,7 @@ def display_value(field,v):
     if field=="detail":return type(v) is int and v in (1,2)
     if field=="graph":return isinstance(v,str) and v in ("none","line")
     if field=="label_position":return isinstance(v,str) and v in ("side","below")
-    if field=="color":return isinstance(v,str) and re.fullmatch(r"(?:#[0-9a-fA-F]{6}|[a-z][a-z0-9_-]{0,39})",v) is not None and not SECRET.search(v)
+    if field=="color":return isinstance(v,str) and re.fullmatch(r"(?:#[0-9a-fA-F]{6}|[a-z][a-z0-9_-]{0,39})",v) is not None and not SECRET.search(v) and safe_text(v)==v
     if field=="limits":
         return isinstance(v,dict) and bool(v) and not set(v)-{"min","max"} and all(card_numeric(x) for x in v.values()) and ("min" not in v or "max" not in v or v["min"]<v["max"])
     if field=="severity":

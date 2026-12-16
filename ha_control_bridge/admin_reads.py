@@ -194,6 +194,19 @@ def dashboard_popup_layouts(raw):
     walk(raw,[])
     return {"scope":"typed_tap_action_popup","items":items,"truncated":truncated}
 
+def time_pattern_read_fields(node):
+    """Native literal schedule metadata only; independent of write eligibility."""
+    if not isinstance(node,dict) or ("trigger" in node)==("platform" in node) or node.get("trigger",node.get("platform"))!="time_pattern":
+        return {}
+    result={}
+    for field,maximum in (("hours",23),("minutes",59),("seconds",59)):
+        v=node.get(field)
+        if type(v) is int and 0<=v<=maximum:
+            result[field]=v
+        elif isinstance(v,str) and (v=="*" or re.fullmatch(r"/[1-9][0-9]?",v) and int(v[1:])<=maximum):
+            result[field]=v
+    return result
+
 def filtered_tree(value,fields,depth=0,budget=None,scene_entities=False,coverage=None):
     if budget is None:budget=[6000]
     budget[0]-=1
@@ -208,6 +221,14 @@ def filtered_tree(value,fields,depth=0,budget=None,scene_entities=False,coverage
         else:
             result={k:filtered_tree(v,fields,depth+1,budget,scene_entities=k=="entities" and fields is CONFIG_FIELDS and isinstance(v,dict),coverage=coverage)
                     for k,v in value.items() if k in fields}
+        if fields is CONFIG_FIELDS and not scene_entities:
+            # Values already visited above; restore only the typed native
+            # literal from the fixed field, not arbitrary slash-prefixed text.
+            for field,option in time_pattern_read_fields(value).items():
+                if field in result:
+                    if coverage is not None and result[field]==REDACTED:
+                        coverage["redacted_values"]-=1
+                    result[field]=option
         if coverage is not None:coverage["omitted_fields"]+=len(value)-len(result)
         return result
     if isinstance(value,str) and ("{{" in value or "{%" in value or "{#" in value):result=REDACTED
