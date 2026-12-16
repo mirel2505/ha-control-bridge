@@ -306,8 +306,11 @@ class NativeSelectorCompatibilityTests(unittest.TestCase):
             ("input_number.set_value","value",{"number":{"min":0,"max":9223372036854775807,"step":0.001,"mode":"box"}},51),
             ("number.set_value","value",{"text":None},7),
             ("number.set_value","value",{"text":{}},7),
-        ]+[(service,key,{"state":shape},"demo") for service,(key,shape) in _STATE_SELECTOR_FIELDS.items()]
-        self.assertEqual(len(_STATE_SELECTOR_FIELDS),10)
+            ("number.set_value","value",{"text":{"multiline":False,"multiple":False}},7),
+            ("input_number.set_value","value",{"number":{"min":0.0,"max":float(9223372036854775807),"step":0.001,"mode":"box"}},51),
+        ]+[(service,key,{"state":shape},"demo") for service,(key,shape) in _STATE_SELECTOR_FIELDS.items()
+        ]+[(service,key,{"state":{**shape,"multiple":False}},"demo") for service,(key,shape) in _STATE_SELECTOR_FIELDS.items()]
+        self.assertEqual(len(_STATE_SELECTOR_FIELDS),12)
         for service,key,selector,value in cases:
             domain,name=service.split(".")
             meta={"fields":{key:{"required":True,"selector":selector}}}
@@ -341,3 +344,28 @@ class NativeSelectorCompatibilityTests(unittest.TestCase):
         self.assertEqual(operation(settings,args,read)["desired"],"B")
         with self.assertRaisesRegex(BridgeError,"INVALID_VALUE"):
             operation(settings,{**args,"value":"C"},read)
+
+    def test_native_serialization_and_unknown_selector_shapes(self):
+        from bridge_actions import native_selector_compatibility
+        number={"min":0.0,"max":float(9223372036854775807),"step":0.001,"mode":"box"}
+        self.assertEqual(native_selector_compatibility("input_number.set_value","value",{"number":number},-1),"input_number_int64_ui_max_v1")
+        for cfg in ({**number,"max":1e19},{**number,"min":False},{**number,"step":True},{**number,"read_only":True}):
+            self.assertIsNone(native_selector_compatibility("input_number.set_value","value",{"number":cfg},51))
+        for value in (True,float("nan"),float("inf"),1e13,"51"):
+            with self.assertRaisesRegex(BridgeError,"SERVICE_SCHEMA_CHANGED"):
+                native_selector_compatibility("input_number.set_value","value",{"number":number},value)
+        for cfg in ({"multiple":True,"multiline":False},{"multiple":0,"multiline":False},{"multiple":False,"multiline":False,"read_only":True}):
+            self.assertIsNone(native_selector_compatibility("number.set_value","value",{"text":cfg},7))
+        for cfg in ({"attribute":"source","multiple":True},{"attribute":"source","multiple":0},{"attribute":"other","multiple":False},{"attribute":"source","read_only":True}):
+            self.assertIsNone(native_selector_compatibility("media_player.select_source","source",{"state":cfg},"demo"))
+        self.assertIsNone(native_selector_compatibility("number.set_value","other",{"text":None},7))
+        self.assertIsNone(native_selector_compatibility("light.turn_on","value",{"text":None},7))
+    def test_input_number_negative_actual_entity_bounds(self):
+        state={"entity_id":"input_number.demo","state":"0","attributes":{"min":-10,"max":10,"step":1}}
+        settings={"writes_enabled":True,"write_entities":["input_number.demo"]}
+        meta={"fields":{"value":{"required":True,"selector":{"number":{"min":0.0,"max":float(9223372036854775807),"step":0.001,"mode":"box"}}}}}
+        read=lambda path:[{"domain":"input_number","services":{"set_value":meta}}] if path=="services" else state
+        args={"entity_id":"input_number.demo","service":"input_number.set_value","value":-1}
+        self.assertEqual(operation(settings,args,read)["desired"],-1)
+        with self.assertRaisesRegex(BridgeError,"INVALID_VALUE"):
+            operation(settings,{**args,"value":-11},read)

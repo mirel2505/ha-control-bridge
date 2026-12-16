@@ -131,25 +131,40 @@ _STATE_SELECTOR_FIELDS={
     "fan.set_preset_mode":("preset_mode",{"attribute":"preset_mode"}),
     "humidifier.set_mode":("mode",{"attribute":"mode"}),
     "water_heater.set_operation_mode":("operation_mode",{"hide_states":["unavailable","unknown"]}),
+    "media_player.select_source":("source",{"attribute":"source"}),
+    "media_player.select_sound_mode":("sound_mode",{"attribute":"sound_mode"}),
 }
 
 def native_selector_compatibility(service,key,selector,value):
     """Recognize only documented alternate selector shapes for typed adapters."""
+    if not isinstance(selector,dict) or len(selector)!=1:return None
     if service=="input_number.set_value" and key=="value":
-        expected={"number":{"min":0,"max":9223372036854775807,"step":0.001,"mode":"box"}}
-        if selector==expected:
-            # The UI's int64 sentinel is not a new permitted value range.
-            if not numeric(value) or value<0 or abs(value/0.001-round(value/0.001))>1e-6:
-                raise BridgeError("SERVICE_SCHEMA_CHANGED")
+        config=selector.get("number")
+        if (isinstance(config,dict) and set(config)=={"min","max","step","mode"}
+                and type(config["min"]) in (int,float) and config["min"]==0
+                and type(config["max"]) in (int,float)
+                and config["max"] in (9223372036854775807,float(9223372036854775807))
+                and type(config["step"]) in (int,float) and config["step"]==0.001
+                and config["mode"]=="box"):
+            # This exact UI sentinel is not a service payload range. Native HA
+            # checks the actual input_number entity limits, as operation() does.
+            # NumberSelector coerces the YAML maximum to float on serialization.
+            if not numeric(value):raise BridgeError("SERVICE_SCHEMA_CHANGED")
             return "input_number_int64_ui_max_v1"
-    if service=="number.set_value" and key=="value" and selector in ({"text":None},{"text":{}}):
-        if not numeric(value):raise BridgeError("SERVICE_SCHEMA_CHANGED")
-        return "number_numeric_text_ui_v1"
+    if service=="number.set_value" and key=="value" and "text" in selector:
+        config=selector["text"]
+        if config is None or config=={} or (isinstance(config,dict) and set(config)=={"multiline","multiple"}
+                and config["multiline"] is False and config["multiple"] is False):
+            if not numeric(value):raise BridgeError("SERVICE_SCHEMA_CHANGED")
+            return "number_numeric_text_ui_v1"
     entry=_STATE_SELECTOR_FIELDS.get(service)
-    if entry and key==entry[0] and selector=={"state":entry[1]}:
-        if not isinstance(value,str) or not 1<=len(value)<=120 or not value.strip() or safe_text(value)!=value or value==REDACTED:
-            raise BridgeError("SERVICE_SCHEMA_CHANGED")
-        return "native_entity_state_ui_v1"
+    if entry and key==entry[0]:
+        config=selector.get("state")
+        if isinstance(config,dict) and (config==entry[1] or
+                config=={**entry[1],"multiple":False} and config.get("multiple") is False):
+            if not isinstance(value,str) or not 1<=len(value)<=120 or not value.strip() or safe_text(value)!=value or value==REDACTED:
+                raise BridgeError("SERVICE_SCHEMA_CHANGED")
+            return "native_entity_state_ui_v1"
     return None
 
 def ensure_service_available(read,service,data):
@@ -200,9 +215,6 @@ def ensure_service_available(read,service,data):
             if not isinstance(value,str) or limits.get("multiple") is True:raise BridgeError("SERVICE_SCHEMA_CHANGED")
         elif service in MEDIA_FEATURES and kind=="boolean" and key in MEDIA_BOOLEAN:
             if type(value) is not bool:raise BridgeError("SERVICE_SCHEMA_CHANGED")
-        elif service in MEDIA_FEATURES and kind=="state" and key in {"source","sound_mode"}:
-            raw=services[name].get("fields",{}).get(key,{})
-            if raw.get("selector")!={"state":{"attribute":key}} or not isinstance(value,str):raise BridgeError("SERVICE_SCHEMA_UNVERIFIED")
         else:raise BridgeError("SERVICE_SCHEMA_UNVERIFIED")
     if compatible:
         from admin_reads import schema_digest
