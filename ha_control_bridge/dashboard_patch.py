@@ -263,6 +263,20 @@ def card_valid(card,depth=0):
     if not display_consistent(card,set(card)|({"min","max"} if kind=="gauge" else set())):return False
     return len(json.dumps(card,ensure_ascii=True,separators=(",",":")))<=600
 
+def typed_display_projection(card):
+    """Existing supported presentation literals; never disclose raw templates."""
+    kind=card.get("type")
+    if not isinstance(kind,str):return {}
+    result={}
+    if kind in TEMPLATE_CARDS:
+        for field in ("primary","secondary"):
+            if field in card and card_plain(card[field]):result[field]=card[field]
+    if kind in MUSHROOM:
+        for field in ("icon_color","fill_container","multiline_secondary"):
+            if field in card and value_valid(field,card[field]):result[field]=card[field]
+    if kind=="heading" and "heading" in card and card_plain(card["heading"]):result["heading"]=card["heading"]
+    return result
+
 def view_path(v):
     return isinstance(v,str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,79}",v) is not None and not SECRET.search(v)
 

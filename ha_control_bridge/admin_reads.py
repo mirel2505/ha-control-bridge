@@ -101,7 +101,7 @@ def dashboard_projection(value,depth=0,budget=None,coverage=None):
         result={k:dashboard_projection(v,depth+1,budget,coverage) for k,v in value.items() if k in DASH_FIELDS}
         # Only the exact read-only card action is disclosed. Never expose
         # service data, navigation paths or custom event payloads.
-        from dashboard_patch import safe_tap,safe_card_mod,DISPLAY_FIELDS,FIELDS,display_value,single_child_card
+        from dashboard_patch import safe_tap,safe_card_mod,DISPLAY_FIELDS,FIELDS,display_value,single_child_card,typed_display_projection
         from visual_data import visual_field,visual_value,custom_kind,dashboard_visual_leaf_root,visual_partial
         child=single_child_card(value)
         if child is not None:result["card"]=dashboard_projection(child,depth+1,budget,coverage)
@@ -113,6 +113,11 @@ def dashboard_projection(value,depth=0,budget=None,coverage=None):
                     budget[0]-=cost
                     if budget[0]<0 or depth+(2 if isinstance(value[field],dict) else 1)>18:raise BridgeError("RESPONSE_TOO_LARGE")
                     result[field]=value[field]
+        # Reuse the typed patch grammar only for bounded, literal display values.
+        for field,option in typed_display_projection(value).items():
+            budget[0]-=1
+            if budget[0]<0 or depth+1>18:raise BridgeError("RESPONSE_TOO_LARGE")
+            result[field]=option
         if custom_kind(kind):
             if coverage is not None:coverage["custom_card_nodes"]+=1
             for field,option in value.items():
