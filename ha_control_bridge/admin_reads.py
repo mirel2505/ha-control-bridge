@@ -106,6 +106,12 @@ def dashboard_projection(value,depth=0,budget=None,coverage=None):
         child=single_child_card(value)
         if child is not None:result["card"]=dashboard_projection(child,depth+1,budget,coverage)
         kind=value.get("type")
+        if kind=="sections" and isinstance(value.get("header"),dict) and isinstance(result.get("header"),dict):
+            position=value["header"].get("badges_position")
+            if position in ("top","bottom"):
+                budget[0]-=1
+                if budget[0]<0 or depth+2>18:raise BridgeError("RESPONSE_TOO_LARGE")
+                result["header"]["badges_position"]=position
         if isinstance(kind,str):
             for field,kinds in DISPLAY_FIELDS.items():
                 if kind in kinds and field in value and display_value(field,value[field]):

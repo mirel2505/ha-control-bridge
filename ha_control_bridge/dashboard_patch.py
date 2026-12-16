@@ -95,6 +95,7 @@ def requires_existing(path):
     return popup_root_path(path) or popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None or path[-1] in ("subtitle","alignment") or path[-1] in EXISTING_MUSHROOM_FIELDS or path[-1] in NATIVE_CARD_FIELDS
 
 def patch_value(path,value):
+    if header_option_path(path):return header_option_value(path,value)
     if popup_root_path(path):return card_valid(value)
     if popup_option_path(path):return popup_option_value(path[-1],value)
     return nested_value(path,value) if nested_path(path) is not None else value_valid(path[-1],value)
@@ -105,12 +106,18 @@ def grid_leaf_path(path):
             and parent_path_valid(path[:6]) and path[-1] in ("columns","rows"))
 
 def nested_value(path,value):
-    if grid_leaf_path(path):return type(value) is int and 1<=value<=12
+    if grid_leaf_path(path):return type(value) is int and 1<=value<=12 or value==("full" if path[-1]=="columns" else "auto")
     return visual_leaf_value(value)
+
+def header_option_path(path):
+    return isinstance(path,list) and len(path)==4 and path[0]=="views" and path[2]=="header" and path[3] in ("layout","badges_position") and parent_path_valid(path[:2])
+
+def header_option_value(path,value):
+    return value in (("start","center","responsive") if path[-1]=="layout" else ("top","bottom"))
 
 def section_layout_path(path):
     if not isinstance(path,list) or not path:return False
-    return (len(path)==3 and path[0]=="views" and path[-1]=="max_columns" or len(path)==5 and path[0]=="views" and path[2]=="sections" and path[-1]=="column_span") and parent_path_valid(path[:-1])
+    return header_option_path(path) or (len(path)==3 and path[0]=="views" and path[-1]=="max_columns" or len(path)==5 and path[0]=="views" and path[2]=="sections" and path[-1]=="column_span") and parent_path_valid(path[:-1])
 
 def section_layout_valid(view):
     if not isinstance(view,dict) or view.get("type")!="sections":return False
@@ -617,8 +624,8 @@ def node(raw,path):
         return data
     if section_layout_path(path):
         view=parent_node(raw,path[:2])
-        current=parent_node(raw,path[:-1])
-        if view.get("type")!="sections" or path[-1] not in current or path[-1]=="column_span" and current.get("type")!="grid":fail("DASHBOARD_FIELD_UNSUPPORTED")
+        current=view.get("header") if header_option_path(path) else parent_node(raw,path[:-1])
+        if not isinstance(current,dict) or view.get("type")!="sections" or path[-1] not in current or path[-1]=="column_span" and current.get("type")!="grid":fail("DASHBOARD_FIELD_UNSUPPORTED")
         return current
     nested=nested_path(path)
     if nested is not None:
@@ -701,6 +708,8 @@ def patch_candidates_page(raw,offset=0,limit=40):
         for field in ("max_columns","column_span"):
             candidate=path+[field]
             if field in card and section_layout_path(candidate) and section_layout_valid(parent_node(raw,path[:2])):add(candidate,"section_layout")
+        if len(path)==2 and card.get("type")=="sections" and section_layout_valid(card):
+            for field in ("layout","badges_position"):add(path+["header",field],"section_layout")
         for field in ("columns","rows"):
             candidate=path+["grid_options",field]
             if grid_leaf_path(candidate):add(candidate,"grid_leaf")
@@ -813,7 +822,7 @@ def prior_and_desired(op,raw):
         if not nested and not popup_root_path(path) and not popup_option_path(path) and field in DISPLAY_FIELDS:touched.setdefault(tuple(path[:-1]),set()).add(field)
         present=field in original
         if requires_existing(path) and not present or present and not patch_value(path,original[field]):fail("DASHBOARD_FIELD_UNSUPPORTED")
-        if (nested or field not in FIELDS) and present and "value" in edit and type(original[field]) is not type(edit["value"]):fail("DASHBOARD_FIELD_UNSUPPORTED")
+        if not grid_leaf_path(path) and (nested or field not in FIELDS) and present and "value" in edit and type(original[field]) is not type(edit["value"]):fail("DASHBOARD_FIELD_UNSUPPORTED")
         prior["values"].append({"path":path,"present":present,**({"value":original[field]} if present else {})})
         if "remove" in edit:
             if not present:fail("STATE_CHANGED")
