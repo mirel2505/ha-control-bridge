@@ -414,7 +414,17 @@ def move_valid(edit):
     if not move_shape(edit) or not isinstance(edit["move"],dict) or set(edit["move"])!={"path","index"}:return False
     source,target=edit["path"],edit["move"]["path"]
     if not move_path(source) or not move_path(target) or any(type(i) is not int or not 0<=i<=100 for i in (edit["index"],edit["move"]["index"])):return False
-    return source!=target[:len(source)] and target!=source[:len(target)] and popup_context(source)==popup_context(target)
+    if source==target or popup_context(source)!=popup_context(target):return False
+    # Reject cycles: the moved item cannot contain the destination list.
+    return source+[edit["index"]]!=target[:len(source)+1]
+
+def move_after_paths(edit):
+    source,target=list(edit["path"]),list(edit["move"]["path"])
+    if target[:len(source)]==source and len(target)>len(source) and target[len(source)]>edit["index"]:
+        target[len(source)]-=1
+    if source[:len(target)]==target and len(source)>len(target) and source[len(target)]>=edit["move"]["index"]:
+        source[len(target)]+=1
+    return source,target
 
 def move_parent(raw,path):
     # Every traversed list has to be a native view, section or stack.
@@ -451,15 +461,23 @@ def move_prior_desired(raw,wanted,edit):
     # restorable card grammar, not a reconstruction of opaque fields.
     if (path[1]!=target[1] or source_kind!=target_kind) and not card_valid(card):fail("DASHBOARD_FIELD_UNSUPPORTED")
     result={"path":path,"index":index,"move":edit["move"],"source_count":len(source),"target_count":len(destination),"item_sha256":digest(card)}
-    # Disjoint paths guarantee neither list index path is shifted by the move.
-    item=array_at(wanted,path).pop(index)
-    array_at(wanted,target).insert(position,item)
-    move_parent(wanted,path);move_parent(wanted,target)
+    # The target list is resolved before removal, not through a stale index.
+    # No aliases/cycles exist in JSON configuration; move_valid excludes a
+    # destination inside the moved object.
+    source_list=array_at(wanted,path)
+    target_list=array_at(wanted,target)
+    item=source_list.pop(index)
+    target_list.insert(position,item)
+    after_source,after_target=move_after_paths(edit)
+    _,source_check=move_parent(wanted,after_source)
+    _,target_check=move_parent(wanted,after_target)
+    if source_check is not source_list or target_check is not target_list or digest(target_check[position])!=result["item_sha256"]:fail("WRITE_UNVERIFIED")
     return result
 
 def move_observed(raw,edit):
-    _,source=move_parent(raw,edit["path"])
-    _,target=move_parent(raw,edit["move"]["path"])
+    after_source,after_target=move_after_paths(edit)
+    _,source=move_parent(raw,after_source)
+    _,target=move_parent(raw,after_target)
     position=edit["move"]["index"]
     if position>=len(target):fail("WRITE_UNVERIFIED")
     return {"path":edit["path"],"index":edit["index"],"move":edit["move"],"source_count":len(source),"target_count":len(target),"item_sha256":digest(target[position])}
