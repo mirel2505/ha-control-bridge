@@ -14,7 +14,7 @@ DISPLAY_FIELDS={
     "show_names":{"history-graph"},"label_position":{"history-graph"},
     "logarithmic_scale":{"history-graph","statistics-graph"},"fit_y_data":{"history-graph","statistics-graph"},"expand_legend":{"history-graph","statistics-graph"},
     "min_y_axis":{"history-graph","statistics-graph"},"max_y_axis":{"history-graph","statistics-graph"},
-    "days_to_show":{"statistics-graph"},"chart_type":{"statistics-graph"},"period":{"statistics-graph"},"stat_types":{"statistics-graph"},"hide_legend":{"statistics-graph"},
+    "days_to_show":{"statistics-graph"},"chart_type":{"statistics-graph"},"period":{"statistics-graph"},"stat_types":{"statistics-graph"},"hide_legend":{"statistics-graph"},"energy_date_selection":{"statistics-graph"},
     "content":{"markdown"},"card_size":{"markdown"},"show_empty":{"markdown"},"text_only":{"markdown"},
     "hours_to_show":{"history-graph","sensor"},"detail":{"sensor"},"graph":{"sensor"},
     "min":{"gauge"},"max":{"gauge"},"needle":{"gauge"},"severity":{"gauge"},
@@ -63,7 +63,7 @@ def parent_path_valid(path):
 
 POPUP_OPTION_FIELDS=("title","size","initial_style","icon")
 EXISTING_MUSHROOM_FIELDS={"badge_icon","badge_text","badge_color","features_position"}
-NATIVE_CARD_FIELDS={"days_to_show","chart_type","period","stat_types","hide_legend","content","card_size","show_empty","text_only"}
+NATIVE_CARD_FIELDS={"days_to_show","chart_type","period","stat_types","hide_legend","energy_date_selection","content","card_size","show_empty","text_only"}
 
 def popup_option_path(path):
     return isinstance(path,list) and 6<=len(path)<=15 and path[-2]=="popup_options" and path[-1] in POPUP_OPTION_FIELDS and parent_path_valid(path[:-2]+["popup"])
@@ -215,7 +215,7 @@ def display_consistent(card,fields):
         if lo is not None and hi is not None and lo>=hi:return False
         log=card.get("logarithmic_scale",False)
         if type(log) is not bool or log and any(v is not None and v<=0 for v in (lo,hi)):return False
-    if kind=="statistics-graph" and "period" in fields and card.get("period")=="auto" and card.get("energy_date_selection") is not True:return False
+    if kind=="statistics-graph" and fields&{"period","energy_date_selection"} and card.get("period")=="auto" and card.get("energy_date_selection") is not True:return False
     return True
 
 def value_valid(field,v):
@@ -650,7 +650,7 @@ def patch_candidates_page(raw,offset=0,limit=40):
             field=path[-1]
             if field not in current:return
             if not patch_value(path,current[field]):return
-            if kind!="visual_leaf" and field in DISPLAY_FIELDS and not display_consistent(current,{field}):return
+            if kind not in ("visual_leaf","popup_content","popup_option") and field in DISPLAY_FIELDS and not display_consistent(current,{field}):return
         except BridgeError:return
         eligible+=1
         if eligible<=offset:return
@@ -779,7 +779,7 @@ def prior_and_desired(op,raw):
             continue
         field=path[-1];original=node(raw,path);nested=nested_path(path) is not None
         if section_layout_path(path):layouts.add(tuple(path[:2]))
-        if not nested and field in DISPLAY_FIELDS:touched.setdefault(tuple(path[:-1]),set()).add(field)
+        if not nested and not popup_root_path(path) and not popup_option_path(path) and field in DISPLAY_FIELDS:touched.setdefault(tuple(path[:-1]),set()).add(field)
         present=field in original
         if requires_existing(path) and not present or present and not patch_value(path,original[field]):fail("DASHBOARD_FIELD_UNSUPPORTED")
         if (nested or field not in FIELDS) and present and "value" in edit and type(original[field]) is not type(edit["value"]):fail("DASHBOARD_FIELD_UNSUPPORTED")
