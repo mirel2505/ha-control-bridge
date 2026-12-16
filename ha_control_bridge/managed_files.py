@@ -147,13 +147,17 @@ def operation(settings,args,root=ROOT):
     if set(args)!=expected:raise BridgeError("MANAGED_FIELDS_INVALID")
     path=args["path"];directory=action.endswith("directory")
     authorize_source(settings,action,path,args.get("destination"))
+    # Validate the request shape without opening a file. Path and source
+    # authorization remain mandatory before reporting a hash error.
+    relative(path,directory)
+    if "destination" in args:relative(args["destination"],directory)
+    if action in {"edit_file","delete_file","rename_file","copy_file"} and (not isinstance(args["sha256"],str) or not HASH.fullmatch(args["sha256"])):
+        raise BridgeError("MANAGED_HASH_INVALID")
     prior=inspect(root,path,directory)
     if action.startswith("create"):
         if prior is not None:raise BridgeError("MANAGED_TARGET_EXISTS")
     elif prior is None:raise BridgeError("MANAGED_TARGET_MISSING")
     if action in {"edit_file","delete_file","rename_file","copy_file"}:
-        if not isinstance(args["sha256"],str) or not HASH.fullmatch(args["sha256"]):
-            raise BridgeError("MANAGED_HASH_INVALID")
         if prior["sha256"]!=args["sha256"]:
             raise BridgeError("STATE_CHANGED")
     if action in {"create_file","edit_file"}:

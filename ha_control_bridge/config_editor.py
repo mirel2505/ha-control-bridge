@@ -644,56 +644,64 @@ def patch_node(domain,raw,path):
     if kind=="condition_threshold" and node.get("condition")!="numeric_state" or kind in ("condition_time","condition_weekday") and node.get("condition")!="time" or kind=="condition_duration" and node.get("condition")!="state":invalid()
     return node
 
-def patch_candidates(domain,raw):
-    """Report eligible existing paths only, not values or write authorization."""
-    items=[];visited=0;truncated=False
+def patch_candidates_page(domain,raw,offset=0,limit=40):
+    """Bounded stable scan of existing eligible paths; no write authorization."""
+    if type(offset) is not int or not 0<=offset<=4000 or type(limit) is not int or not 1<=limit<=40:invalid()
+    items=[];visited=0;eligible=0;scan_limited=False;more=False
     def add(path):
-        nonlocal truncated
+        nonlocal eligible,more
+        if more:return
         try:
             kind=patch_path(domain,path)
             node=patch_node(domain,raw,path)
             patch_value(domain,path,node[path[-1]])
         except BridgeError:return
-        if len(items)>=40:truncated=True;return
+        eligible+=1
+        if eligible<=offset:return
+        if len(items)>=limit:more=True;return
         items.append({"path":path,"kind":kind})
-    def walk(node,path,depth):
-        nonlocal visited,truncated
-        if visited>=200 or len(items)>=40:
-            truncated=True;return
+    def visit():
+        nonlocal visited,scan_limited
+        if more:return False
+        if visited>=200:
+            scan_limited=True;return False
         visited+=1
-        if not isinstance(node,dict):return
+        return True
+    def walk(node,path,depth):
+        nonlocal scan_limited
+        if not visit() or not isinstance(node,dict):return
         for field in ("delay","timeout","alias","enabled","continue_on_error","continue_on_timeout"):
             if field in node:add(path+[field])
-        if depth>=3:return
+        repeat=node.get("repeat")
+        if depth>=3:
+            if any(isinstance(node.get(k),list) and node[k] for k in ("default","then","else","parallel","sequence","choose")) or isinstance(repeat,dict) and repeat.get("sequence"):scan_limited=True
+            return
         for field in ("default","then","else","parallel","sequence"):
             children=node.get(field)
             if isinstance(children,list):
                 for i,child in enumerate(children[:30]):walk(child,path+[field,i],depth+1)
-                if len(children)>30:truncated=True
-        repeat=node.get("repeat")
+                if len(children)>30:scan_limited=True
         if isinstance(repeat,dict) and isinstance(repeat.get("sequence"),list):
             for i,child in enumerate(repeat["sequence"][:30]):walk(child,path+["repeat","sequence",i],depth+1)
-            if len(repeat["sequence"])>30:truncated=True
+            if len(repeat["sequence"])>30:scan_limited=True
         branches=node.get("choose")
         if isinstance(branches,list):
             for i,branch in enumerate(branches[:30]):
                 if not isinstance(branch,dict) or not isinstance(branch.get("sequence"),list):continue
                 for j,child in enumerate(branch["sequence"][:30]):
                     walk(child,path+["choose",i,"sequence",j],depth+1)
-                if len(branch["sequence"])>30:truncated=True
-            if len(branches)>30:truncated=True
+                if len(branch["sequence"])>30:scan_limited=True
+            if len(branches)>30:scan_limited=True
     for field in ("alias","description","icon","mode","max","max_exceeded"):
         if field in raw:add([field])
     def conditions(node,path,depth):
-        nonlocal visited,truncated
-        if visited>=200 or len(items)>=40:truncated=True;return
-        visited+=1
-        if not isinstance(node,dict):return
+        nonlocal scan_limited
+        if not visit() or not isinstance(node,dict):return
         for leaf in ("above","below","before","after","weekday","for","alias","enabled"):
             if leaf in node:add(path+[leaf])
         children=node.get("conditions")
         if isinstance(children,list):
-            if depth>=3 or len(children)>30:truncated=True
+            if depth>=3 and children or len(children)>30:scan_limited=True
             if depth<3:
                 for i,child in enumerate(children[:30]):conditions(child,path+["conditions",i],depth+1)
     roots=("action","actions","trigger","triggers","condition","conditions") if domain=="automation" else ("sequence",)
@@ -701,16 +709,23 @@ def patch_candidates(domain,raw):
         rows=raw.get(field)
         if not isinstance(rows,list):continue
         for i,node in enumerate(rows):
-            if visited>=200 or len(items)>=40 or i>999:
-                truncated=True;break
+            if more:break
+            if visited>=200 or i>999:
+                scan_limited=True;break
             if field in ("trigger","triggers"):
-                visited+=1
+                if not visit():break
                 if isinstance(node,dict):
                     for leaf in ("at","for","hours","minutes","seconds","above","below","alias","enabled"):
                         if leaf in node:add([field,i,leaf])
             elif field in ("condition","conditions"):conditions(node,[field,i],0)
             else:walk(node,[field,i],0)
-    return {"scope":"validated_existing_leaves","items":items,"truncated":truncated}
+    next_offset=offset+len(items) if more and offset+len(items)<=4000 else None
+    if more and next_offset is None:scan_limited=True
+    return ({"scope":"validated_existing_leaves","items":items,"truncated":next_offset is not None or scan_limited},
+            {"offset":offset,"limit":limit,"next_offset":next_offset,"scan_limited":scan_limited})
+
+def patch_candidates(domain,raw):
+    return patch_candidates_page(domain,raw)[0]
 
 def patch_prior_and_desired(op,raw):
     domain,key,request=patch_request(op)

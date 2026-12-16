@@ -236,7 +236,7 @@ def filtered_tree(value,fields,depth=0,budget=None,scene_entities=False,coverage
     if coverage is not None and result==REDACTED:coverage["redacted_values"]+=1
     return result
 
-def entity_configuration(dataset,entity,ws,read):
+def entity_configuration(dataset,entity,ws,read,candidate_args=None):
     domain=dataset.removesuffix("_config")
     if not isinstance(entity,str) or not ALL_ENTITY.fullmatch(entity) or not entity.startswith(domain+".") or SECRET.search(entity):
         raise BridgeError("INVALID_ARGUMENTS")
@@ -255,16 +255,16 @@ def entity_configuration(dataset,entity,ws,read):
         raise BridgeError("CONFIG_ID_UNVERIFIED")
     if domain=="script" and not re.fullmatch(r"[a-z0-9_]+",identifier):
         raise BridgeError("CONFIG_ID_UNVERIFIED")
-    return config_projection(dataset,identifier,read("config/"+domain+"/config/"+identifier),entity)
+    return config_projection(dataset,identifier,read("config/"+domain+"/config/"+identifier),entity,candidate_args)
 
-def exact_config_projection(dataset,identifier,read):
+def exact_config_projection(dataset,identifier,read,candidate_args=None):
     # Fixed native read route, explicitly supplied ID, never a guessed entity slug.
     domain=dataset.removesuffix("_config")
     if domain not in ("automation","script") or not isinstance(identifier,str) or not re.fullmatch(r"[a-z0-9_][a-z0-9_-]{0,119}",identifier) or SECRET.search(identifier) or (domain=="script" and not re.fullmatch(r"[a-z0-9_]+",identifier)):
         raise BridgeError("INVALID_ARGUMENTS")
-    return config_projection(dataset,identifier,read("config/"+domain+"/config/"+identifier))
+    return config_projection(dataset,identifier,read("config/"+domain+"/config/"+identifier),candidate_args=candidate_args)
 
-def config_projection(dataset,identifier,data,entity=None):
+def config_projection(dataset,identifier,data,entity=None,candidate_args=None):
     domain=dataset.removesuffix("_config")
     if not isinstance(data,dict):raise BridgeError("INVALID_UPSTREAM_RESPONSE")
     identity_bound=domain in {"automation","scene"}
@@ -289,17 +289,20 @@ def config_projection(dataset,identifier,data,entity=None):
                 result["blueprint_reference"]={"path":ref["path"],"input_count":len(inputs)}
     patch_meta={}
     if domain in ("automation","script"):
-        from config_editor import patch_digest,patch_target,patch_candidates
+        from config_editor import patch_digest,patch_target,patch_candidates_page
         reason="target_unsupported"
         try:
             patch_target(domain+":"+identifier)
             reason="blueprint_reference" if "use_blueprint" in data else "configuration_unsupported"
             revision=patch_digest(domain,identifier,data)
             reason="candidate_discovery_unverified"
-            candidates=patch_candidates(domain,data)
+            request=candidate_args or {}
+            if "catalog_sha256" in request and request["catalog_sha256"]!=revision:raise BridgeError("CATALOG_CHANGED")
+            candidates,candidate_page=patch_candidates_page(domain,data,request.get("offset",0),min(request.get("limit",40),40))
             reason="eligible_existing_fields" if candidates["items"] else ("discovery_truncated" if candidates["truncated"] else "no_eligible_fields")
-            patch_meta={"configuration_sha256":revision,"patch_scope":"validated_existing_leaves","patch_candidates":candidates}
-        except BridgeError:pass
+            patch_meta={"configuration_sha256":revision,"patch_scope":"validated_existing_leaves","patch_candidates":candidates,"candidate_page":candidate_page}
+        except BridgeError as e:
+            if candidate_args or str(e)=="CATALOG_CHANGED":raise
         patch_meta["patch_diagnostic"]={"scope":"native_patch_eligibility","reason":reason,"authorization_checked":False}
     return {"dataset":dataset,"config_id":identifier,"result":result,"filtered":True,"editable":False,"projection_coverage":coverage,**({"entity_id":entity} if entity is not None else {"identity_source":"native_config_id","configuration_complete":False}),**patch_meta}
 
@@ -1059,10 +1062,16 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if "registry_id" in args and (not isinstance(lookup,str) or not IDENTIFIER.fullmatch(lookup) or SECRET.search(lookup) or dataset=="entities" and not ALL_ENTITY.fullmatch(lookup) or "offset" in args or "limit" in args):
         raise BridgeError("INVALID_ARGUMENTS")
     if dataset in {"automation_config","script_config","scene_config"}:
-        if "config_id" in args:
-            if set(args)!={"dataset","config_id"} or not settings.get("core_reads"):raise BridgeError("INVALID_ARGUMENTS")
-            return exact_config_projection(dataset,args["config_id"],read)
-        return entity_configuration(dataset,args.get("entity_id"),ws,read)
+        identity="config_id" if "config_id" in args else "entity_id"
+        candidate_args={k:args[k] for k in ("offset","limit","catalog_sha256") if k in args}
+        if set(args)!={"dataset",identity,*candidate_args}:raise BridgeError("INVALID_ARGUMENTS")
+        if candidate_args:
+            offset,limit=candidate_args.get("offset",0),candidate_args.get("limit",40)
+            if dataset=="scene_config" or type(offset) is not int or not 0<=offset<=4000 or type(limit) is not int or not 1<=limit<=100 or offset>0 and "catalog_sha256" not in candidate_args or "catalog_sha256" in candidate_args and (not isinstance(candidate_args["catalog_sha256"],str) or not re.fullmatch(r"[a-f0-9]{64}",candidate_args["catalog_sha256"])):raise BridgeError("INVALID_ARGUMENTS")
+        if identity=="config_id":
+            if not settings.get("core_reads"):raise BridgeError("INVALID_ARGUMENTS")
+            return exact_config_projection(dataset,args["config_id"],read,candidate_args)
+        return entity_configuration(dataset,args.get("entity_id"),ws,read,candidate_args)
     if dataset=="energy":
         try:data=ws(ADMIN_COMMANDS["energy"],{})
         except BridgeError as e:
