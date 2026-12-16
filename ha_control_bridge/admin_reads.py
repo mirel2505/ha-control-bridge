@@ -40,9 +40,9 @@ SUPERVISOR_FIELDS=("version","version_latest","update_available","arch","machine
 DASH_FIELDS=frozenset(("title","type","path","icon","entity","entities","cards","views","sections","badges","header","footer","name","show_name","show_icon","show_state","columns","square","max_columns","visible","state_color","layout","view_layout","grid_options","rows","column_span","subview","show_icon_and_title","hours_to_show","show_names","label_position","logarithmic_scale","min_y_axis","max_y_axis","fit_y_data","expand_legend","min","max","needle","graph","detail","color"))
 HELPER_TYPES=("input_number","input_boolean","input_datetime","input_select","input_button","input_text","timer","counter","schedule")
 HELPER_PLATFORMS=frozenset((*HELPER_TYPES,"group","template","utility_meter","integration","derivative","threshold","statistics","min_max"))
-HELPER_FIELDS=("id","name","icon","min","max","step","mode","unit_of_measurement","device_class","has_date","has_time","duration","restore","initial","initial_state","options")
+HELPER_FIELDS=("id","name","icon","min","max","minimum","maximum","step","mode","unit_of_measurement","device_class","has_date","has_time","duration","restore","initial","initial_state","options")
 ENERGY_FIELDS=frozenset(("energy_sources","device_consumption","device_consumption_water","type","name","flow_from","flow_to","stat_energy_from","stat_energy_to","stat_cost","stat_compensation","stat_consumption","stat_rate","entity_energy_price","entity_energy_price_from","entity_energy_price_to","number_energy_price","number_energy_price_from","number_energy_price_to","cost_adjustment_day","config_entry_solar_forecast","included_in_stat"))
-CONFIG_FIELDS=frozenset(("id","alias","mode","max","max_exceeded","initial_state","trigger","triggers","condition","conditions","action","actions","sequence","platform","entity_id","device_id","domain","type","event_type","from","to","not_from","not_to","above","below","attribute","match","continue_on_error","for","hours","minutes","seconds","at","before","after","weekday","enabled","service","target","data","value","temperature","hvac_mode","brightness","percentage","option","state","delay","days","milliseconds","timeout","continue_on_timeout","wait_for_trigger","stop","error","choose","default","if","then","else","parallel","repeat","count","while","until","name","entities"))
+CONFIG_FIELDS=frozenset(("id","alias","description","icon","mode","max","max_exceeded","initial_state","trigger","triggers","condition","conditions","action","actions","sequence","platform","entity_id","device_id","domain","type","event_type","from","to","not_from","not_to","above","below","attribute","match","continue_on_error","for","hours","minutes","seconds","at","before","after","weekday","enabled","service","target","data","value","temperature","hvac_mode","brightness","percentage","option","state","delay","days","milliseconds","timeout","continue_on_timeout","wait_for_trigger","stop","error","choose","default","if","then","else","parallel","repeat","count","while","until","name","entities"))
 CONFIG_ID=re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,149}\Z")
 DATASETS=tuple(REGISTRIES)+tuple(k for k in SUPERVISOR if k!="apps")+("dashboard_config","dashboard_resources","helpers","helper_configs","energy","automation_config","script_config","scene_config","catalog_snapshot","trace_list","trace_detail","system_health","config_flows","integration_catalog","blueprint_detail","todo_items","local_clock","registry_search","live_context","action_search","supervisor_log_sample","marketplace_repositories","app_store","supervisor_access","health_audit","entity_dependencies","dashboard_references","maintenance_audit")
 DASH_ID=re.compile(r"[a-z0-9_-]{1,80}\Z")
@@ -975,7 +975,7 @@ def admin_read(settings,args,ws=local_ws,read=request):
     if dataset=="catalog_snapshot":
         if set(args)!={"dataset"}:raise BridgeError("INVALID_ARGUMENTS")
         return catalog_snapshot(ws,read)
-    extra={"dashboard_config":("dashboard",),"helper_configs":("helper_type",),"automation_config":("entity_id","config_id"),"script_config":("entity_id","config_id"),"scene_config":("entity_id",)}
+    extra={"dashboard_config":("dashboard","catalog_sha256"),"helper_configs":("helper_type",),"automation_config":("entity_id","config_id"),"script_config":("entity_id","config_id"),"scene_config":("entity_id",)}
     extra.update({"integrations":("domains","status","catalog_sha256"),"repairs":("domains","severity","include_ignored"),"statistics_metadata":("query","unit_class","statistic_type"),"blueprints":("domain",),"system_log":("level","logger","include_traceback")})
     if dataset in DETAIL_DATASETS:extra[dataset]=("registry_id",)
     offset,limit=page(args,("dataset",*extra.get(dataset,()),*(REVISION_ARGS if dataset in REVISION_DATASETS else ())))
@@ -1022,6 +1022,14 @@ def admin_read(settings,args,ws=local_ws,read=request):
             if kind=="input_select" and isinstance(row.get("options"),list):
                 if len(row["options"])>1000:raise BridgeError("RESPONSE_TOO_LARGE")
                 projected["options"]=[scalar(x) for x in row["options"]]
+            # The exact validated storage configuration is useful for a
+            # complete update; never reconstruct it from filtered fields.
+            from helper_operations import normalize, ID
+            projected["update_candidate"]=None
+            if ID.fullmatch(identifier):
+                try: normalized=normalize(kind,{k:v for k,v in row.items() if k!="id"})
+                except BridgeError:pass
+                else:projected["update_candidate"]={"scope":"validated_storage_configuration","configuration":normalized,"authorization_checked":False}
             if kind=="schedule":
                 from helper_operations import normalize, WEEKDAYS
                 try: schedule=normalize("schedule",{k:v for k,v in row.items() if k!="id"})
@@ -1054,10 +1062,15 @@ def admin_read(settings,args,ws=local_ws,read=request):
         # Fingerprint of the full unfiltered configuration, not the projection.
         # This is read evidence only; Storage eligibility is checked by the
         # exact mutation adapter. Preserve legacy reads if hashing is unavailable.
-        from dashboard_patch import digest,patch_candidates
+        from dashboard_patch import digest,patch_candidates_page
+        expected=args.get("catalog_sha256")
+        if ("catalog_sha256" in args and (not isinstance(expected,str) or not re.fullmatch(r"[a-f0-9]{64}",expected))) or offset>4000 or (offset>0 and expected is None):raise BridgeError("INVALID_ARGUMENTS")
         try:result["configuration_sha256"]=digest(data)
-        except BridgeError:pass
-        if "configuration_sha256" in result:result["patch_candidates"]=patch_candidates(data)
+        except BridgeError:
+            if expected is not None or offset>0:raise
+        if expected is not None and result.get("configuration_sha256")!=expected:raise BridgeError("CATALOG_CHANGED")
+        if "configuration_sha256" in result:
+            result["patch_candidates"],result["candidate_page"]=patch_candidates_page(data,offset,min(args.get("limit",40),40))
         result["popup_layouts"]=dashboard_popup_layouts(data)
         return result
     if dataset in SUPERVISOR:

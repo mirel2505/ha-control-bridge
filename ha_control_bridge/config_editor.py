@@ -505,6 +505,7 @@ def patch_target(value):
 def patch_path(domain,path):
     if not isinstance(path,list):invalid()
     if len(path)==1 and (path[0] in ("alias","description") or domain=="script" and path[0]=="icon"):return "metadata"
+    if len(path)==1 and path[0] in ("mode","max","max_exceeded"):return "execution_setting"
     if not 3<=len(path)<=14 or type(path[1]) is not int or not 0<=path[1]<=999:invalid()
     if domain=="automation" and path[0] in ("trigger","triggers") and len(path)==3:
         if path[2]=="at":return "time"
@@ -547,6 +548,10 @@ def patch_value(domain,path,value):
         sample={"trigger":"time_pattern","hours":"*"}
         sample[path[2]]=value
         clause(sample,"trigger")
+    elif kind=="execution_setting":
+        if path[0]=="mode" and (not isinstance(value,str) or value not in ("single","restart","queued","parallel")):invalid()
+        if path[0]=="max" and (type(value) is not int or not 2<=value<=20):invalid()
+        if path[0]=="max_exceeded" and (not isinstance(value,str) or value not in ("debug","info","warning","error","critical","silent")):invalid()
     elif path[0]=="icon":
         if not isinstance(value,str) or not re.fullmatch(r"mdi:[a-z0-9-]{1,80}",value):invalid()
     elif not (path[0]=="description" and value=="" or text(value,240 if path[0]=="description" else 120)) or not isinstance(value,str) or any(t in value for t in ("{{","{%","{#")):invalid()
@@ -598,8 +603,14 @@ def patch_digest(domain,key,raw):
 
 def patch_node(domain,raw,path):
     kind=patch_path(domain,path)
-    if kind=="metadata":
+    if kind in ("metadata","execution_setting"):
         if path[0] not in raw:invalid()
+        if kind=="execution_setting":
+            # Keep the existing execution-mode contract consistent without
+            # rebuilding or interpreting unrelated complex actions.
+            for field in ("mode","max","max_exceeded"):
+                if field in raw:patch_value(domain,[field],raw[field])
+            if "max" in raw and raw.get("mode") not in ("queued","parallel"):invalid()
         return raw
     name,index=path[:2]
     group=raw.get(name)
@@ -662,7 +673,7 @@ def patch_candidates(domain,raw):
                     walk(child,path+["choose",i,"sequence",j],depth+1)
                 if len(branch["sequence"])>30:truncated=True
             if len(branches)>30:truncated=True
-    for field in ("alias","description","icon"):
+    for field in ("alias","description","icon","mode","max","max_exceeded"):
         if field in raw:add([field])
     def conditions(node,path,depth):
         nonlocal visited,truncated

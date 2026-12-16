@@ -461,16 +461,17 @@ def array_at(raw,path):
     if not all(isinstance(item,dict) for item in items):fail("DASHBOARD_FIELD_UNSUPPORTED")
     return items
 
-def patch_candidates(raw):
-    """Bounded read-only hints for existing validated fields, not an edit plan."""
+def patch_candidates_page(raw,offset=0,limit=40):
+    """Stable bounded pages of eligible existing paths, never a write grant."""
+    if type(offset) is not int or not 0<=offset<=4000 or type(limit) is not int or not 1<=limit<=40:fail("INVALID_ARGUMENTS")
     items=[]
     visited=0
-    truncated=False
+    eligible=0
+    more=False
+    scan_limited=False
     def add(path,kind):
-        nonlocal truncated
-        if len(items)>=40:
-            truncated=True
-            return
+        nonlocal eligible,more
+        if more:return
         try:
             path_valid(path)
             current=node(raw,path)
@@ -481,12 +482,17 @@ def patch_candidates(raw):
             elif not value_valid(field,current[field]):return
             if kind!="visual_leaf" and field in DISPLAY_FIELDS and not display_consistent(current,{field}):return
         except BridgeError:return
+        eligible+=1
+        if eligible<=offset:return
+        if len(items)==limit:
+            more=True
+            return
         items.append({"path":path,"kind":kind})
     def walk(card,path):
-        nonlocal visited,truncated
-        if not isinstance(card,dict):return
-        if visited>=200 or len(path)>14 or len(items)>=40:
-            truncated=True
+        nonlocal visited,scan_limited
+        if more or not isinstance(card,dict):return
+        if visited>=1000 or len(path)>14:
+            scan_limited=True
             return
         visited+=1
         for field in sorted(FIELDS):
@@ -520,14 +526,21 @@ def patch_candidates(raw):
         for key in (("views",) if not path else ("cards","sections","badges")):
             children=card.get(key)
             if isinstance(children,list):
-                if len(children)>1000:truncated=True
+                if len(children)>1000:scan_limited=True
                 for i,child in enumerate(children[:1000]):
-                    if visited>=200 or len(items)>=40:
-                        truncated=True
+                    if more:break
+                    if visited>=1000:
+                        scan_limited=True
                         break
                     walk(child,path+[key,i])
     walk(raw,[])
-    return {"scope":"validated_existing_dashboard_fields","items":items,"truncated":truncated}
+    next_offset=offset+len(items) if more and offset+len(items)<=4000 else None
+    if more and next_offset is None:scan_limited=True
+    return ({"scope":"validated_existing_dashboard_fields","items":items,"truncated":more or scan_limited},
+            {"offset":offset,"limit":limit,"next_offset":next_offset,"scan_limited":scan_limited})
+
+def patch_candidates(raw):
+    return patch_candidates_page(raw)[0]
 
 def prior_and_desired(op,raw):
     prior={"sha256":digest(raw),"values":[]}
