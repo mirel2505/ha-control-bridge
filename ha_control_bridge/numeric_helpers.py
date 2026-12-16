@@ -25,6 +25,7 @@ def expected(mode,values):
     if mode=="min":return min(values)
     if mode=="max":return max(values)
     if mode=="sum":return math.fsum(values)
+    if mode=="difference" and len(values)==2:return values[0]-values[1]
     if mode=="mean":return math.fsum(values)/len(values)
     if mode=="median":return statistics.median(values)
     if mode=="range":return max(values)-min(values)

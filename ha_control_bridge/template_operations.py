@@ -1,13 +1,16 @@
-"""Fixed native Template Binary Sensor creation with generated read-only predicate.
+"""Native Template sensor creation with generated read-only predicates/formulas.
 No arbitrary Jinja, actions, credentials, device assignment or generic flow API.
 """
 import json
+import math
 import numeric_helpers as numeric
 from bridge import BridgeError
 from lifecycle_operations import name, entry_id, pairs, digest
 from group_operations import FLOW, entity, entries, entities, member_digest, NUMERIC_DOMAINS
 
 ACTION="template_create"
+FORMULAS=("sum","difference","mean")
+FORMULA_LIMIT=1000000000000
 SOURCE_DOMAINS=("binary_sensor","switch","light","input_boolean")
 SOURCE_STATES={**{domain:("on","off") for domain in (*SOURCE_DOMAINS,"fan")},
     "cover":("open","closed","opening","closing"),
@@ -20,6 +23,13 @@ def fail(code="INVALID_CONFIGURATION"):raise BridgeError(code)
 def config(op):
     try:v=json.loads(op["configuration"],object_pairs_hook=pairs)
     except (ValueError,TypeError,RecursionError):fail()
+    if op["target"]=="sensor" and isinstance(v,dict) and set(v)=={"name","sources","formula","unit"}:
+        sources=v["sources"]
+        if not name(v["name"]) or v["formula"] not in FORMULAS or not numeric.valid_unit(v["unit"]) or not isinstance(sources,list) or not 2<=len(sources)<=6:
+            fail()
+        if any(not entity(s) or s.split(".",1)[0] not in NUMERIC_DOMAINS for s in sources) or len(set(sources))!=len(sources) or v["formula"]=="difference" and len(sources)!=2:
+            fail()
+        return v
     keys={"name","source","unit"} if op["target"]=="sensor" else {"name","source","state"}
     if not isinstance(v,dict) or set(v)!=keys or not name(v["name"]) or not entity(v["source"]):fail()
     domain=v["source"].split(".",1)[0]
@@ -31,6 +41,21 @@ def parse(op):
     if set(op)!={"action","target","configuration"} or op["action"]!=ACTION or op["target"] not in ("binary_sensor","sensor") or not isinstance(op["configuration"],str) or len(op["configuration"])>1500:fail()
     config(op)
     return dict(op)
+def source_ids(desired):
+    return desired["sources"] if "sources" in desired else [desired["source"]]
+
+def formula_expression(desired):
+    """Compile only the validated bounded arithmetic grammar, never supplied code."""
+    sources=desired["sources"]
+    variables=["v"+str(i) for i in range(len(sources))]
+    prefix="".join("{%- set "+v+" = states('"+s+"') | float(none) -%}" for v,s in zip(variables,sources))
+    guard=" and ".join("is_number("+v+") and ("+v+" | abs) <= "+str(FORMULA_LIMIT) for v in variables)
+    expr=(" - " if desired["formula"]=="difference" else " + ").join(variables)
+    if desired["formula"]=="mean":expr="("+expr+") / "+str(len(variables))
+    return (prefix+"{%- if "+guard+" -%}{%- set result = "+expr+" -%}"
+            "{{ result if is_number(result) and (result | abs) <= "+str(FORMULA_LIMIT)+" else none }}"
+            "{%- else -%}{{ none }}{%- endif -%}")
+
 def predicate_state(key,allowed,read):
     row=read("states/"+key)
     if not isinstance(row,dict) or row.get("entity_id")!=key or row.get("state") not in allowed:fail("WRITE_UNVERIFIED")
@@ -41,11 +66,14 @@ def inspect(op,ws,read=None):
     rows={k:v for k,v in entries(ws).items() if v["domain"]=="template"}
     if any(not isinstance(v.get("title"),str) for v in rows.values()):fail("INVALID_UPSTREAM_RESPONSE")
     if any(v["title"].casefold()==desired["name"].casefold() for v in rows.values()):fail("REGISTRY_NAME_EXISTS")
-    result={"count":len(rows),"identity":digest(sorted(rows)),"source_sha256":member_digest({"entities":[desired["source"]]},entities(ws))}
+    result={"count":len(rows),"identity":digest(sorted(rows)),"source_sha256":member_digest({"entities":source_ids(desired)},entities(ws))}
     if op["target"]=="sensor":
         if read is None:fail("NUMERIC_STATE_UNVERIFIED")
-        unit,_=numeric.snapshot([desired["source"]],read)
+        unit,values=numeric.snapshot(source_ids(desired),read)
         if unit!=desired["unit"]:fail("NUMERIC_UNIT_MISMATCH")
+        if "formula" in desired:
+            result_value=numeric.expected(desired["formula"],values)
+            if not math.isfinite(result_value) or abs(result_value)>FORMULA_LIMIT:fail("NUMERIC_STATE_UNVERIFIED")
     else:
         domain=desired["source"].split(".",1)[0]
         if read is None and domain not in SOURCE_DOMAINS:fail("WRITE_UNVERIFIED")
@@ -60,12 +88,14 @@ def verify(op,prior,receipt,ws,read):
     other={k:v for k,v in rows.items() if v["domain"]=="template" and k!=id}
     if not isinstance(row,dict) or row["domain"]!="template" or row.get("title")!=desired["name"] or row.get("state")!="loaded" or len(other)!=prior["count"] or digest(sorted(other))!=prior["identity"]:fail("WRITE_UNVERIFIED")
     registry=entities(ws)
-    if member_digest({"entities":[desired["source"]]},registry)!=prior["source_sha256"]:fail("WRITE_UNVERIFIED")
+    if member_digest({"entities":source_ids(desired)},registry)!=prior["source_sha256"]:fail("WRITE_UNVERIFIED")
     matches=[r["entity_id"] for r in registry.values() if r.get("config_entry_id")==id and r.get("platform")=="template" and entity(r.get("entity_id")) and r["entity_id"].startswith(op["target"]+".")]
     if len(matches)!=1:fail("WRITE_UNVERIFIED")
     e=matches[0]
     if op["target"]=="sensor":
-        numeric.verify([desired["source"]],e,read,"mean",desired["unit"])
+        numeric.verify(source_ids(desired),e,read,desired.get("formula","mean"),desired["unit"])
+        if "formula" in desired:
+            return {"entry_id":id,"entity_id":e,"name":desired["name"],"sources":desired["sources"],"formula":desired["formula"],"unit":desired["unit"],"numeric_observation_verified":True}
         return {"entry_id":id,"entity_id":e,"name":desired["name"],"source":desired["source"],"unit":desired["unit"],"numeric_observation_verified":True}
     allowed=SOURCE_STATES[desired["source"].split(".",1)[0]]
     before=predicate_state(desired["source"],allowed,read)
@@ -87,7 +117,8 @@ def dispatch(op,prior,ws,send,read,receipt,retry):
     if inspect(op,ws,read)!=prior:fail("STATE_CHANGED")
     # Entity ID and state come only from the strict grammar above.
     if op["target"]=="sensor":
-        payload={"name":desired["name"],"state":"{{ states('"+desired["source"]+"') | float(none) }}"}
+        state=formula_expression(desired) if "formula" in desired else "{{ states('"+desired["source"]+"') | float(none) }}"
+        payload={"name":desired["name"],"state":state}
         if desired["unit"] is not None:payload["unit_of_measurement"]=desired["unit"]
     else:payload={"name":desired["name"],"state":"{{ is_state('"+desired["source"]+"', '"+desired["state"]+"') }}"}
     result=send(path,payload)
