@@ -32,7 +32,7 @@ class Remediation69Tests(unittest.TestCase):
             obj={"views":[{"cards":[other]}]}
             with self.assertRaises(BridgeError):prior_and_desired(op(obj,[edits[0]]),obj)
     def test_existing_step_metadata_exact_inverse_and_full_branch_validation(self):
-        raw={"id":"123","alias":"Demo","triggers":[{"trigger":"state","entity_id":"sensor.demo","alias":"Before","enabled":True}],"conditions":[{"condition":"and","conditions":[{"condition":"state","entity_id":"sensor.demo","state":"on","enabled":True}]}],"actions":[{"choose":[{"conditions":[{"condition":"state","entity_id":"sensor.demo","state":"on"}],"sequence":[{"delay":"00:01:00","alias":"Pause","enabled":False,"continue_on_error":False}]}]},{"variables":{"opaque":"{{ existing_template }}"}}]}
+        raw={"id":"123","alias":"Demo","triggers":[{"trigger":"state","entity_id":"sensor.demo","to":"on","alias":"Before","enabled":True}],"conditions":[{"condition":"and","conditions":[{"condition":"state","entity_id":"sensor.demo","state":"on","enabled":True}]}],"actions":[{"choose":[{"conditions":[{"condition":"state","entity_id":"sensor.demo","state":"on"}],"sequence":[{"delay":"00:01:00","alias":"Pause","enabled":False,"continue_on_error":False}]}]},{"variables":{"opaque":"{{ existing_template }}"}}]}
         original=copy.deepcopy(raw)
         edits=[{"path":["triggers",0,"alias"],"value":"After"},{"path":["conditions",0,"conditions",0,"enabled"],"value":False},{"path":["actions",0,"choose",0,"sequence",0,"enabled"],"value":True},{"path":["actions",0,"choose",0,"sequence",0,"continue_on_error"],"value":True}]
         def op(obj,edits,result=None):
