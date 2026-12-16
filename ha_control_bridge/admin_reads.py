@@ -42,7 +42,7 @@ HELPER_TYPES=("input_number","input_boolean","input_datetime","input_select","in
 HELPER_PLATFORMS=frozenset((*HELPER_TYPES,"group","template","utility_meter","integration","derivative","threshold","statistics","min_max"))
 HELPER_FIELDS=("id","name","icon","min","max","minimum","maximum","step","mode","unit_of_measurement","device_class","has_date","has_time","duration","restore","initial","initial_state","options")
 ENERGY_FIELDS=frozenset(("energy_sources","device_consumption","device_consumption_water","type","name","flow_from","flow_to","stat_energy_from","stat_energy_to","stat_cost","stat_compensation","stat_consumption","stat_rate","entity_energy_price","entity_energy_price_from","entity_energy_price_to","number_energy_price","number_energy_price_from","number_energy_price_to","cost_adjustment_day","config_entry_solar_forecast","included_in_stat"))
-CONFIG_FIELDS=frozenset(("id","alias","description","icon","mode","max","max_exceeded","initial_state","trigger","triggers","condition","conditions","action","actions","sequence","platform","entity_id","device_id","domain","type","event_type","from","to","not_from","not_to","above","below","attribute","match","continue_on_error","for","hours","minutes","seconds","at","before","after","weekday","enabled","service","target","data","value","temperature","hvac_mode","brightness","percentage","option","state","delay","days","milliseconds","timeout","continue_on_timeout","wait_for_trigger","stop","error","choose","default","if","then","else","parallel","repeat","count","while","until","name","entities"))
+CONFIG_FIELDS=frozenset(("id","alias","mode","max","max_exceeded","initial_state","trigger","triggers","condition","conditions","action","actions","sequence","platform","entity_id","device_id","domain","type","event_type","from","to","not_from","not_to","above","below","attribute","match","continue_on_error","for","hours","minutes","seconds","at","before","after","weekday","enabled","service","target","data","value","temperature","hvac_mode","brightness","percentage","option","state","delay","days","milliseconds","timeout","continue_on_timeout","wait_for_trigger","stop","error","choose","default","if","then","else","parallel","repeat","count","while","until","name","entities"))
 CONFIG_ID=re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,149}\Z")
 DATASETS=tuple(REGISTRIES)+tuple(k for k in SUPERVISOR if k!="apps")+("dashboard_config","dashboard_resources","helpers","helper_configs","energy","automation_config","script_config","scene_config","catalog_snapshot","trace_list","trace_detail","system_health","config_flows","integration_catalog","blueprint_detail","todo_items","local_clock","registry_search","live_context","action_search","supervisor_log_sample","marketplace_repositories","app_store","supervisor_access","health_audit","entity_dependencies","dashboard_references","maintenance_audit")
 DASH_ID=re.compile(r"[a-z0-9_-]{1,80}\Z")
@@ -249,6 +249,13 @@ def config_projection(dataset,identifier,data,entity=None):
     result=filtered_tree({k:v for k,v in data.items() if k!="id"} if identity_bound else data,CONFIG_FIELDS,coverage=coverage)
     if identity_bound:result["id"]=identifier
     if domain in ("automation","script"):
+        from config_editor import patch_value
+        for field in ("description","icon") if domain=="script" else ("description",):
+            if field not in data:continue
+            try:patch_value(domain,[field],data[field])
+            except BridgeError:continue
+            result[field]=data[field]
+            coverage["omitted_fields"]-=1
         ref=data.get("use_blueprint")
         if isinstance(ref,dict) and blueprint_path(ref.get("path")):
             inputs=ref.get("input")
