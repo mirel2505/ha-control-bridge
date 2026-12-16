@@ -65,6 +65,9 @@ EXISTING_MUSHROOM_FIELDS={"badge_icon","badge_text","badge_color","features_posi
 def popup_option_path(path):
     return isinstance(path,list) and 6<=len(path)<=15 and path[-2]=="popup_options" and path[-1] in POPUP_OPTION_FIELDS and parent_path_valid(path[:-2]+["popup"])
 
+def popup_root_path(path):
+    return isinstance(path,list) and 6<=len(path)<=15 and path[-2:]==["popup_root","content"] and parent_path_valid(path[:-2]+["popup"])
+
 def popup_option_value(field,value):
     if field=="title":return value=="" or card_plain(value)
     if field=="icon":return isinstance(value,str) and re.fullmatch(r"mdi:[a-z0-9-]{1,80}",value) is not None
@@ -73,9 +76,10 @@ def popup_option_value(field,value):
     return False
 
 def requires_existing(path):
-    return popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None or path[-1] in ("subtitle","alignment") or path[-1] in EXISTING_MUSHROOM_FIELDS
+    return popup_root_path(path) or popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None or path[-1] in ("subtitle","alignment") or path[-1] in EXISTING_MUSHROOM_FIELDS
 
 def patch_value(path,value):
+    if popup_root_path(path):return card_valid(value)
     if popup_option_path(path):return popup_option_value(path[-1],value)
     return nested_value(path,value) if nested_path(path) is not None else value_valid(path[-1],value)
 
@@ -108,7 +112,7 @@ def nested_path(path):
     return None
 
 def path_valid(path):
-    if popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None:return path
+    if popup_root_path(path) or popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None:return path
     if not isinstance(path,list) or not 3<=len(path)<=15 or not isinstance(path[-1],str) or (path[-1] not in FIELDS and not visual_field(path[-1])) or not parent_path_valid(path[:-1]):fail()
     return path
 
@@ -397,6 +401,7 @@ def patch_request(op):
             continue
         if set(edit) not in ({"path","value"},{"path","remove"}):fail()
         path=path_valid(edit["path"])
+        if popup_root_path(path) and len(v["edits"])!=1:fail()
         nested=nested_path(path) is not None
         if (requires_existing(path) or "card" in path or path[-1] in DISPLAY_FIELDS or path[-1] in ("subtitle","alignment") or visual_field(path[-1])) and "expected_sha256" not in v:fail()
         k=tuple(path)
@@ -477,6 +482,11 @@ def parent_node(raw,path):
     return current
 
 def node(raw,path):
+    if popup_root_path(path):
+        host=parent_node(raw,path[:-2])
+        data=popup_data(host)
+        if not card_valid(data["content"]):fail("DASHBOARD_FIELD_UNSUPPORTED")
+        return data
     if popup_option_path(path):
         host=parent_node(raw,path[:-2])
         data=popup_data(host)
@@ -590,6 +600,7 @@ def patch_candidates_page(raw,offset=0,limit=40):
             except BridgeError:content=None
             if content is not None:
                 for field in POPUP_OPTION_FIELDS:add(path+["popup_options",field],"popup_option")
+                add(path+["popup_root","content"],"popup_content")
                 walk(content,path+["popup"])
         child=single_child_card(card)
         if child is not None:walk(child,path+["card"])
