@@ -472,6 +472,22 @@ def move_parent(raw,path):
         if len(items)>100 or context.startswith("stack:") and not items:fail("DASHBOARD_FIELD_UNSUPPORTED")
     return context,items
 
+def same_sections_leaf_move(raw,path,target,source_kind,target_kind,card):
+    """Preserve known opaque presentation leaves across equivalent Sections contexts.
+    This is not a schema or rendering attestation; the existing local approval
+    explicitly reviews the move and the receipt binds the unchanged object.
+    """
+    if source_kind!=target_kind or source_kind not in ("section","stack:grid","stack:vertical-stack","stack:horizontal-stack"):return False
+    if len(path)<5 or len(target)<5 or path[2]!="sections" or target[2]!="sections" or path[1]==target[1]:return False
+    if not isinstance(card,dict) or card.get("type") not in ("custom:mushroom-template-card","custom:mushroom-legacy-template-card","custom:mushroom-title-card","custom:mushroom-entity-card","markdown","statistics-graph"):return False
+    if any(k in card for k in ("cards","card","views","sections","badges","view_layout")):return False
+    views=raw.get("views")
+    if not isinstance(views,list) or not 0<=path[1]<len(views) or not 0<=target[1]<len(views):return False
+    before,after=views[path[1]],views[target[1]]
+    if any(not isinstance(v,dict) or v.get("type")!="sections" or not view_path(v.get("path")) for v in (before,after)):return False
+    paths=[v.get("path") for v in views if isinstance(v,dict)]
+    return paths.count(before["path"])==1 and paths.count(after["path"])==1
+
 def move_prior_desired(raw,wanted,edit):
     path,target=edit["path"],edit["move"]["path"]
     index,position=edit["index"],edit["move"]["index"]
@@ -480,10 +496,10 @@ def move_prior_desired(raw,wanted,edit):
     if index>=len(source) or position>len(destination) or len(destination)>=100:fail("STATE_CHANGED")
     if source_kind.startswith("stack:") and len(source)<=1:fail("DASHBOARD_FIELD_UNSUPPORTED")
     card=source[index]
-    # Unknown/complex cards can move unchanged within matching native layout
-    # contexts in the same view. Cross-view/layout moves require the exact
-    # restorable card grammar, not a reconstruction of opaque fields.
-    if (path[1]!=target[1] or source_kind!=target_kind) and not card_valid(card):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    # Cross-context moves still require an exact supported card. Only known
+    # presentation leaves can cross stable Sections views in equivalent native
+    # layout contexts, with their full original object preserved locally.
+    if (path[1]!=target[1] or source_kind!=target_kind) and not card_valid(card) and not same_sections_leaf_move(raw,path,target,source_kind,target_kind,card):fail("DASHBOARD_FIELD_UNSUPPORTED")
     result={"path":path,"index":index,"move":edit["move"],"source_count":len(source),"target_count":len(destination),"item_sha256":digest(card)}
     # The target list is resolved before removal, not through a stale index.
     # No aliases/cycles exist in JSON configuration; move_valid excludes a
