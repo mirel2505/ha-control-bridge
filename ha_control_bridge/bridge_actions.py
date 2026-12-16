@@ -117,6 +117,41 @@ def write_scope(value):
         raise BridgeError("INVALID_WRITE_SCOPE")
     return frozenset(value)
 
+
+# These are exact native HA UI selector shapes, not new service adapters.
+# The operation() path has already checked entity-specific bounds/options.
+_STATE_SELECTOR_FIELDS={
+    "select.select_option":("option",{"hide_states":["unavailable","unknown"]}),
+    "input_select.select_option":("option",{"hide_states":["unavailable","unknown"]}),
+    "climate.set_hvac_mode":("hvac_mode",{"hide_states":["unavailable","unknown"]}),
+    "climate.set_fan_mode":("fan_mode",{"attribute":"fan_mode"}),
+    "climate.set_swing_mode":("swing_mode",{"attribute":"swing_mode"}),
+    "climate.set_swing_horizontal_mode":("swing_horizontal_mode",{"attribute":"swing_horizontal_mode"}),
+    "climate.set_preset_mode":("preset_mode",{"attribute":"preset_mode"}),
+    "fan.set_preset_mode":("preset_mode",{"attribute":"preset_mode"}),
+    "humidifier.set_mode":("mode",{"attribute":"mode"}),
+    "water_heater.set_operation_mode":("operation_mode",{"hide_states":["unavailable","unknown"]}),
+}
+
+def native_selector_compatibility(service,key,selector,value):
+    """Recognize only documented alternate selector shapes for typed adapters."""
+    if service=="input_number.set_value" and key=="value":
+        expected={"number":{"min":0,"max":9223372036854775807,"step":0.001,"mode":"box"}}
+        if selector==expected:
+            # The UI's int64 sentinel is not a new permitted value range.
+            if not numeric(value) or value<0 or abs(value/0.001-round(value/0.001))>1e-6:
+                raise BridgeError("SERVICE_SCHEMA_CHANGED")
+            return "input_number_int64_ui_max_v1"
+    if service=="number.set_value" and key=="value" and selector in ({"text":None},{"text":{}}):
+        if not numeric(value):raise BridgeError("SERVICE_SCHEMA_CHANGED")
+        return "number_numeric_text_ui_v1"
+    entry=_STATE_SELECTOR_FIELDS.get(service)
+    if entry and key==entry[0] and selector=={"state":entry[1]}:
+        if not isinstance(value,str) or not 1<=len(value)<=120 or not value.strip() or safe_text(value)!=value or value==REDACTED:
+            raise BridgeError("SERVICE_SCHEMA_CHANGED")
+        return "native_entity_state_ui_v1"
+    return None
+
 def ensure_service_available(read,service,data):
     # A native catalog observation is not permission or semantic validation.
     # This gate never extends RULES or exposes upstream metadata.
@@ -143,8 +178,15 @@ def ensure_service_available(read,service,data):
         raise BridgeError("SERVICE_SCHEMA_CHANGED")
     if service in MEDIA_FEATURES and (not schema["fields_advertised"] or not supplied<=set(fields)):
         raise BridgeError("SERVICE_SCHEMA_UNVERIFIED")
+    compatible={}
     for key in supplied&set(fields):
         field=fields[key];status=field["selector_status"];value=data[key]
+        raw=services[name].get("fields",{}).get(key,{})
+        if isinstance(raw,dict) and field["required"]:
+            tag=native_selector_compatibility(service,key,raw.get("selector"),value)
+            if tag is not None:
+                compatible[key]=tag
+                continue
         if status=="not_advertised":
             if service in MEDIA_FEATURES:raise BridgeError("SERVICE_SCHEMA_UNVERIFIED")
             continue
@@ -162,6 +204,9 @@ def ensure_service_available(read,service,data):
             raw=services[name].get("fields",{}).get(key,{})
             if raw.get("selector")!={"state":{"attribute":key}} or not isinstance(value,str):raise BridgeError("SERVICE_SCHEMA_UNVERIFIED")
         else:raise BridgeError("SERVICE_SCHEMA_UNVERIFIED")
+    if compatible:
+        from admin_reads import schema_digest
+        return schema_digest({"projection":schema["native_schema_sha256"],"typed_selector_compatibility":compatible})
     return schema["native_schema_sha256"]
 
 def operation(settings,args,read=read_core):

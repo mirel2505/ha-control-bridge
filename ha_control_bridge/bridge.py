@@ -424,7 +424,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         policy = "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'"
         if nonce:
-            policy += "; script-src 'nonce-" + nonce + "'"
+            policy += "; script-src 'nonce-" + nonce + "'; connect-src 'self'"
         self.send_header("Content-Security-Policy", policy)
         self.end_headers()
         self.wfile.write(body)
@@ -436,7 +436,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_payload(414, "URI too long")
         try:
             url = urlsplit(self.path)
-            if url.path not in ("/", "/index.html") or url.netloc or url.scheme:
+            if url.netloc or url.scheme:
+                return self.send_payload(404, "Not found")
+            if url.path == "/approval-list" and not url.query and not url.fragment:
+                body = '<div data-approval-fragment="1">' + render_write_plans() + "</div>"
+                return self.send_payload(200, body, "text/html; charset=utf-8")
+            if url.path not in ("/", "/index.html"):
                 return self.send_payload(404, "Not found")
             query = parse_qs(url.query, max_num_fields=4)
             nonce = secrets.token_urlsafe(24)

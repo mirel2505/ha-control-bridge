@@ -297,3 +297,47 @@ class UpdateMarkerHistoryTests(unittest.TestCase):
         self.assertEqual(history_detail(op,{"skipped_version":None},"done")["verified"],"Marcaj eliminat")
         op["action"]="skip_update"
         self.assertEqual(history_detail(op,{"skipped_version":"2.0"},"done")["verified"],"2.0")
+
+
+class NativeSelectorCompatibilityTests(unittest.TestCase):
+    def test_exact_native_shapes_for_existing_adapters(self):
+        from bridge_actions import ensure_service_available, _STATE_SELECTOR_FIELDS
+        cases=[
+            ("input_number.set_value","value",{"number":{"min":0,"max":9223372036854775807,"step":0.001,"mode":"box"}},51),
+            ("number.set_value","value",{"text":None},7),
+            ("number.set_value","value",{"text":{}},7),
+        ]+[(service,key,{"state":shape},"demo") for service,(key,shape) in _STATE_SELECTOR_FIELDS.items()]
+        self.assertEqual(len(_STATE_SELECTOR_FIELDS),10)
+        for service,key,selector,value in cases:
+            domain,name=service.split(".")
+            meta={"fields":{key:{"required":True,"selector":selector}}}
+            read=lambda _:[{"domain":domain,"services":{name:meta}}]
+            with self.subTest(service=service,selector=selector):
+                self.assertRegex(ensure_service_available(read,service,{"entity_id":domain+".demo",key:value}),r"^[a-f0-9]{64}$")
+                meta["fields"][key]["selector"]={"state":{"attribute":"unrelated"}}
+                with self.assertRaisesRegex(BridgeError,"SERVICE_SCHEMA_UNVERIFIED"):
+                    ensure_service_available(read,service,{"entity_id":domain+".demo",key:value})
+
+    def test_input_number_native_selector_does_not_widen_entity_range(self):
+        meta={"fields":{"value":{"required":True,"selector":{"number":{"min":0,"max":9223372036854775807,"step":0.001,"mode":"box"}}}}}
+        state={"entity_id":"input_number.demo","state":"50","attributes":{"min":0,"max":100,"step":1}}
+        settings={"writes_enabled":True,"write_entities":["input_number.demo"]}
+        args={"entity_id":"input_number.demo","service":"input_number.set_value","value":51}
+        read=lambda path:[{"domain":"input_number","services":{"set_value":meta}}] if path=="services" else state
+        original=operation(settings,args,read)
+        self.assertEqual(original["desired"],51)
+        for value in (101,50.5,True,1e13):
+            with self.subTest(value=value),self.assertRaisesRegex(BridgeError,"INVALID_VALUE"):
+                operation(settings,{**args,"value":value},read)
+        meta["fields"]["value"]["selector"]["number"]["max"]=100
+        self.assertNotEqual(operation(settings,args,read)["native_schema_sha256"],original["native_schema_sha256"])
+
+    def test_state_selector_does_not_extend_entity_options(self):
+        settings={"writes_enabled":True,"write_entities":["input_select.demo"]}
+        state={"entity_id":"input_select.demo","state":"A","attributes":{"options":["A","B"]}}
+        meta={"fields":{"option":{"required":True,"selector":{"state":{"hide_states":["unavailable","unknown"]}}}}}
+        read=lambda path:[{"domain":"input_select","services":{"select_option":meta}}] if path=="services" else state
+        args={"entity_id":"input_select.demo","service":"input_select.select_option","value":"B"}
+        self.assertEqual(operation(settings,args,read)["desired"],"B")
+        with self.assertRaisesRegex(BridgeError,"INVALID_VALUE"):
+            operation(settings,{**args,"value":"C"},read)

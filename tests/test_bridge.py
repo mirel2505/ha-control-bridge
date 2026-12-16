@@ -195,3 +195,32 @@ class RestoreApprovalPanelTests(unittest.TestCase):
         self.assertIn("Restaurare completă: old",page)
         self.assertIn("Backup de revenire: new",page)
         self.assertIn("nu sunt garantate",page)
+
+
+class ApprovalRefreshTests(unittest.TestCase):
+    def test_refresh_is_ingress_only_and_read_only(self):
+        handler=Mock()
+        handler.path="/approval-list"
+        handler.client_address=(bridge.INGRESS_IP,1)
+        with patch.object(bridge,"render_write_plans",return_value="<p>synthetic plan</p>") as render:
+            bridge.Handler.do_GET(handler)
+            handler.send_payload.assert_called_once_with(200,'<div data-approval-fragment="1"><p>synthetic plan</p></div>',"text/html; charset=utf-8")
+            render.assert_called_once_with()
+        handler.reset_mock()
+        handler.client_address=("192.0.2.1",1)
+        with patch.object(bridge,"render_write_plans") as render:
+            bridge.Handler.do_GET(handler)
+            handler.send_payload.assert_called_once_with(403,"Forbidden")
+            render.assert_not_called()
+        handler.reset_mock()
+        handler.client_address=(bridge.INGRESS_IP,1)
+        handler.path="/approval-list?approve=yes"
+        with patch.object(bridge,"render_write_plans") as render:
+            bridge.Handler.do_GET(handler)
+            handler.send_payload.assert_called_once_with(404,"Not found")
+            render.assert_not_called()
+    def test_page_contains_explicit_refresh_button(self):
+        self.assertIn('id="refresh-approvals"',bridge.TEMPLATE)
+        self.assertIn('fetch("./approval-list"',bridge.TEMPLATE)
+        self.assertIn('approvalListInUse()',bridge.TEMPLATE)
+        self.assertIn('document.hidden',bridge.TEMPLATE)

@@ -22,7 +22,7 @@ input:not([type=checkbox]):not([type=radio]),select,textarea{background:var(--bg
 <ol><li><a href="https://login.tailscale.com/start" target="_blank" rel="noopener noreferrer">Creează sau accesează contul Tailscale</a>.</li><li><a href="https://login.tailscale.com/admin/settings/keys" target="_blank" rel="noopener noreferrer">Generează o cheie Tailscale dedicată, cu durată limitată</a>. HTTPS și Funnel trebuie să fie permise.</li><li>Generează tokenul Bridge din Setări avansate. În fila Configuration a add-on-ului, configurează credențialele și conexiunea Tailscale. Activează accesul extern numai dacă dorești să expui endpointul MCP protejat.</li><li>Salvează și repornește Bridge, apoi folosește exportul privat pentru asociere.</li></ol><p><a href="https://tailscale.com/kb/1223/funnel" target="_blank" rel="noopener noreferrer">Documentație Funnel</a></p></details>
 <details><summary>Alte transporturi</summary><p>Configurațiile HTTPS externe existente rămân disponibile în fila Configuration.</p></details></details></section>
 <div id="permissions">{{PERMISSIONS}}</div>
-<section class="panel approval-card" id="approvals"><h2>Aprobări</h2>{{WRITE_PLANS}}</section>
+<section class="panel approval-card" id="approvals"><h2>Aprobări</h2><button type="button" class="secondary" id="refresh-approvals">Reîmprospătează</button><p id="approval-refresh-status" role="status" aria-live="polite"></p><div id="approval-list">{{WRITE_PLANS}}</div></section>
 <details class="panel history-card" id="history"><summary>Activitate</summary>{{LOCAL_HISTORY}}</details>
 
 <details class="panel maintenance-card" id="maintenance"{{MAINTENANCE_OPEN}}><summary>Mentenanță</summary>
@@ -50,6 +50,60 @@ input:not([type=checkbox]):not([type=radio]),select,textarea{background:var(--bg
 
 <script nonce="{{SCRIPT_NONCE}}">
 "use strict";
+
+const approvalList = document.getElementById("approval-list");
+const refreshApprovals = document.getElementById("refresh-approvals");
+const approvalStatus = document.getElementById("approval-refresh-status");
+let approvalRefreshBusy = false;
+function approvalListInUse() {
+  return approvalList.contains(document.activeElement) ||
+    !!approvalList.querySelector('input[name="selection"]:checked, details[open]');
+}
+async function loadApprovals(manual = false) {
+  if (approvalRefreshBusy || document.hidden || (!manual && approvalListInUse())) return;
+  approvalRefreshBusy = true;
+  refreshApprovals.disabled = true;
+  approvalList.setAttribute("aria-busy","true");
+  if (manual) approvalStatus.textContent = "Se actualizează aprobările…";
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch("./approval-list", {
+      method:"GET", mode:"same-origin", credentials:"same-origin", cache:"no-store",
+      redirect:"error", signal:controller.signal
+    });
+    if (!response.ok || !(response.headers.get("content-type") || "").startsWith("text/html")) throw new Error("Invalid response");
+    const markup = await response.text();
+    const template = document.createElement("template");
+    template.innerHTML = markup;
+    const fragment = template.content.firstElementChild;
+    if (template.content.childElementCount !== 1 || !fragment || fragment.dataset.approvalFragment !== "1") throw new Error("Invalid approvals");
+    // Never replace controls while someone is selecting or reviewing a plan.
+    if (!manual && (document.hidden || approvalListInUse())) return;
+    if (manual && approvalList.contains(document.activeElement)) {
+      approvalStatus.textContent = "Actualizare amânată cât timp folosești o cerere. Apasă din nou.";
+      return;
+    }
+    const selected = new Set(Array.from(approvalList.querySelectorAll('input[name="selection"]:checked'), input => input.value));
+    if (approvalList.innerHTML !== fragment.innerHTML) {
+      for (const input of fragment.querySelectorAll('input[name="selection"]')) {
+        input.checked = selected.has(input.value);
+      }
+      approvalList.replaceChildren(...fragment.childNodes);
+    }
+    approvalStatus.textContent = manual ? "Aprobările au fost actualizate." : "";
+  } catch (_) {
+    approvalStatus.textContent = "Nu s-au putut actualiza aprobările. Încearcă din nou.";
+  } finally {
+    window.clearTimeout(timeout);
+    approvalRefreshBusy = false;
+    refreshApprovals.disabled = false;
+    approvalList.removeAttribute("aria-busy");
+  }
+}
+refreshApprovals.addEventListener("click", () => loadApprovals(true));
+window.setInterval(() => loadApprovals(), 15000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) loadApprovals(); });
 const settings = document.getElementById("advanced");
 const openSettings = document.getElementById("open-settings");
 openSettings.addEventListener("click", () => {
