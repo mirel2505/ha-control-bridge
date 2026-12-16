@@ -587,12 +587,20 @@ class NegotiatedCatalogRevisionTests(unittest.TestCase):
         for dataset,method,row in (
             ("app_store","app_store_catalog",{"slug":"fixture"}),
             ("marketplace_repositories","marketplace_catalog",{"id":"1"})):
-            with patch("system_operations."+method,return_value=([row],{"source_total":2,"omitted":{"protected":1}})) as mocked:
+            metadata={"metadata_only_rows":[]} if dataset=="marketplace_repositories" else {}
+            with patch("system_operations."+method,return_value=([row],{"source_total":2,"omitted":{"protected":1},**metadata})) as mocked:
                 args={"dataset":dataset,"include_catalog_sha256":True}
                 first=admin_read(SETTINGS,args,ws)
-                mocked.return_value=([row],{"source_total":2,"omitted":{"unsupported_metadata":1}})
+                mocked.return_value=([row],{"source_total":2,"omitted":{"unsupported_metadata":1},**metadata})
                 with self.assertRaisesRegex(BridgeError,"CATALOG_CHANGED"):
                     admin_read(SETTINGS,{**args,"catalog_sha256":first["catalog_sha256"]},ws)
+                if dataset=="marketplace_repositories":
+                    self.assertEqual(first["metadata_only"]["items"],[])
+                    mocked.return_value=([row],{"source_total":2,"omitted":{"unsupported_metadata":1},"metadata_only_rows":[]})
+                    base=admin_read(SETTINGS,args,ws)
+                    mocked.return_value=([row],{"source_total":2,"omitted":{"unsupported_metadata":1},"metadata_only_rows":[{"id":"2","full_name":"demo/repo","domain":None,"metadata_status":"domain_unresolved","action_eligible":False}]})
+                    with self.assertRaisesRegex(BridgeError,"CATALOG_CHANGED"):
+                        admin_read(SETTINGS,{**args,"catalog_sha256":base["catalog_sha256"]},ws)
 
 
 class DashboardProjectionCoverageTests(unittest.TestCase):
