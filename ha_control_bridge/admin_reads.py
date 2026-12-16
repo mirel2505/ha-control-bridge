@@ -201,7 +201,7 @@ def dashboard_popup_layouts_page(raw,offset=0,limit=16):
                             # An item that cannot fit alone is an explicit scan limit,
                             # not a silently skipped popup.
                             more=bool(items)
-                            scan_limited=not more
+                            scan_limited=scan_limited or not more
                             stop=True
                             return
                         budget[0]=remaining[0]
