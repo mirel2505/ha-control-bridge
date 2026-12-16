@@ -377,6 +377,70 @@ def validate_structural_parent(raw,path,kind):
 
 HASH=re.compile(r"[a-f0-9]{64}\Z")
 
+def move_path(path):
+    return array_path_valid(path) and path[-1]=="cards" and "badges" not in path and all(v!="sections" or i==2 for i,v in enumerate(path))
+
+def move_shape(edit):
+    return isinstance(edit,dict) and set(edit)=={"path","index","move"}
+
+def popup_context(path):
+    return path[:max((i+1 for i,v in enumerate(path) if v=="popup"),default=0)]
+
+def move_valid(edit):
+    if not move_shape(edit) or not isinstance(edit["move"],dict) or set(edit["move"])!={"path","index"}:return False
+    source,target=edit["path"],edit["move"]["path"]
+    if not move_path(source) or not move_path(target) or any(type(i) is not int or not 0<=i<=100 for i in (edit["index"],edit["move"]["index"])):return False
+    return source!=target[:len(source)] and target!=source[:len(target)] and popup_context(source)==popup_context(target)
+
+def move_parent(raw,path):
+    # Every traversed list has to be a native view, section or stack.
+    # Virtual single-card and popup hops retain their existing typed resolver.
+    for i,token in enumerate(path):
+        if token=="sections":
+            if i!=2 or parent_node(raw,path[:i]).get("type")!="sections":fail("DASHBOARD_FIELD_UNSUPPORTED")
+        if token!="cards":continue
+        parent=parent_node(raw,path[:i])
+        kind=parent.get("type")
+        if i==2:
+            if kind not in (None,"masonry","sidebar"):fail("DASHBOARD_FIELD_UNSUPPORTED")
+            context="view:"+str(kind or "masonry")
+        elif i==4 and path[2]=="sections":
+            if kind!="grid":fail("DASHBOARD_FIELD_UNSUPPORTED")
+            context="section"
+        else:
+            if kind not in CARD_CONTAINERS:fail("DASHBOARD_FIELD_UNSUPPORTED")
+            context="stack:"+kind
+        items=array_at(raw,path[:i+1])
+        if len(items)>100 or context.startswith("stack:") and not items:fail("DASHBOARD_FIELD_UNSUPPORTED")
+    return context,items
+
+def move_prior_desired(raw,wanted,edit):
+    path,target=edit["path"],edit["move"]["path"]
+    index,position=edit["index"],edit["move"]["index"]
+    source_kind,source=move_parent(raw,path)
+    target_kind,destination=move_parent(raw,target)
+    if index>=len(source) or position>len(destination) or len(destination)>=100:fail("STATE_CHANGED")
+    if source_kind.startswith("stack:") and len(source)<=1:fail("DASHBOARD_FIELD_UNSUPPORTED")
+    card=source[index]
+    # Unknown/complex cards can move unchanged within matching native layout
+    # contexts in the same view. Cross-view/layout moves require the exact
+    # restorable card grammar, not a reconstruction of opaque fields.
+    if (path[1]!=target[1] or source_kind!=target_kind) and not card_valid(card):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    result={"path":path,"index":index,"move":edit["move"],"source_count":len(source),"target_count":len(destination),"item_sha256":digest(card)}
+    # Disjoint paths guarantee neither list index path is shifted by the move.
+    item=array_at(wanted,path).pop(index)
+    array_at(wanted,target).insert(position,item)
+    move_parent(wanted,path);move_parent(wanted,target)
+    return result
+
+def move_observed(raw,edit):
+    _,source=move_parent(raw,edit["path"])
+    _,target=move_parent(raw,edit["move"]["path"])
+    position=edit["move"]["index"]
+    if position>=len(target):fail("WRITE_UNVERIFIED")
+    return {"path":edit["path"],"index":edit["index"],"move":edit["move"],"source_count":len(source),"target_count":len(target),"item_sha256":digest(target[position])}
+
+
 def patch_request(op):
     try:v=json.loads(op["configuration"],object_pairs_hook=pairs)
     except (ValueError,TypeError,RecursionError):fail()
@@ -387,6 +451,9 @@ def patch_request(op):
     seen=set()
     for edit in v["edits"]:
         if not isinstance(edit,dict):fail()
+        if move_shape(edit):
+            if len(v["edits"])!=1 or "expected_sha256" not in v or not move_valid(edit):fail()
+            continue
         kind=structural_kind(edit)
         if kind is not None:
             if len(v["edits"])!=1 or "expected_sha256" not in v or not structural_path(kind,edit["path"]) or type(edit["index"]) is not int or not 0<=edit["index"]<=100:fail()
@@ -632,6 +699,9 @@ def prior_and_desired(op,raw):
     layouts=set()
     for edit in request["edits"]:
         path=edit["path"]
+        if move_shape(edit):
+            prior["values"].append(move_prior_desired(raw,wanted,edit))
+            continue
         kind=structural_kind(edit)
         if kind is not None:
             original=array_at(raw,path)
@@ -712,6 +782,9 @@ def verify(op,evidence,ws):
     values=[]
     for edit in edits(op):
         path=edit["path"]
+        if move_shape(edit):
+            values.append(move_observed(raw,edit))
+            continue
         kind=structural_kind(edit)
         if kind is not None:
             items=array_at(raw,path)
