@@ -525,6 +525,8 @@ def patch_path(domain,path):
     i=2;hops=0
     while i<len(path)-1:
         key=path[i]
+        if i==len(path)-2 and key=="data" and path[i+1] in ("value","temperature","hvac_mode","percentage","position","option","brightness","brightness_pct","color_temp_kelvin"):return "action_parameter"
+        if i==len(path)-2 and key=="repeat" and path[i+1]=="count":return "repeat_count"
         if key=="choose":
             if i+4>=len(path) or type(path[i+1]) is not int or not 0<=path[i+1]<=29 or path[i+2] not in ("sequence","conditions") or type(path[i+3]) is not int or not 0<=path[i+3]<=29:invalid()
             if path[i+2]=="conditions":
@@ -554,6 +556,11 @@ def patch_value(domain,path,value):
         if not isinstance(value,str) or not text(value) or any(t in value for t in ("{{","{%","{#")):invalid()
     elif kind in ("step_enabled","action_continue_on_error","action_continue_on_timeout"):
         if type(value) is not bool:invalid()
+    elif kind=="repeat_count":
+        if not integer_range(value,1,20):invalid()
+    elif kind=="action_parameter":
+        field=path[-1]
+        if not (number(value) if field=="value" else valid_parameter(field,value)):invalid()
     elif kind in ("delay","timeout","trigger_duration","condition_duration"):duration(value)
     elif kind in ("trigger_threshold","condition_threshold"):
         if not number(value):invalid()
@@ -651,6 +658,18 @@ def patch_node(domain,raw,path):
             node=node[step]
         else:invalid()
     if not isinstance(node,dict) or path[-1] not in node:invalid()
+    # Full top-level action has already passed bounded_actions. Bind the
+    # terminal parameter to its exact existing service or repeat container.
+    if kind in ("action_parameter","repeat_count"):
+        owner=group[index]
+        for step in path[2:-2]:owner=owner[step]
+        action(owner)
+        if kind=="repeat_count":
+            if "repeat" not in owner or owner["repeat"] is not node:invalid()
+        else:
+            service=owner.get("action",owner.get("service"))
+            fields=("value",) if service in NUMERIC else ("brightness","brightness_pct","color_temp_kelvin") if service=="light.turn_on" else TYPED_DATA.get(service,())
+            if path[-1] not in fields or owner.get("data") is not node:invalid()
     if kind in ("timeout","action_continue_on_timeout") and not ("wait_for_trigger" in node or "wait_template" in node):invalid()
     if kind in ("step_alias","step_enabled","action_continue_on_error","action_continue_on_timeout"):
         if name in ("trigger","triggers"):clause(node,"trigger")
@@ -691,6 +710,11 @@ def patch_candidates_page(domain,raw,offset=0,limit=40):
             for leaf in ("above","below","before","after","weekday","for","state"):
                 if leaf in node:add(path+[leaf])
         repeat=node.get("repeat")
+        if isinstance(repeat,dict) and "count" in repeat:add(path+["repeat","count"])
+        data=node.get("data")
+        if isinstance(data,dict):
+            for leaf in ("value","temperature","hvac_mode","percentage","position","option","brightness","brightness_pct","color_temp_kelvin"):
+                if leaf in data:add(path+["data",leaf])
         if depth>=3:
             if any(isinstance(node.get(k),list) and node[k] for k in ("default","then","else","parallel","sequence","choose","if","conditions")) or isinstance(repeat,dict) and repeat.get("sequence"):scan_limited=True
             return
