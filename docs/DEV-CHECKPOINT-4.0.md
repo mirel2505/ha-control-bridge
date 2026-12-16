@@ -564,3 +564,7 @@ E15 windows/sources/no samples subdivided 7 local synthetic contracts and 8 nati
 
 ## P48 — Final non-HA candidate regression request (2026-12-16)
 Worker H implementation is complete at checkpoint 065153f280a7bd80ecf631d62327f9dfb628d676. Bridge candidate runtime/test source 72153c8015d4a238853a46ab6cdb4db14802567e is unchanged since P47. This documentation-only push requests one final standard Bridge checks workflow, without isolated Core/HA or publication. Results are not yet confirmed.
+
+
+## P49 — Final Bridge regression PASS (2026-12-16)
+First run 49722564191 on 87ba9f6c60ad64c35486c73d29b48861814c562a: 550 tests, one error in test_helpers_search_and_store_revisions because old mock lacked mandatory metadata_only_rows; one skipped. Corrected fixture and added metadata revision drift assertion in tests/test_admin_reads.py only, commit 1148ba2f08d73401042995056c51a155d918d439. No runtime relaxation. Final run https://github.com/mirel2505/ha-control-bridge/actions/runs/49722698708 job 153169844158: 550 reported, 549 passed, 1 skipped; compileall, Docker build, packaged imports, managed files 10/10 and YAML broker 8/8 in container passed. No isolated HA/Core or live operation. Runtime remains P47. Worker final regression remains blocked (run 49722571431, two attempts, missing job logs and steps); no publication. Do not rerun this passed Bridge candidate on unchanged runtime/test sources.
