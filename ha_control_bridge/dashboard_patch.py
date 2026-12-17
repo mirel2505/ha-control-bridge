@@ -533,6 +533,31 @@ def same_sections_leaf_move(raw,path,target,source_kind,target_kind,card):
     paths=[v.get("path") for v in views if isinstance(v,dict)]
     return paths.count(before["path"])==1 and paths.count(after["path"])==1
 
+def cross_native_leaf_move(raw,path,target,source_kind,target_kind,card):
+    """Known presentation leaves may move intact between supported native layouts.
+    No rewrite of the original object, action, or template; rendering is a separate check.
+    """
+    contexts=("section","stack:grid","stack:vertical-stack","stack:horizontal-stack","view:masonry","view:sidebar")
+    if source_kind==target_kind or source_kind not in contexts or target_kind not in contexts:return False
+    if not isinstance(card,dict) or card.get("type") not in ("custom:mushroom-template-card","custom:mushroom-legacy-template-card","custom:mushroom-title-card","custom:mushroom-entity-card","markdown","statistics-graph","history-graph","entities"):return False
+    if any(k in card for k in ("cards","card","views","sections","badges","view_layout")):return False
+    if popup_context(path)!=popup_context(target):return False
+    views=raw.get("views")
+    if not isinstance(views,list) or not 0<=path[1]<len(views) or not 0<=target[1]<len(views):return False
+    before,after=views[path[1]],views[target[1]]
+    if any(not isinstance(v,dict) or not view_path(v.get("path")) or v.get("type") not in (None,"sections","masonry","sidebar") for v in (before,after)):return False
+    paths=[v.get("path") for v in views if isinstance(v,dict)]
+    if paths.count(before["path"])!=1 or paths.count(after["path"])!=1:return False
+    if "grid_options" in card:
+        options=card["grid_options"]
+        if not isinstance(options,dict) or set(options)-{"columns","rows"} or not options:return False
+        for key,value in options.items():
+            if not (type(value) is int and 1<=value<=12 or value==("full" if key=="columns" else "auto")):return False
+        # Native Sections dimensions remain attached to the card for exact restoration.
+        # Do not carry layout-specific metadata into another native view family.
+        if before.get("type")!="sections" or after.get("type")!="sections" or popup_context(path):return False
+    return True
+
 def move_prior_desired(raw,wanted,edit):
     path,target=edit["path"],edit["move"]["path"]
     index,position=edit["index"],edit["move"]["index"]
@@ -541,14 +566,13 @@ def move_prior_desired(raw,wanted,edit):
     if index>=len(source) or position>len(destination) or len(destination)>=100:fail("STATE_CHANGED")
     if source_kind.startswith("stack:") and len(source)<=1:fail("DASHBOARD_FIELD_UNSUPPORTED")
     card=source[index]
-    # Cross-context moves still require an exact supported card. Only known
-    # presentation leaves can cross stable Sections views in equivalent native
-    # layout contexts, with their full original object preserved locally.
+    # Cross-context moves require an exact supported card or a known leaf
+    # in verified native layouts; retain the complete original object locally.
     if source_kind=="sections":
         if not isinstance(card,dict) or card.get("type")!="grid" or not isinstance(card.get("cards"),list) or len(card["cards"])>100:fail("DASHBOARD_FIELD_UNSUPPORTED")
         span=card.get("column_span",1)
         if type(span) is not int or not 1<=span<=min(parent_node(raw,path[:-1]).get("max_columns",4),parent_node(raw,target[:-1]).get("max_columns",4)):fail("DASHBOARD_FIELD_UNSUPPORTED")
-    elif (path[1]!=target[1] or source_kind!=target_kind) and not card_valid(card) and not same_sections_leaf_move(raw,path,target,source_kind,target_kind,card):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    elif (path[1]!=target[1] or source_kind!=target_kind) and not card_valid(card) and not same_sections_leaf_move(raw,path,target,source_kind,target_kind,card) and not cross_native_leaf_move(raw,path,target,source_kind,target_kind,card):fail("DASHBOARD_FIELD_UNSUPPORTED")
     result={"path":path,"index":index,"move":edit["move"],"source_count":len(source),"target_count":len(destination),"item_sha256":digest(card)}
     # The target list is resolved before removal, not through a stale index.
     # No aliases/cycles exist in JSON configuration; move_valid excludes a
