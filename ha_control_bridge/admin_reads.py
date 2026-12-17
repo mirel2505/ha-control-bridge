@@ -1178,7 +1178,7 @@ def admin_read(settings,args,ws=local_ws,read=request):
         # Fingerprint of the full unfiltered configuration, not the projection.
         # This is read evidence only; Storage eligibility is checked by the
         # exact mutation adapter. Preserve legacy reads if hashing is unavailable.
-        from dashboard_patch import digest,patch_candidates_page
+        from dashboard_patch import digest,patch_candidates_page,dashboard_template_coverage
         expected=args.get("catalog_sha256")
         if ("catalog_sha256" in args and (not isinstance(expected,str) or not re.fullmatch(r"[a-f0-9]{64}",expected))) or offset>4000 or (offset>0 and expected is None):raise BridgeError("INVALID_ARGUMENTS")
         try:result["configuration_sha256"]=digest(data)
@@ -1187,6 +1187,7 @@ def admin_read(settings,args,ws=local_ws,read=request):
         if expected is not None and result.get("configuration_sha256")!=expected:raise BridgeError("CATALOG_CHANGED")
         if "configuration_sha256" in result:
             result["patch_candidates"],result["candidate_page"]=patch_candidates_page(data,offset,min(args.get("limit",40),40))
+            if offset==0:result["template_coverage"]=dashboard_template_coverage(data)
         result["popup_layouts"]=dashboard_popup_layouts_page(data,offset,min(args.get("limit",16),16)) if "configuration_sha256" in result else dashboard_popup_layouts(data)
         return result
     if dataset in SUPERVISOR:
