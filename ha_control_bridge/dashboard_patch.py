@@ -790,6 +790,52 @@ def patch_candidates_page(raw,offset=0,limit=40):
     return ({"scope":"validated_existing_dashboard_fields","items":items,"truncated":more or scan_limited},
             {"offset":offset,"limit":limit,"next_offset":next_offset,"scan_limited":scan_limited})
 
+# Fixed vocabulary and counts only: no raw template values, IDs or arbitrary keys.
+TEMPLATE_COVERAGE_FIELDS={"custom:mushroom-template-card":["primary","secondary","icon","color","badge_icon","badge_text","badge_color"],"custom:mushroom-legacy-template-card":["primary","secondary","icon","icon_color","badge_icon","badge_color"],"custom:mushroom-title-card":["title","subtitle"],"markdown":["content"]}
+def dashboard_template_coverage(raw):
+    rows={}
+    visited=0
+    truncated=False
+    def walk(card,path):
+        nonlocal visited,truncated
+        if not isinstance(card,dict):return
+        if visited>=1000 or len(path)>14:
+            truncated=True
+            return
+        visited+=1
+        kind=card.get("type")
+        for field in TEMPLATE_COVERAGE_FIELDS.get(kind,[]) if isinstance(kind,str) else []:
+            if field not in card:continue
+            value=card[field]
+            row=rows.setdefault((kind,field),{"card_type":kind,"field":field,"literal_eligible":0,"template_eligible":0,"template_unsupported":0,"other_unsupported":0})
+            templated=isinstance(value,str) and any(marker in value for marker in ("{{","{%","{#"))
+            eligible=False
+            candidate=path+[field]
+            try:
+                path_valid(candidate)
+                current=node(raw,candidate)
+                eligible=field in current and patch_value(candidate,current[field])
+            except BridgeError:pass
+            category=("template_eligible" if eligible else "template_unsupported") if templated else ("literal_eligible" if eligible else "other_unsupported")
+            row[category]+=1
+        if len(path)>=2 and (path[-2]=="cards" or path[-1]=="card"):
+            try:content=popup_content(card)
+            except BridgeError:content=None
+            if content is not None:walk(content,path+["popup"])
+        child=single_child_card(card)
+        if child is not None:walk(child,path+["card"])
+        for key in (("views",) if not path else ("cards","sections","badges")):
+            children=card.get(key)
+            if isinstance(children,list):
+                if len(children)>1000:truncated=True
+                for i,child in enumerate(children[:1000]):
+                    if visited>=1000:
+                        truncated=True
+                        break
+                    walk(child,path+[key,i])
+    walk(raw,[])
+    return {"scope":"known_dashboard_template_fields","visited_nodes":visited,"truncated":truncated,"items":[rows[key] for key in sorted(rows)]}
+
 def patch_candidates(raw):
     return patch_candidates_page(raw)[0]
 
