@@ -115,6 +115,11 @@ def parent(root,path,directory=False):
         return fd,parts[-1]
     except BaseException:os.close(fd);raise
 
+def stat_revision(m):
+    # Compare during the read only. Keep persisted logical snapshots compatible
+    # with older receipts and with atomic replacement/restore of content.
+    return (m.st_dev,m.st_ino,m.st_mode,m.st_uid,m.st_gid,m.st_nlink,m.st_size,m.st_mtime_ns,m.st_ctime_ns)
+
 def snapshot(fd,name,directory=False,path=None):
     try:
         f=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|(os.O_DIRECTORY if directory else os.O_NONBLOCK),dir_fd=fd)
@@ -125,10 +130,12 @@ def snapshot(fd,name,directory=False,path=None):
             trusted_dir(f)
             if stat.S_IMODE(m.st_mode)!=0o755:raise BridgeError("MANAGED_DIRECTORY_UNSAFE")
             if os.listdir(f):raise BridgeError("MANAGED_DIRECTORY_NOT_EMPTY")
+            if stat_revision(os.fstat(f))!=stat_revision(m):raise BridgeError("STATE_CHANGED")
             return {"identity":[m.st_dev,m.st_ino],"mode":stat.S_IMODE(m.st_mode)}
         if not stat.S_ISREG(m.st_mode) or m.st_nlink!=1 or m.st_uid!=os.geteuid() or stat.S_IMODE(m.st_mode)!=0o644 or m.st_size>MAX_BYTES or os.listxattr(f):
             raise BridgeError("MANAGED_FILE_UNSAFE")
         with os.fdopen(f,"rb",closefd=False) as stream:data=stream.read(MAX_BYTES+1)
+        if len(data)!=m.st_size or stat_revision(os.fstat(f))!=stat_revision(m) or os.listxattr(f):raise BridgeError("STATE_CHANGED")
         return {"sha256":digest(data),"content":validate_source(path,data) if source_kind(path) else validate_document(data),"identity":[m.st_dev,m.st_ino],"mode":stat.S_IMODE(m.st_mode)}
     finally:os.close(f)
 
@@ -369,7 +376,7 @@ def apply(settings,op,id,root=ROOT,backups=BACKUPS,check=check_config):
         a=op["action"];target=op.get("destination",op["path"])
         observed=inspect(root,target,a.endswith("directory"))
         if a in ("rename_file","rename_directory") and inspect(root,op["path"],a.endswith("directory")) is not None:raise BridgeError("WRITE_UNVERIFIED")
-        if a=="rename_directory" and observed!=op["prior"]:raise BridgeError("WRITE_UNVERIFIED")
+        if a in ("rename_file","rename_directory") and observed!=op["prior"]:raise BridgeError("WRITE_UNVERIFIED")
         if a=="copy_file" and inspect(root,op["path"])!=op["prior"]:raise BridgeError("WRITE_UNVERIFIED")
         if a.startswith("delete") and observed is not None or not a.startswith("delete") and observed is None or op["desired_hash"] is not None and observed.get("sha256")!=op["desired_hash"]:
             raise BridgeError("WRITE_UNVERIFIED")

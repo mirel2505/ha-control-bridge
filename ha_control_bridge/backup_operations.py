@@ -78,7 +78,7 @@ def verify(op,prior,id,receipt,ws,earliest,latest):
     actual=sorted(({"slug":a["slug"],"version":a["version"]} for a in apps),key=lambda a:a["slug"])
     core=raw.get("homeassistant")
     if "homeassistant" not in raw or (core not in (None,"") and not valid_version(core)) or actual!=prior["apps"] or not isinstance(folders,list) or any(f not in FOLDERS for f in folders) or sorted(folders)!=desired["folders"] or (core or None)!=prior["core_version"]:fail("BACKUP_UNVERIFIED")
-    return {"backup":slug,"name":raw["name"],"type":"partial","date":date.astimezone(timezone.utc).isoformat(),"size_bytes":raw["size_bytes"],"protected":raw["protected"],"core_version":prior["core_version"],"apps":actual,"folders":desired["folders"],"verification":"native_partial_inventory_v2",**metadata}
+    return {"backup":slug,"name":raw["name"],"type":"partial","date":date.astimezone(timezone.utc).isoformat(),"size_bytes":raw["size_bytes"],"protected":raw["protected"],"core_version":prior["core_version"],"apps":actual,"folders":desired["folders"],"verification":"native_partial_inventory_v2","archive_verified":False,"restore_verified":False,**metadata}
 def dispatch(op,prior,id,ws,receipt,retry,now):
     if prior is None or inspect(op,ws)!=prior:fail("STATE_CHANGED")
     desired=config(op)

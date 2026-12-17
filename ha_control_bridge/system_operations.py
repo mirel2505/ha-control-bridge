@@ -495,13 +495,14 @@ def named_backup(id,ws,earliest,latest,expected=None):
     failed=r.get("failed_agent_ids"); agents=r.get("agents")
     if failed!=[] or not isinstance(agents,dict) or not agents:fail("BACKUP_UNVERIFIED")
     sizes=[v.get("size") if isinstance(v,dict) else None for v in agents.values()]
-    if not all(type(v) is int and v>0 and v==sizes[0] for v in sizes):fail("BACKUP_UNVERIFIED")
+    if not all(type(v) is int and 0<v<=2**53-1 and v==sizes[0] for v in sizes):fail("BACKUP_UNVERIFIED")
+    if "size_bytes" in r and (type(r["size_bytes"]) is not int or r["size_bytes"]!=sizes[0]):fail("BACKUP_UNVERIFIED")
     try:
         date=datetime.fromisoformat(r["date"].replace("Z","+00:00"))
         if date.tzinfo is None or not earliest<=date<=latest:fail("BACKUP_UNVERIFIED")
     except (KeyError,AttributeError,TypeError,ValueError,OverflowError):fail("BACKUP_UNVERIFIED")
     if r.get("type",r.get("backup_type","full")) not in ("full",None):fail("BACKUP_UNVERIFIED")
-    return {"backup":slug,"verification":"exact_request_inventory","name":name,"date":date.astimezone(timezone.utc).isoformat(),"size_bytes":sizes[0],"failed_destinations":0}
+    return {"backup":slug,"verification":"exact_request_inventory","name":name,"date":date.astimezone(timezone.utc).isoformat(),"size_bytes":sizes[0],"failed_destinations":0,"archive_verified":False,"restore_verified":False}
 
 def verify_reload(target,ws,prior):
     def check():
@@ -609,6 +610,7 @@ def dispatch(args,id,ws=_exchange,send=post,now=None,receipt=lambda value:None,p
         receipt({"accepted":True})
         return "done",retry_read(lambda:verify_update(op,prior,ws,read or read_core))
     if action=="backup_full":
+        if prior!="valid" or inspect(op,ws,send,now,read)!=prior:fail("STATE_CHANGED")
         v=send("services/hassio/backup_full?return_response",{"name":"HA Control "+id},timeout=90)
         response=v.get("service_response") if isinstance(v,dict) else None
         slug=response.get("backup") if isinstance(response,dict) else None
