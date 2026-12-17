@@ -98,8 +98,14 @@ def container_type_path(path):
 def container_type_value(value):
     return isinstance(value,str) and value in ("grid","vertical-stack","horizontal-stack")
 
+def view_option_path(path):
+    return isinstance(path,list) and len(path)==3 and path[0]=="views" and path[2] in ("subview","show_icon_and_title") and parent_path_valid(path[:2])
+
+def view_option_value(value):
+    return type(value) is bool
+
 def requires_existing(path):
-    return container_type_path(path) or popup_root_path(path) or popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None or path[-1] in ("subtitle","alignment") or path[-1] in EXISTING_MUSHROOM_FIELDS or path[-1] in NATIVE_CARD_FIELDS
+    return view_option_path(path) or container_type_path(path) or popup_root_path(path) or popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None or path[-1] in ("subtitle","alignment") or path[-1] in EXISTING_MUSHROOM_FIELDS or path[-1] in NATIVE_CARD_FIELDS
 
 def title_template_path(path):
     return len(path)>=5 and path[-1] in ("title","subtitle") and (path[-3] in ("cards","badges") or path[-2] in ("card","popup")) and parent_path_valid(path[:-1])
@@ -116,10 +122,11 @@ def choice_path(path):
 
 def choice_template(field,value):
     if not isinstance(value,str) or len(value)>180 or "\n" in value or "\r" in value or field not in CHOICE_FIELDS:return False
-    m=re.fullmatch(r"\{\{ *'([^'{}]{1,80})' +if +is_state\( *'([a-z][a-z0-9_]*\.[a-z0-9_]{1,120})' *, *'([A-Za-z0-9_.-]{1,50})' *\) +else +'([^'{}]{1,80})' *\}\}",value)
-    return bool(m and entity(m[2]) and not SECRET.search(m[3]) and all(card_plain(x) if field in ("primary","secondary","title","subtitle") else value_valid(field,x) for x in (m[1],m[4])))
+    m=re.fullmatch(r"\{\{ *'([^'{}]{1,80})' +if +(not +)?(is_state|has_value)\( *'([a-z][a-z0-9_]*\.[a-z0-9_]{1,120})' *(?:, *'([A-Za-z0-9_.-]{1,50})' *)?\) +else +'([^'{}]{1,80})' *\}\}",value)
+    return bool(m and entity(m[4]) and (m[5] is not None and not SECRET.search(m[5]) if m[3]=="is_state" else m[5] is None) and all(card_plain(x) if field in ("primary","secondary","title","subtitle") else value_valid(field,x) for x in (m[1],m[6])))
 
 def patch_value(path,value):
+    if view_option_path(path):return view_option_value(value)
     if container_type_path(path):return container_type_value(value)
     if choice_path(path) and choice_template(path[-1],value):return True
     if title_template_path(path) and template(value):return True
@@ -163,8 +170,8 @@ def nested_path(path):
     return None
 
 def path_valid(path):
-    if container_type_path(path) or popup_root_path(path) or popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None:return path
-    if not isinstance(path,list) or not 3<=len(path)<=15 or not isinstance(path[-1],str) or path[-1]=="type" or (path[-1] not in FIELDS and not visual_field(path[-1])) or not parent_path_valid(path[:-1]):fail()
+    if view_option_path(path) or container_type_path(path) or popup_root_path(path) or popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None:return path
+    if not isinstance(path,list) or not 3<=len(path)<=15 or not isinstance(path[-1],str) or path[-1] in ("type","subview","show_icon_and_title") or (path[-1] not in FIELDS and not visual_field(path[-1])) or not parent_path_valid(path[:-1]):fail()
     return path
 
 def array_path_valid(path):
@@ -669,7 +676,7 @@ def patch_request(op):
             continue
         if set(edit) not in ({"path","value"},{"path","remove"}):fail()
         path=path_valid(edit["path"])
-        if (popup_root_path(path) or container_type_path(path)) and len(v["edits"])!=1:fail()
+        if (popup_root_path(path) or container_type_path(path) or view_option_path(path)) and len(v["edits"])!=1:fail()
         nested=nested_path(path) is not None
         if (choice_path(path) and choice_template(path[-1],edit.get("value")) or title_template_path(path) and template(edit.get("value")) or requires_existing(path) or "card" in path or path[-1] in DISPLAY_FIELDS or path[-1] in ("subtitle","alignment") or visual_field(path[-1])) and "expected_sha256" not in v:fail()
         k=tuple(path)
@@ -771,7 +778,17 @@ def container_layout_node(raw,path):
     if "grid_options" in current and (len(path)!=7 or path[2]!="sections" or path[4]!="cards"):fail("DASHBOARD_FIELD_UNSUPPORTED")
     return current
 
+def view_option_node(raw,path):
+    view=parent_node(raw,path[:2])
+    if view.get("type") not in (None,"masonry","panel","sidebar","sections") or not view_path(view.get("path")):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    if sum(1 for v in raw.get("views",[]) if isinstance(v,dict) and v.get("path")==view["path"])!=1:fail("DASHBOARD_FIELD_UNSUPPORTED")
+    if path[-1] not in view or not view_option_value(view[path[-1]]):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    if any(k in view and not view_option_value(view[k]) for k in ("subview","show_icon_and_title")):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    if view.get("subview") is True and any(k in view for k in ("icon","show_icon_and_title")):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    return view
+
 def node(raw,path):
+    if view_option_path(path):return view_option_node(raw,path)
     if container_type_path(path):return container_layout_node(raw,path)
     if popup_root_path(path):
         host=parent_node(raw,path[:-2])
@@ -870,6 +887,9 @@ def patch_candidates_page(raw,offset=0,limit=40):
         for field in sorted(FIELDS):
             if field in card:add(path+[field],"typed_field")
         if container_type_path(path+["type"]):add(path+["type"],"typed_field")
+        if len(path)==2:
+            for field in ("subview","show_icon_and_title"):
+                if field in card:add(path+[field],"typed_field")
         for field in ("max_columns","column_span","dense_section_placement"):
             candidate=path+[field]
             if field in card and section_layout_path(candidate) and section_layout_valid(parent_node(raw,path[:2])):add(candidate,"section_layout")
@@ -1043,6 +1063,7 @@ def prior_and_desired(op,raw):
             if not present:fail("STATE_CHANGED")
             del node(wanted,path)[field]
         else:node(wanted,path)[field]=edit["value"]
+        if view_option_path(path):view_option_node(wanted,path)
     for path in layouts:
         if not section_layout_valid(parent_node(raw,list(path))) or not section_layout_valid(parent_node(wanted,list(path))):fail("DASHBOARD_FIELD_UNSUPPORTED")
     for path,fields in touched.items():
