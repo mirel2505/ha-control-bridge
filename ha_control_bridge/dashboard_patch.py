@@ -21,6 +21,7 @@ DISPLAY_FIELDS={
     "limits":{"sensor"},"color":{"sensor","tile","glance","custom:mushroom-template-card"},
     "show_entity_picture":{"tile"},"hide_state":{"tile"},"vertical":{"tile","custom:mushroom-template-card"},
     "state_color":{"entity","entities"},"show_header_toggle":{"entities"},
+    "primary_info":{"custom:mushroom-entity-card","custom:mushroom-light-card","custom:mushroom-climate-card","custom:mushroom-number-card","custom:mushroom-fan-card","custom:mushroom-cover-card","custom:mushroom-select-card"},"secondary_info":{"custom:mushroom-entity-card","custom:mushroom-light-card","custom:mushroom-climate-card","custom:mushroom-number-card","custom:mushroom-fan-card","custom:mushroom-cover-card","custom:mushroom-select-card"},"icon_type":{"custom:mushroom-entity-card","custom:mushroom-light-card","custom:mushroom-climate-card","custom:mushroom-number-card","custom:mushroom-fan-card","custom:mushroom-cover-card","custom:mushroom-select-card"},
     "badge_icon":{"custom:mushroom-template-card","custom:mushroom-legacy-template-card"},"badge_text":{"custom:mushroom-template-card"},"badge_color":{"custom:mushroom-template-card","custom:mushroom-legacy-template-card"},"features_position":{"custom:mushroom-template-card"},
 }
 FIELDS={"title","name","heading","icon","entity","primary","secondary","subtitle","alignment","icon_color","layout","fill_container","multiline_secondary","columns","square","tap_action","card_mod"}|set(DISPLAY_FIELDS)
@@ -75,7 +76,7 @@ def parent_path_valid(path):
     return True
 
 POPUP_OPTION_FIELDS=("title","size","initial_style","icon")
-EXISTING_MUSHROOM_FIELDS={"badge_icon","badge_text","badge_color","features_position"}
+EXISTING_MUSHROOM_FIELDS={"badge_icon","badge_text","badge_color","features_position","primary_info","secondary_info","icon_type"}
 NATIVE_CARD_FIELDS={"days_to_show","chart_type","period","stat_types","hide_legend","energy_date_selection","content","card_size","show_empty","text_only"}
 
 def popup_option_path(path):
@@ -144,7 +145,7 @@ def header_option_value(path,value):
 
 def section_layout_path(path):
     if not isinstance(path,list) or not path:return False
-    return header_option_path(path) or (len(path)==3 and path[0]=="views" and path[-1]=="max_columns" or len(path)==5 and path[0]=="views" and path[2]=="sections" and path[-1]=="column_span") and parent_path_valid(path[:-1])
+    return header_option_path(path) or (len(path)==3 and path[0]=="views" and path[-1] in ("max_columns","dense_section_placement") or len(path)==5 and path[0]=="views" and path[2]=="sections" and path[-1]=="column_span") and parent_path_valid(path[:-1])
 
 def section_layout_valid(view):
     if not isinstance(view,dict) or view.get("type")!="sections":return False
@@ -243,6 +244,8 @@ def markdown_content(v):
     return count>0
 
 def display_value(field,v):
+    if field in ("primary_info","secondary_info"):return isinstance(v,str) and v in ("name","state","last-changed","last-updated","none")
+    if field=="icon_type":return isinstance(v,str) and v in ("icon","entity-picture","none")
     if field=="content":return markdown_literal(v)
     if field=="card_size":return type(v) is int and 1<=v<=20
     if field=="days_to_show":return type(v) is int and 1<=v<=365
@@ -283,6 +286,7 @@ def display_consistent(card,fields):
 
 def value_valid(field,v):
     if field=="content":return markdown_content(v)
+    if field=="dense_section_placement":return type(v) is bool
     if field in ("max_columns","column_span"):return type(v) is int and 1<=v<=8
     if field in DISPLAY_FIELDS:return display_value(field,v)
     if field not in FIELDS and visual_field(field):return visual_value(v)
@@ -327,7 +331,8 @@ for kind in TAP_CARDS & CARD_FIELDS.keys():CARD_FIELDS[kind].add("tap_action")
 MOD_CARDS={"tile","entity","sensor","gauge","history-graph","glance","entities","custom:mushroom-entity-card","custom:mushroom-template-card"}
 for kind in MOD_CARDS: CARD_FIELDS[kind].add("card_mod")
 for field,kinds in DISPLAY_FIELDS.items():
-    for kind in kinds:CARD_FIELDS[kind].add(field)
+    for kind in kinds:
+        if kind in CARD_FIELDS:CARD_FIELDS[kind].add(field)
 CARD_LISTS={"entities","glance","history-graph","statistics-graph"}
 
 def card_plain(v):
@@ -865,7 +870,7 @@ def patch_candidates_page(raw,offset=0,limit=40):
         for field in sorted(FIELDS):
             if field in card:add(path+[field],"typed_field")
         if container_type_path(path+["type"]):add(path+["type"],"typed_field")
-        for field in ("max_columns","column_span"):
+        for field in ("max_columns","column_span","dense_section_placement"):
             candidate=path+[field]
             if field in card and section_layout_path(candidate) and section_layout_valid(parent_node(raw,path[:2])):add(candidate,"section_layout")
         if len(path)==2 and card.get("type")=="sections" and section_layout_valid(card):
