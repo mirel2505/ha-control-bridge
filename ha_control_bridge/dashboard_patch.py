@@ -97,7 +97,22 @@ def requires_existing(path):
 def title_template_path(path):
     return len(path)>=5 and path[-1] in ("title","subtitle") and (path[-3] in ("cards","badges") or path[-2] in ("card","popup")) and parent_path_valid(path[:-1])
 
+CHOICE_FIELDS={"icon","color","icon_color","badge_icon","badge_color","badge_text"}
+
+def choice_kind(kind,field):
+    if kind=="custom:mushroom-template-card":return field in ("icon","color","badge_icon","badge_color","badge_text")
+    return kind=="custom:mushroom-legacy-template-card" and field in ("icon","icon_color")
+
+def choice_path(path):
+    return len(path)>=5 and path[-1] in CHOICE_FIELDS and (path[-3] in ("cards","badges") or path[-2] in ("card","popup")) and parent_path_valid(path[:-1])
+
+def choice_template(field,value):
+    if not isinstance(value,str) or len(value)>180 or "\n" in value or "\r" in value or field not in CHOICE_FIELDS:return False
+    m=re.fullmatch(r"\{\{ *'([^'{}]{1,80})' +if +is_state\( *'([a-z][a-z0-9_]*\.[a-z0-9_]{1,120})' *, *'([A-Za-z0-9_.-]{1,50})' *\) +else +'([^'{}]{1,80})' *\}\}",value)
+    return bool(m and entity(m[2]) and not SECRET.search(m[3]) and all(value_valid(field,x) for x in (m[1],m[4])))
+
 def patch_value(path,value):
+    if choice_path(path) and choice_template(path[-1],value):return True
     if title_template_path(path) and template(value):return True
     if header_option_path(path):return header_option_value(path,value)
     if popup_root_path(path):return card_valid(value)
@@ -348,6 +363,7 @@ def card_valid(card,depth=0):
     if "tap_action" in card and (kind not in TAP_CARDS or not entity(card.get("entity"))):return False
     for k,v in card.items():
         if k in ("type","cards","entities"):continue
+        if choice_kind(kind,k) and choice_template(k,v):continue
         if k in ("min","max","min_y_axis","max_y_axis"):
             if not card_numeric(v):return False
         elif k=="hours_to_show":
@@ -584,7 +600,7 @@ def patch_request(op):
         path=path_valid(edit["path"])
         if popup_root_path(path) and len(v["edits"])!=1:fail()
         nested=nested_path(path) is not None
-        if (title_template_path(path) and template(edit.get("value")) or requires_existing(path) or "card" in path or path[-1] in DISPLAY_FIELDS or path[-1] in ("subtitle","alignment") or visual_field(path[-1])) and "expected_sha256" not in v:fail()
+        if (choice_path(path) and choice_template(path[-1],edit.get("value")) or title_template_path(path) and template(edit.get("value")) or requires_existing(path) or "card" in path or path[-1] in DISPLAY_FIELDS or path[-1] in ("subtitle","alignment") or visual_field(path[-1])) and "expected_sha256" not in v:fail()
         k=tuple(path)
         if any(k[:len(old)]==old or old[:len(k)]==k for old in seen):fail()
         if "remove" in edit:
@@ -703,6 +719,7 @@ def node(raw,path):
         if not custom_kind(card):fail("DASHBOARD_FIELD_UNSUPPORTED")
         return current
     if field in DISPLAY_FIELDS and card not in DISPLAY_FIELDS[field] and not (custom_kind(card) and visual_field(field)):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    if choice_path(path) and choice_template(field,current.get(field)) and not choice_kind(card,field):fail("DASHBOARD_FIELD_UNSUPPORTED")
     if title_template_path(path) and template(current.get(field)) and card!="custom:mushroom-title-card":fail("DASHBOARD_FIELD_UNSUPPORTED")
     if field in ("subtitle","alignment") and (card!="custom:mushroom-title-card" or field not in current):fail("DASHBOARD_FIELD_UNSUPPORTED")
     if field in EXISTING_MUSHROOM_FIELDS and (card!="custom:mushroom-template-card" or field not in current):fail("DASHBOARD_FIELD_UNSUPPORTED")
@@ -920,6 +937,8 @@ def prior_and_desired(op,raw):
         if section_layout_path(path):layouts.add(tuple(path[:2]))
         if not nested and not popup_root_path(path) and not popup_option_path(path) and field in DISPLAY_FIELDS:touched.setdefault(tuple(path[:-1]),set()).add(field)
         present=field in original
+        if choice_path(path) and (choice_template(field,original.get(field)) or choice_template(field,edit.get("value"))):
+            if not choice_kind(original.get("type"),field) or not present or "expected_sha256" not in request or "remove" in edit:fail("DASHBOARD_FIELD_UNSUPPORTED")
         if title_template_path(path) and (template(original.get(field)) or template(edit.get("value"))):
             if original.get("type")!="custom:mushroom-title-card" or not present or "expected_sha256" not in request or "remove" in edit:fail("DASHBOARD_FIELD_UNSUPPORTED")
         if requires_existing(path) and not present or present and not patch_value(path,original[field]):fail("DASHBOARD_FIELD_UNSUPPORTED")
