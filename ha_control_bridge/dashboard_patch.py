@@ -216,7 +216,7 @@ def markdown_content(v):
         if not template(body) or re.search(r"\bwww\.",body,re.I):return False
         for m in re.finditer(r"\{\{[^{}]*\}\}",body):
             count+=1
-            if count>3 or not re.fullmatch(r"\{\{\s*states\(\s*'[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}'\s*\)\s*\|\s*(?:float|int)\(\s*-?\d{1,5}(?:\.\d{1,4})?\s*\)\s*(?:\|\s*round\(\s*[0-4]\s*\)\s*)?\}\}",m[0]):return False
+            if count>3 or not re.fullmatch(r"\{\{\s*states\(\s*'[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}'\s*\)\s*\|\s*(?:float|int)\(\s*-?[0-9]{1,5}(?:\.[0-9]{1,4})?\s*\)\s*(?:\|\s*round\(\s*[0-4]\s*\)\s*)?\}\}",m[0]):return False
     return count>0
 
 def display_value(field,v):
