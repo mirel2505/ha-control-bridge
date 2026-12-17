@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"ha_control_bridge"))
 from bridge import BridgeError
-from helper_operations import helper_object_id,parse,inspect,verify
+from helper_operations import helper_object_id,parse,inspect,verify,fingerprint
 from admin_reads import admin_read,system_log,log_occurrence_summary
 
 class Remediation71Tests(unittest.TestCase):
@@ -19,10 +19,10 @@ class Remediation71Tests(unittest.TestCase):
         op=parse({"action":"helper_update","target":"input_number."+slug,"configuration":'{"name":"Demo","min":0,"max":120,"step":1,"mode":"box"}'})
         ws=Mock(return_value=[{"id":slug,**original}])
         prior=inspect(op,ws)
-        self.assertEqual(prior,{"id":slug,"configuration":original})
+        self.assertEqual(prior,{"id":slug,"configuration":original,"collection":fingerprint({})})
         observed={**original,"max":120}
         ws.return_value=[{"id":slug,**observed}]
-        self.assertEqual(verify(op,prior,{"id":slug},ws),{"id":slug,"exists":True,"configuration":observed})
+        self.assertEqual(verify(op,prior,{"id":slug},ws),{"id":slug,"exists":True,"configuration":observed,"collection":fingerprint({})})
         for bad in ("a"*36,"demo_wifi_key_config","demo/"+"abc","demo_"+"a"*36):
             with self.assertRaises(BridgeError):parse({**op,"target":"input_number."+bad})
         data=admin_read({"extended_read":True,"read_scope":"all"},{"dataset":"helper_configs","helper_type":"input_number"},Mock(return_value=[{"id":slug,**original}]))

@@ -120,6 +120,19 @@ def pairs(items):
         result[k]=v
     return result
 
+def configuration_request(op):
+    domain=op["target"].partition(".")[0]
+    try:
+        raw=json.loads(op["configuration"],object_pairs_hook=pairs)
+        if isinstance(raw,dict) and ("expected" in raw or "changes" in raw):
+            if op["action"]!="helper_update" or set(raw)!={"expected","changes"} or not isinstance(raw["expected"],dict) or not isinstance(raw["changes"],dict) or not raw["changes"]:fail()
+            expected=normalize(domain,raw["expected"])
+            desired=normalize(domain,{**expected,**raw["changes"]})
+            if desired==expected:fail("CONFIG_NO_CHANGE")
+            return expected,desired
+        return None,normalize(domain,raw)
+    except (ValueError,TypeError,RecursionError):fail()
+
 def parse(args):
     a=args.get("action");t=args.get("target")
     expected={"action","target"}|({"configuration"} if a!="helper_delete" else set())
@@ -129,8 +142,7 @@ def parse(args):
     if a!="helper_delete":
         c=args["configuration"]
         if not isinstance(c,str) or len(c)>1500:fail()
-        try:normalize(domain,json.loads(c,object_pairs_hook=pairs))
-        except (ValueError,TypeError,RecursionError):fail()
+        configuration_request(args)
     return dict(args)
 
 def collection(domain,ws):
@@ -149,7 +161,7 @@ def inspect(op,ws):
     a,t=op["action"],op["target"];domain,_,id=t.partition(".")
     rows=collection(domain,ws)
     if a=="helper_create":
-        desired=normalize(domain,json.loads(op["configuration"]))
+        desired=configuration_request(op)[1]
         if any(v.get("name")==desired["name"] for v in rows.values()):fail("HELPER_NAME_EXISTS")
         return fingerprint(rows)
     if id not in rows:fail("NOT_FOUND")
@@ -157,32 +169,47 @@ def inspect(op,ws):
     if a=="helper_delete":
         from audit_reads import helper_delete_preflight
         helper_delete_preflight(t,ws)
-    if a=="helper_update" and prior==normalize(domain,json.loads(op["configuration"])):fail("CONFIG_NO_CHANGE")
-    return {"id":id,"configuration":prior}
+    if a=="helper_update":
+        expected,desired=configuration_request(op)
+        if expected is not None and prior!=expected:fail("STATE_CHANGED")
+        if prior==desired:fail("CONFIG_NO_CHANGE")
+    return {"id":id,"configuration":prior,"collection":fingerprint({k:v for k,v in rows.items() if k!=id})}
 
 def verify(op,prior,receipt,ws):
     domain,_,target_id=op["target"].partition(".")
     id=receipt.get("id")
     if not helper_object_id(id) or (target_id and id!=target_id):fail("WRITE_UNVERIFIED")
     rows=collection(domain,ws)
+    evidence={}
+    if op["action"]!="helper_create" and "collection" in prior:
+        observed_collection=fingerprint({k:v for k,v in rows.items() if k!=id})
+        if observed_collection!=prior["collection"]:fail("WRITE_UNVERIFIED")
+        evidence["collection"]=observed_collection
     if op["action"]=="helper_delete":
         if id in rows:fail("WRITE_UNVERIFIED")
-        return {"id":id,"exists":False}
+        return {"id":id,"exists":False,**evidence}
     if id not in rows:fail("WRITE_UNVERIFIED")
     if op["action"]=="helper_create" and fingerprint({k:v for k,v in rows.items() if k!=id})!=prior:fail("WRITE_UNVERIFIED")
     observed=normalize(domain,rows[id])
-    if observed!=normalize(domain,json.loads(op["configuration"])):fail("WRITE_UNVERIFIED")
-    return {"id":id,"exists":True,"configuration":observed}
+    if observed!=configuration_request(op)[1]:fail("WRITE_UNVERIFIED")
+    return {"id":id,"exists":True,"configuration":observed,**evidence}
 
 def dispatch(op,prior,ws,receipt,retry):
-    if prior is None or inspect(op,ws)!=prior:fail("STATE_CHANGED")
+    if prior is None:fail("STATE_CHANGED")
     a=op["action"];domain,_,id=op["target"].partition(".")
+    current=inspect(op,ws)
+    # Older durable full-replacement plans predate sibling identity evidence.
+    # Preserve their exact approved target preflight, without claiming new evidence.
+    if a!="helper_create" and "collection" not in prior:
+        if a=="helper_update" and configuration_request(op)[0] is not None:fail("STATE_CHANGED")
+        current.pop("collection",None)
+    if current!=prior:fail("STATE_CHANGED")
     if a=="helper_create":
-        raw=ws(domain+"/create",normalize(domain,json.loads(op["configuration"])))
+        raw=ws(domain+"/create",configuration_request(op)[1])
         if not isinstance(raw,dict) or not helper_object_id(raw.get("id")):fail("WRITE_UNVERIFIED")
         id=raw["id"]
     elif a=="helper_update":
-        ws(domain+"/update",{domain+"_id":id,**normalize(domain,json.loads(op["configuration"]))})
+        ws(domain+"/update",{domain+"_id":id,**configuration_request(op)[1]})
     else:
         ws(domain+"/delete",{domain+"_id":id})
     evidence={"accepted":True,"id":id}
