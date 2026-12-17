@@ -538,7 +538,7 @@ def cross_native_leaf_move(raw,path,target,source_kind,target_kind,card):
     No rewrite of the original object, action, or template; rendering is a separate check.
     """
     contexts=("section","stack:grid","stack:vertical-stack","stack:horizontal-stack","view:masonry","view:sidebar")
-    if source_kind==target_kind or source_kind not in contexts or target_kind not in contexts:return False
+    if source_kind not in contexts or target_kind not in contexts or source_kind==target_kind and path[1]==target[1]:return False
     if not isinstance(card,dict) or card.get("type") not in ("custom:mushroom-template-card","custom:mushroom-legacy-template-card","custom:mushroom-title-card","custom:mushroom-entity-card","markdown","statistics-graph","history-graph","entities"):return False
     if any(k in card for k in ("cards","card","views","sections","badges","view_layout")):return False
     if popup_context(path)!=popup_context(target):return False
