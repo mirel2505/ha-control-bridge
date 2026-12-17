@@ -21,7 +21,7 @@ DISPLAY_FIELDS={
     "limits":{"sensor"},"color":{"sensor","tile","glance","custom:mushroom-template-card"},
     "show_entity_picture":{"tile"},"hide_state":{"tile"},"vertical":{"tile","custom:mushroom-template-card"},
     "state_color":{"entity","entities"},"show_header_toggle":{"entities"},
-    "badge_icon":{"custom:mushroom-template-card"},"badge_text":{"custom:mushroom-template-card"},"badge_color":{"custom:mushroom-template-card"},"features_position":{"custom:mushroom-template-card"},
+    "badge_icon":{"custom:mushroom-template-card","custom:mushroom-legacy-template-card"},"badge_text":{"custom:mushroom-template-card"},"badge_color":{"custom:mushroom-template-card","custom:mushroom-legacy-template-card"},"features_position":{"custom:mushroom-template-card"},
 }
 FIELDS={"title","name","heading","icon","entity","primary","secondary","subtitle","alignment","icon_color","layout","fill_container","multiline_secondary","columns","square","tap_action","card_mod"}|set(DISPLAY_FIELDS)
 MUSHROOM={"custom:mushroom-template-card","custom:mushroom-legacy-template-card","custom:mushroom-entity-card","custom:mushroom-light-card","custom:mushroom-climate-card","custom:mushroom-number-card","custom:mushroom-fan-card","custom:mushroom-cover-card","custom:mushroom-select-card"}
@@ -101,7 +101,7 @@ CHOICE_FIELDS={"icon","color","icon_color","badge_icon","badge_color","badge_tex
 
 def choice_kind(kind,field):
     if kind=="custom:mushroom-template-card":return field in ("icon","color","badge_icon","badge_color","badge_text")
-    return kind=="custom:mushroom-legacy-template-card" and field in ("icon","icon_color")
+    return kind=="custom:mushroom-legacy-template-card" and field in ("icon","icon_color","badge_icon","badge_color")
 
 def choice_path(path):
     return len(path)>=5 and path[-1] in CHOICE_FIELDS and (path[-3] in ("cards","badges") or path[-2] in ("card","popup")) and parent_path_valid(path[:-1])
@@ -722,7 +722,7 @@ def node(raw,path):
     if choice_path(path) and choice_template(field,current.get(field)) and not choice_kind(card,field):fail("DASHBOARD_FIELD_UNSUPPORTED")
     if title_template_path(path) and template(current.get(field)) and card!="custom:mushroom-title-card":fail("DASHBOARD_FIELD_UNSUPPORTED")
     if field in ("subtitle","alignment") and (card!="custom:mushroom-title-card" or field not in current):fail("DASHBOARD_FIELD_UNSUPPORTED")
-    if field in EXISTING_MUSHROOM_FIELDS and (card!="custom:mushroom-template-card" or field not in current):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    if field in EXISTING_MUSHROOM_FIELDS and (card not in DISPLAY_FIELDS[field] or field not in current):fail("DASHBOARD_FIELD_UNSUPPORTED")
     if field in NATIVE_CARD_FIELDS and (card not in DISPLAY_FIELDS[field] or field not in current):fail("DASHBOARD_FIELD_UNSUPPORTED")
     if field in ("primary","secondary") and card not in TEMPLATE_CARDS:fail()
     if field in ("icon_color","layout","fill_container","multiline_secondary") and card not in MUSHROOM:fail()
