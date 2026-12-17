@@ -715,3 +715,10 @@ Active fixed R4 rubric docs/R4-IMPLEMENTATION-PROGRESS.md updated at 8c7a158c914
 
 ## P93 — validation parity fixes
 Bridge code 9781d029211b6032e265725d683b971275a13774, regression fixture 79956796bd3d0354d215d41d3e00b267e91792aa. Require unique path on fallback native view before subview conversion; align Python conditional text branch URL rejection with Worker. Fixtures staged, not executed. No build, CI dispatch, live changes or publication. R4 remains 68/70, overall planning 67.11%; no additional rubric credit. Grid-specific reversible conversion remains next, followed by installed compatibility gaps.
+
+
+## P94 — Reversible grid and stack layout (development/4.0)
+Base P93 dfbee4992c14bc278d551ef3bf73dab7594d3165 / c711b05f2b0734fe6c1fc74b184fda6fa4900ba7. Code HA Control 94880e0406b4580825f55f8017d1734befcd73a0, Bridge 993ee51103cef516cb1f6cfd9765dd27681ba570.
+A single hashed container_layout edit replaces type and optional grid columns (1–12) and square (boolean). Discovery, prior, readback and separate inverse preserve absent vs false and keep children and common properties. Legacy scalar type restrictions unchanged.
+451/451 focused JS checks in V8 (module bodies, imported helpers, injected HaError and assertion adapter). Python tests for dispatch/readback, restore, sections and rejection added but unrun. No build, CI dispatch, separate Codex session, Worker runtime, live changes or release.
+R4.7f.3 split equally between explicit grid metadata conversion (0.25 implemented) and remaining operations/secondary targets (0/0.25). R4 68 -> 68.25/70 (97.142857 -> 97.50%, +0.357143 pp). R1–R10 previous/current: 100/100,100/100,100/100,97.142857/97.50,57/57,25/25,67/67,50/50,50/50,25/25. All other deltas zero. Planning mean (574+R4%)/10 67.114286 -> 67.15%, +0.035714 pp. Complete candidate modules 3/10, additional native acceptance 0/12 unchanged. No overall integration, test or release denominator. Next: verify Bridge fixtures when permitted, close remaining 1.75 via actual secondary target coverage and installed template/field evidence (0.75 each). Candidate inactive.
