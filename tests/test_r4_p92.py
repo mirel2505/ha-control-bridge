@@ -50,6 +50,13 @@ class Display92(unittest.TestCase):
             self.assertIn({"path":path,"kind":"typed_field"},p.patch_candidates(raw)["items"])
             bad=copy.deepcopy(raw);bad["views"][1]["path"]="home"
             with self.assertRaises(BridgeError):p.prior_and_desired(op(bad,path,True),bad)
+        for views in (
+            [{"type":"masonry","path":"home","subview":False,"cards":[]}],
+            [{"type":"masonry","path":"home","subview":False,"cards":[]},{"type":"masonry","path":"other","subview":True,"cards":[]}],
+            [{"type":"masonry","path":"home","subview":False,"cards":[]},{"type":"masonry","path":"other","visible":[],"cards":[]}],
+        ):
+            raw={"views":views}
+            with self.assertRaises(BridgeError):p.prior_and_desired(op(raw,["views",0,"subview"],True),raw)
         raw={"views":[{"type":"masonry","path":"home","subview":False,"icon":"mdi:home","cards":[]}]}
         with self.assertRaises(BridgeError):p.prior_and_desired(op(raw,["views",0,"subview"],True),raw)
 
