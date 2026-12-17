@@ -502,13 +502,28 @@ def patch_target(value):
     target(domain,key)
     return domain,key
 
+def patch_structural_kind(domain,path):
+    if not isinstance(path,list) or not path or path[-1] not in ("entry","entries"):return None
+    is_list=path[-1]=="entries"
+    prefix=path[:-1]
+    item=prefix+[0] if is_list else prefix
+    patch_path(domain,item+["alias"])
+    if len(item)<2:invalid()
+    parent=item[-2]
+    kind="trigger" if parent in ("trigger","triggers") else "condition" if parent in ("condition","conditions","if") else "action"
+    if is_list and kind=="trigger":invalid()
+    return "structural_"+kind+("s" if is_list else "")
+
 def patch_path(domain,path):
+    structural=patch_structural_kind(domain,path)
+    if structural is not None:return structural
     if not isinstance(path,list):invalid()
     if len(path)==1 and (path[0] in ("alias","description") or domain=="script" and path[0]=="icon"):return "metadata"
     if len(path)==1 and path[0] in ("mode","max","max_exceeded"):return "execution_setting"
     if not 3<=len(path)<=14 or type(path[1]) is not int or not 0<=path[1]<=999:invalid()
     if domain=="automation" and path[0] in ("trigger","triggers") and len(path)==3:
         if path[2] in ("alias","enabled"):return "step_"+path[2]
+        if path[2]=="value_template":return "predicate"
         if path[2]=="at":return "time"
         if path[2]=="for":return "trigger_duration"
         if path[2] in ("hours","minutes","seconds"):return "time_pattern"
@@ -517,7 +532,7 @@ def patch_path(domain,path):
     def condition_kind(start,budget):
         hops=path[start:-1]
         if len(hops)%2 or len(hops)>budget*2 or any(hops[i]!="conditions" or type(hops[i+1]) is not int or not 0<=hops[i+1]<=29 for i in range(0,len(hops),2)):invalid()
-        kinds={"above":"condition_threshold","below":"condition_threshold","before":"condition_time","after":"condition_time","weekday":"condition_weekday","for":"condition_duration","state":"condition_state","alias":"step_alias","enabled":"step_enabled"}
+        kinds={"value_template":"predicate","above":"condition_threshold","below":"condition_threshold","before":"condition_time","after":"condition_time","weekday":"condition_weekday","for":"condition_duration","state":"condition_state","alias":"step_alias","enabled":"step_enabled"}
         if not isinstance(path[-1],str) or path[-1] not in kinds:invalid()
         return kinds[path[-1]]
     if domain=="automation" and path[0] in ("condition","conditions"):return condition_kind(2,3)
@@ -547,12 +562,26 @@ def patch_path(domain,path):
         else:invalid()
         hops+=1
         if hops>3:invalid()
-    if path[-1] not in ("delay","timeout","alias","enabled","continue_on_error","continue_on_timeout"):return condition_kind(i,3-hops)
-    return {"alias":"step_alias","enabled":"step_enabled","continue_on_error":"action_continue_on_error","continue_on_timeout":"action_continue_on_timeout"}.get(path[-1],path[-1])
+    if path[-1] not in ("delay","timeout","wait_template","alias","enabled","continue_on_error","continue_on_timeout"):return condition_kind(i,3-hops)
+    return {"wait_template":"predicate","alias":"step_alias","enabled":"step_enabled","continue_on_error":"action_continue_on_error","continue_on_timeout":"action_continue_on_timeout"}.get(path[-1],path[-1])
 
 def patch_value(domain,path,value):
     kind=patch_path(domain,path)
-    if kind=="step_alias":
+    if kind.startswith("structural_"):
+        try:size=len(json.dumps(value,ensure_ascii=True,separators=(",",":"),allow_nan=False))
+        except (ValueError,TypeError,RecursionError):invalid()
+        if size>800:invalid()
+        if kind=="structural_trigger":clause(value,"trigger")
+        elif kind=="structural_condition":clause(value,"condition")
+        elif kind=="structural_action":bounded_actions([value])
+        elif kind=="structural_conditions":array(value,lambda x:clause(x,"condition"),0 if len(path)==2 else 1)
+        elif kind=="structural_actions":
+            if value==[] and path[-2] in ("default","else"):return
+            bounded_actions(value)
+        else:invalid()
+    elif kind=="predicate":
+        if not predicate(value):invalid()
+    elif kind=="step_alias":
         if not isinstance(value,str) or not text(value) or any(t in value for t in ("{{","{%","{#")):invalid()
     elif kind in ("step_enabled","action_continue_on_error","action_continue_on_timeout"):
         if type(value) is not bool:invalid()
@@ -608,6 +637,7 @@ def patch_request(op):
     for edit in edits:
         keys(edit,("path","value"),("path","value"))
         patch_value(domain,edit["path"],edit["value"])
+        if patch_path(domain,edit["path"]).startswith("structural_") and len(edits)!=1:invalid()
         identity=tuple(edit["path"])
         if identity in seen:invalid()
         seen.add(identity)
@@ -620,7 +650,7 @@ def patch_parse(op):
 def patch_digest(domain,key,raw):
     if not isinstance(raw,dict) or "use_blueprint" in raw:invalid()
     if domain=="automation":
-        if raw.get("id")!=key or ("trigger" in raw)==("triggers" in raw) or ("action" in raw)==("actions" in raw):invalid()
+        if raw.get("id")!=key or ("trigger" in raw)==("triggers" in raw) or ("action" in raw)==("actions" in raw) or ("condition" in raw and "conditions" in raw):invalid()
     elif "id" in raw or "sequence" not in raw:invalid()
     try:encoded=json.dumps(raw,ensure_ascii=True,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
     except (ValueError,TypeError,RecursionError):invalid()
@@ -630,6 +660,22 @@ def patch_digest(domain,key,raw):
 
 def patch_node(domain,raw,path):
     kind=patch_path(domain,path)
+    if kind.startswith("structural_"):
+        prefix=path[:-1]
+        if len(prefix)>=2:
+            root=raw.get(prefix[0])
+            if not isinstance(root,list) or type(prefix[1]) is not int or prefix[1]>=len(root):invalid()
+            top=root[prefix[1]]
+            if prefix[0] in ("trigger","triggers"):clause(top,"trigger")
+            elif prefix[0] in ("condition","conditions"):clause(top,"condition")
+            else:bounded_actions([top])
+        current=raw
+        for step in prefix:
+            if isinstance(current,dict) and isinstance(step,str) and step in current:current=current[step]
+            elif isinstance(current,list) and type(step) is int and 0<=step<len(current):current=current[step]
+            else:invalid()
+        patch_value(domain,path,current)
+        return {path[-1]:current}
     if kind in ("metadata","execution_setting"):
         if path[0] not in raw:invalid()
         if kind=="execution_setting":
@@ -675,6 +721,13 @@ def patch_node(domain,raw,path):
         if name in ("trigger","triggers"):clause(node,"trigger")
         elif name in ("condition","conditions"):clause(node,"condition")
         else:action(node)
+    if kind=="predicate":
+        if path[-1]=="wait_template":
+            action(node)
+            if "wait_template" not in node:invalid()
+        elif name in ("trigger","triggers"):
+            if node.get("trigger",node.get("platform"))!="template":invalid()
+        elif node.get("condition")!="template":invalid()
     if kind=="condition_threshold" and node.get("condition")!="numeric_state" or kind in ("condition_time","condition_weekday") and node.get("condition")!="time" or kind in ("condition_duration","condition_state") and node.get("condition")!="state":invalid()
     return node
 
@@ -704,10 +757,11 @@ def patch_candidates_page(domain,raw,offset=0,limit=40):
     def walk(node,path,depth):
         nonlocal scan_limited
         if not visit() or not isinstance(node,dict):return
-        for field in ("delay","timeout","alias","enabled","continue_on_error","continue_on_timeout"):
+        add(path+["entry"])
+        for field in ("delay","timeout","wait_template","alias","enabled","continue_on_error","continue_on_timeout"):
             if field in node:add(path+[field])
         if "condition" in node:
-            for leaf in ("above","below","before","after","weekday","for","state"):
+            for leaf in ("above","below","before","after","weekday","for","state","value_template"):
                 if leaf in node:add(path+[leaf])
         repeat=node.get("repeat")
         if isinstance(repeat,dict) and "count" in repeat:add(path+["repeat","count"])
@@ -721,14 +775,17 @@ def patch_candidates_page(domain,raw,offset=0,limit=40):
         for field in ("if","conditions"):
             children=node.get(field)
             if isinstance(children,list):
+                add(path+[field,"entries"])
                 for i,child in enumerate(children[:30]):conditions(child,path+[field,i],depth+1)
                 if len(children)>30:scan_limited=True
         for field in ("default","then","else","parallel","sequence"):
             children=node.get(field)
             if isinstance(children,list):
+                add(path+[field,"entries"])
                 for i,child in enumerate(children[:30]):walk(child,path+[field,i],depth+1)
                 if len(children)>30:scan_limited=True
         if isinstance(repeat,dict) and isinstance(repeat.get("sequence"),list):
+            add(path+["repeat","sequence","entries"])
             for i,child in enumerate(repeat["sequence"][:30]):walk(child,path+["repeat","sequence",i],depth+1)
             if len(repeat["sequence"])>30:scan_limited=True
         branches=node.get("choose")
@@ -737,8 +794,10 @@ def patch_candidates_page(domain,raw,offset=0,limit=40):
                 if not isinstance(branch,dict) or not isinstance(branch.get("sequence"),list):continue
                 guards=branch.get("conditions")
                 if isinstance(guards,list):
+                    add(path+["choose",i,"conditions","entries"])
                     for j,child in enumerate(guards[:30]):conditions(child,path+["choose",i,"conditions",j],depth+1)
                     if len(guards)>30:scan_limited=True
+                add(path+["choose",i,"sequence","entries"])
                 for j,child in enumerate(branch["sequence"][:30]):
                     walk(child,path+["choose",i,"sequence",j],depth+1)
                 if len(branch["sequence"])>30:scan_limited=True
@@ -748,17 +807,20 @@ def patch_candidates_page(domain,raw,offset=0,limit=40):
     def conditions(node,path,depth):
         nonlocal scan_limited
         if not visit() or not isinstance(node,dict):return
-        for leaf in ("above","below","before","after","weekday","for","alias","enabled","state"):
+        add(path+["entry"])
+        for leaf in ("above","below","before","after","weekday","for","alias","enabled","state","value_template"):
             if leaf in node:add(path+[leaf])
         children=node.get("conditions")
         if isinstance(children,list):
             if depth>=3 and children or len(children)>30:scan_limited=True
             if depth<3:
+                add(path+["conditions","entries"])
                 for i,child in enumerate(children[:30]):conditions(child,path+["conditions",i],depth+1)
     roots=("action","actions","trigger","triggers","condition","conditions") if domain=="automation" else ("sequence",)
     for field in roots:
         rows=raw.get(field)
         if not isinstance(rows,list):continue
+        if field not in ("trigger","triggers"):add([field,"entries"])
         for i,node in enumerate(rows):
             if more:break
             if visited>=200 or i>999:
@@ -766,7 +828,8 @@ def patch_candidates_page(domain,raw,offset=0,limit=40):
             if field in ("trigger","triggers"):
                 if not visit():break
                 if isinstance(node,dict):
-                    for leaf in ("at","for","hours","minutes","seconds","above","below","alias","enabled","from","to","not_from","not_to"):
+                    add([field,i,"entry"])
+                    for leaf in ("at","for","hours","minutes","seconds","above","below","alias","enabled","from","to","not_from","not_to","value_template"):
                         if leaf in node:add([field,i,leaf])
             elif field in ("condition","conditions"):conditions(node,[field,i],0)
             else:walk(node,[field,i],0)
@@ -787,14 +850,17 @@ def patch_prior_and_desired(op,raw):
         path=edit["path"]
         node=patch_node(domain,raw,path);old=node[path[-1]]
         patch_value(domain,path,old)
+        kind=patch_path(domain,path)
+        if kind=="structural_trigger" and (("id" in old)!=("id" in edit["value"]) or old.get("id")!=edit["value"].get("id")):invalid()
         values.append({"path":path,"value":copy.deepcopy(old)})
         # Each path has been resolved and validated on the original object.
         # All edits replace existing, non-overlapping leaves. Validate the
         # complete touched clauses/actions on the final copy, not on transient
         # intermediate states (e.g. moving both numeric bounds together).
         changed=wanted
-        for step in path[:-1]:changed=changed[step]
-        changed[path[-1]]=copy.deepcopy(edit["value"])
+        actual=path[:-1] if kind.startswith("structural_") else path
+        for step in actual[:-1]:changed=changed[step]
+        changed[actual[-1]]=copy.deepcopy(edit["value"])
     for edit in request["edits"]:patch_node(domain,wanted,edit["path"])
     after=patch_digest(domain,key,wanted)
     if before==after:raise BridgeError("CONFIG_NO_CHANGE")
