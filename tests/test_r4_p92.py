@@ -70,3 +70,9 @@ class Display92(unittest.TestCase):
         for predicate in ("has_value('sensor.demo','on')","is_state('sensor.demo')","has_value('input_text.demo')","has_value('sensor.demo') or true"):
             value="{{ 'Online' if "+predicate+" else 'Offline' }}"
             with self.assertRaises(BridgeError):p.prior_and_desired(op(raw,path,value),raw)
+
+    def test_p93_duplicate_fallback_and_url_choice(self):
+        raw={"views":[{"type":"masonry","path":"home","subview":False,"cards":[]},{"path":"other","cards":[]},{"path":"other","cards":[]}]}
+        with self.assertRaises(BridgeError):p.prior_and_desired(op(raw,["views",0,"subview"],True),raw)
+        self.assertFalse(p.choice_template("primary","{{ 'https://example.invalid' if has_value('sensor.demo') else 'Offline' }}"))
+        self.assertTrue(p.choice_template("primary","{{ 'Online' if has_value('sensor.demo') else 'Offline' }}"))
