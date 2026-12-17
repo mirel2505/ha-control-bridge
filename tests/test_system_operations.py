@@ -31,16 +31,16 @@ class SystemTests(unittest.TestCase):
         with self.assertRaisesRegex(BridgeError,"INVALID_CONFIGURATION"):s.dispatch({"action":"restart_core"},ID,send=send,prior="valid")
         send.assert_called_once_with("config/core/check_config",{})
     def test_backup_inventory_required(self):
-        send=Mock(return_value={"service_response":{"backup":"demo"}})
+        send=Mock(side_effect=lambda path,*a,**kw:{"result":"valid"} if path=="config/core/check_config" else {"service_response":{"backup":"demo"}})
         ws=Mock(return_value={"backups":[{"backup_id":"demo","name":"HA Control "+ID,"date":"2026-01-01T12:00:00Z","agents":{"private":{"size":100}},"failed_agent_ids":[],"password":"synthetic"}]})
-        stage,obs=s.dispatch({"action":"backup_full"},ID,ws,send,NOW)
+        stage,obs=s.dispatch({"action":"backup_full"},ID,ws,send,NOW,prior="valid")
         self.assertEqual(stage,"done")
         self.assertEqual(obs["backup"],"demo")
         self.assertNotIn("password",obs)
         ws.assert_called_once_with("backup/info",{})
         ws.return_value={"backups":[]}
         from unittest.mock import patch
-        with patch("system_operations.time.sleep"),self.assertRaisesRegex(BridgeError,"BACKUP_UNVERIFIED"):s.dispatch({"action":"backup_full"},ID,ws,send,NOW)
+        with patch("system_operations.time.sleep"),self.assertRaisesRegex(BridgeError,"BACKUP_UNVERIFIED"):s.dispatch({"action":"backup_full"},ID,ws,send,NOW,prior="valid")
     def test_restore_guard_and_projection(self):
         args={"action":"restore_full","target":"old","recovery_backup":"new"}
         def ws(cmd,p):
@@ -252,12 +252,14 @@ class ReconciliationTests(unittest.TestCase):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as d:
             j=Journal(d);j.begin(ID,{"action":"backup_full"},"valid",int(NOW.timestamp())+120)
-            send=Mock(return_value={"service_response":{"backup":"demo"}})
+            send=Mock(side_effect=[{"result":"valid"},{"service_response":{"backup":"demo"}}])
             with patch("system_operations.time.sleep"),self.assertRaises(BridgeError):
-                s.dispatch({"action":"backup_full"},ID,Mock(side_effect=BridgeError("ADMIN_READ_FAILED")),send,NOW,receipt=lambda v:j.record_receipt(ID,v))
+                s.dispatch({"action":"backup_full"},ID,Mock(side_effect=BridgeError("ADMIN_READ_FAILED")),send,NOW,receipt=lambda v:j.record_receipt(ID,v),prior="valid")
             j.finish(ID,"uncertain",None)
             reopened=Journal(d);self.assertEqual(reopened.receipt(ID),{"accepted":True,"backup":"demo"})
-            send.assert_called_once()
+            self.assertEqual(send.call_count,2)
+            self.assertEqual(send.call_args_list[0].args[0],"config/core/check_config")
+            self.assertEqual(send.call_args_list[1].args[0],"services/hassio/backup_full?return_response")
             obs=s.reconcile(reopened.status(ID),reopened.receipt(ID),Mock(return_value={"backups":[self.row()]}),NOW)
             reopened.reconcile(ID,obs);self.assertEqual(reopened.status(ID)["stage"],"done")
             with self.assertRaisesRegex(BridgeError,"PLAN_CONSUMED"):reopened.begin(ID,{"action":"backup_full"},"valid",int(NOW.timestamp())+120)
