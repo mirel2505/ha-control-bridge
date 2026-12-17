@@ -9,7 +9,7 @@ from lifecycle_operations import name, entry_id, pairs, digest
 from group_operations import FLOW, entity, entries, entities, member_digest, NUMERIC_DOMAINS
 
 ACTION="template_create"
-FORMULAS=("sum","difference","mean")
+FORMULAS=("sum","difference","mean","min","max","range","median","product","ratio","percent","weighted_sum","weighted_mean")
 FORMULA_LIMIT=1000000000000
 SOURCE_DOMAINS=("binary_sensor","switch","light","input_boolean")
 SOURCE_STATES={**{domain:("on","off") for domain in (*SOURCE_DOMAINS,"fan")},
@@ -23,12 +23,20 @@ def fail(code="INVALID_CONFIGURATION"):raise BridgeError(code)
 def config(op):
     try:v=json.loads(op["configuration"],object_pairs_hook=pairs)
     except (ValueError,TypeError,RecursionError):fail()
-    if op["target"]=="sensor" and isinstance(v,dict) and set(v)=={"name","sources","formula","unit"}:
+    if op["target"]=="sensor" and isinstance(v,dict) and {"name","sources","formula","unit"}<=set(v):
+        ratio=v["formula"] in ("ratio","percent")
+        weighted=v["formula"] in ("weighted_sum","weighted_mean")
+        fields={"name","sources","formula","unit"}|({"source_unit"} if ratio else {"weights"} if weighted else set())
+        if set(v)!=fields:fail()
         sources=v["sources"]
         if not name(v["name"]) or v["formula"] not in FORMULAS or not numeric.valid_unit(v["unit"]) or not isinstance(sources,list) or not 2<=len(sources)<=6:
             fail()
-        if any(not entity(s) or s.split(".",1)[0] not in NUMERIC_DOMAINS for s in sources) or len(set(sources))!=len(sources) or v["formula"]=="difference" and len(sources)!=2:
+        if any(not entity(s) or s.split(".",1)[0] not in NUMERIC_DOMAINS for s in sources) or len(set(sources))!=len(sources) or v["formula"] in ("difference","ratio","percent") and len(sources)!=2:
             fail()
+        if ratio and (not numeric.valid_unit(v["source_unit"]) or v["unit"]!=("%" if v["formula"]=="percent" else None)) or v["formula"]=="product" and v["unit"] is not None:fail()
+        if weighted:
+            weights=v["weights"]
+            if not isinstance(weights,list) or len(weights)!=len(sources) or any(type(w) not in (int,float) or not 0.0001<=abs(w)<=1000 or round(w,4)!=w or v["formula"]=="weighted_mean" and w<=0 for w in weights):fail()
         return v
     keys={"name","source","unit"} if op["target"]=="sensor" else {"name","source","state"}
     if not isinstance(v,dict) or set(v)!=keys or not name(v["name"]) or not entity(v["source"]):fail()
@@ -44,17 +52,54 @@ def parse(op):
 def source_ids(desired):
     return desired["sources"] if "sources" in desired else [desired["source"]]
 
+def formula_source_unit(desired):
+    return desired.get("source_unit",desired["unit"])
+
+def formula_expected(desired,values):
+    mode=desired["formula"]
+    if mode in ("ratio","percent"):
+        if values[1]==0:fail("NUMERIC_STATE_UNVERIFIED")
+        return values[0]/values[1]*(100 if mode=="percent" else 1)
+    if mode in ("weighted_sum","weighted_mean"):
+        n=math.fsum(v*w for v,w in zip(values,desired["weights"]))
+        return n/math.fsum(desired["weights"]) if mode=="weighted_mean" else n
+    return numeric.expected(mode,values)
+
+def formula_verify(desired,result,read):
+    a=numeric.snapshot(source_ids(desired),read)
+    observed=numeric.snapshot([result],read)
+    b=numeric.snapshot(source_ids(desired),read)
+    if a!=b or a[0]!=formula_source_unit(desired) or observed[0]!=desired["unit"]:fail("WRITE_UNVERIFIED")
+    expected=formula_expected(desired,a[1])
+    if not math.isfinite(expected) or abs(expected)>FORMULA_LIMIT or not math.isclose(observed[1][0],expected,rel_tol=1e-9,abs_tol=1e-6):fail("WRITE_UNVERIFIED")
+
 def formula_expression(desired):
     """Compile only the validated bounded arithmetic grammar, never supplied code."""
     sources=desired["sources"]
     variables=["v"+str(i) for i in range(len(sources))]
     prefix="".join("{%- set "+v+" = states('"+s+"') | float(none) -%}" for v,s in zip(variables,sources))
-    unit=desired["unit"]
+    unit=formula_source_unit(desired)
     unit_literal="none" if unit is None else "'"+unit+"'"
     guard=" and ".join("is_number("+v+") and ("+v+" | abs) <= "+str(FORMULA_LIMIT)
         +" and state_attr('"+s+"', 'unit_of_measurement') == "+unit_literal for v,s in zip(variables,sources))
     expr=(" - " if desired["formula"]=="difference" else " + ").join(variables)
-    if desired["formula"]=="mean":expr="("+expr+") / "+str(len(variables))
+    mode=desired["formula"]
+    items="["+ ", ".join(variables)+"]"
+    if mode=="mean":expr="("+expr+") / "+str(len(variables))
+    elif mode in ("min","max"):expr=items+" | "+mode
+    elif mode=="range":expr="("+items+" | max) - ("+items+" | min)"
+    elif mode=="median":
+        sorted_items="("+items+" | sort)"
+        mid=len(variables)//2
+        expr=sorted_items+"["+str(mid)+"]" if len(variables)%2 else "("+sorted_items+"["+str(mid-1)+"] + "+sorted_items+"["+str(mid)+"]) / 2"
+    elif mode=="product":expr=" * ".join(variables)
+    elif mode in ("ratio","percent"):
+        guard+=" and v1 != 0"
+        expr="(v0 / v1)"+(" * 100" if mode=="percent" else "")
+    elif mode in ("weighted_sum","weighted_mean"):
+        weights=[format(w,".4f") for w in desired["weights"]]
+        expr=" + ".join(v+" * ("+w+")" for v,w in zip(variables,weights))
+        if mode=="weighted_mean":expr="("+expr+") / ("+" + ".join(weights)+")"
     return (prefix+"{%- if "+guard+" -%}{%- set result = "+expr+" -%}"
             "{{ result if is_number(result) and (result | abs) <= "+str(FORMULA_LIMIT)+" else none }}"
             "{%- else -%}{{ none }}{%- endif -%}")
@@ -73,9 +118,9 @@ def inspect(op,ws,read=None):
     if op["target"]=="sensor":
         if read is None:fail("NUMERIC_STATE_UNVERIFIED")
         unit,values=numeric.snapshot(source_ids(desired),read)
-        if unit!=desired["unit"]:fail("NUMERIC_UNIT_MISMATCH")
+        if unit!=formula_source_unit(desired):fail("NUMERIC_UNIT_MISMATCH")
         if "formula" in desired:
-            result_value=numeric.expected(desired["formula"],values)
+            result_value=formula_expected(desired,values)
             if not math.isfinite(result_value) or abs(result_value)>FORMULA_LIMIT:fail("NUMERIC_STATE_UNVERIFIED")
     else:
         domain=desired["source"].split(".",1)[0]
@@ -96,9 +141,10 @@ def verify(op,prior,receipt,ws,read):
     if len(matches)!=1:fail("WRITE_UNVERIFIED")
     e=matches[0]
     if op["target"]=="sensor":
-        numeric.verify(source_ids(desired),e,read,desired.get("formula","mean"),desired["unit"])
         if "formula" in desired:
-            return {"entry_id":id,"entity_id":e,"name":desired["name"],"sources":desired["sources"],"formula":desired["formula"],"unit":desired["unit"],"numeric_observation_verified":True}
+            formula_verify(desired,e,read)
+            return {"entry_id":id,"entity_id":e,"name":desired["name"],"sources":desired["sources"],"formula":desired["formula"],"unit":desired["unit"],"numeric_observation_verified":True,**{k:desired[k] for k in ("source_unit","weights") if k in desired}}
+        numeric.verify(source_ids(desired),e,read,"mean",desired["unit"])
         return {"entry_id":id,"entity_id":e,"name":desired["name"],"source":desired["source"],"unit":desired["unit"],"numeric_observation_verified":True}
     allowed=SOURCE_STATES[desired["source"].split(".",1)[0]]
     before=predicate_state(desired["source"],allowed,read)
