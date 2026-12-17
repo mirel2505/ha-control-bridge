@@ -97,11 +97,12 @@ def requires_existing(path):
 def title_template_path(path):
     return len(path)>=5 and path[-1] in ("title","subtitle") and (path[-3] in ("cards","badges") or path[-2] in ("card","popup")) and parent_path_valid(path[:-1])
 
-CHOICE_FIELDS={"icon","color","icon_color","badge_icon","badge_color","badge_text"}
+CHOICE_FIELDS={"icon","color","icon_color","badge_icon","badge_color","badge_text","primary","secondary","title","subtitle"}
 
 def choice_kind(kind,field):
-    if kind=="custom:mushroom-template-card":return field in ("icon","color","badge_icon","badge_color","badge_text")
-    return kind=="custom:mushroom-legacy-template-card" and field in ("icon","icon_color","badge_icon","badge_color")
+    if kind=="custom:mushroom-template-card":return field in ("icon","color","badge_icon","badge_color","badge_text","primary","secondary")
+    if kind=="custom:mushroom-legacy-template-card":return field in ("icon","icon_color","badge_icon","badge_color","primary","secondary")
+    return kind=="custom:mushroom-title-card" and field in ("title","subtitle")
 
 def choice_path(path):
     return len(path)>=5 and path[-1] in CHOICE_FIELDS and (path[-3] in ("cards","badges") or path[-2] in ("card","popup")) and parent_path_valid(path[:-1])
@@ -109,7 +110,7 @@ def choice_path(path):
 def choice_template(field,value):
     if not isinstance(value,str) or len(value)>180 or "\n" in value or "\r" in value or field not in CHOICE_FIELDS:return False
     m=re.fullmatch(r"\{\{ *'([^'{}]{1,80})' +if +is_state\( *'([a-z][a-z0-9_]*\.[a-z0-9_]{1,120})' *, *'([A-Za-z0-9_.-]{1,50})' *\) +else +'([^'{}]{1,80})' *\}\}",value)
-    return bool(m and entity(m[2]) and not SECRET.search(m[3]) and all(value_valid(field,x) for x in (m[1],m[4])))
+    return bool(m and entity(m[2]) and not SECRET.search(m[3]) and all(card_plain(x) if field in ("primary","secondary","title","subtitle") else value_valid(field,x) for x in (m[1],m[4])))
 
 def patch_value(path,value):
     if choice_path(path) and choice_template(path[-1],value):return True
@@ -356,7 +357,7 @@ def card_valid(card,depth=0):
     elif kind=="heading":
         if not card_plain(card.get("heading")):return False
     elif kind=="custom:mushroom-title-card":
-        if not (card_plain(card.get("title")) or template(card.get("title"))):return False
+        if not (card_plain(card.get("title")) or template(card.get("title")) or choice_template("title",card.get("title"))):return False
     elif kind in TEMPLATE_CARDS:
         if "primary" not in card:return False
     elif "entity" not in card:return False
