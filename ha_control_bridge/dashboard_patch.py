@@ -123,7 +123,7 @@ def choice_path(path):
 def choice_template(field,value):
     if not isinstance(value,str) or len(value)>180 or "\n" in value or "\r" in value or field not in CHOICE_FIELDS:return False
     m=re.fullmatch(r"\{\{ *'([^'{}]{1,80})' +if +(not +)?(is_state|has_value)\( *'([a-z][a-z0-9_]*\.[a-z0-9_]{1,120})' *(?:, *'([A-Za-z0-9_.-]{1,50})' *)?\) +else +'([^'{}]{1,80})' *\}\}",value)
-    return bool(m and entity(m[4]) and (m[5] is not None and not SECRET.search(m[5]) if m[3]=="is_state" else m[5] is None) and all(card_plain(x) if field in ("primary","secondary","title","subtitle") else value_valid(field,x) for x in (m[1],m[6])))
+    return bool(m and entity(m[4]) and (m[5] is not None and not SECRET.search(m[5]) if m[3]=="is_state" else m[5] is None) and all((card_plain(x) and "://" not in x) if field in ("primary","secondary","title","subtitle") else value_valid(field,x) for x in (m[1],m[6])))
 
 def patch_value(path,value):
     if view_option_path(path):return view_option_value(value)
@@ -786,7 +786,7 @@ def view_option_node(raw,path):
     if any(k in view and not view_option_value(view[k]) for k in ("subview","show_icon_and_title")):fail("DASHBOARD_FIELD_UNSUPPORTED")
     if view.get("subview") is True:
         if any(k in view for k in ("icon","show_icon_and_title")):fail("DASHBOARD_FIELD_UNSUPPORTED")
-        if not any(isinstance(v,dict) and v is not view and v.get("type") in (None,"masonry","panel","sidebar","sections") and view_path(v.get("path")) and v.get("subview",False) is False and v.get("visible",True) is True for v in raw["views"]):fail("DASHBOARD_FIELD_UNSUPPORTED")
+        if not any(isinstance(v,dict) and v is not view and v.get("type") in (None,"masonry","panel","sidebar","sections") and view_path(v.get("path")) and v.get("subview",False) is False and v.get("visible",True) is True and sum(1 for other in raw["views"] if isinstance(other,dict) and other.get("path")==v["path"])==1 for v in raw["views"]):fail("DASHBOARD_FIELD_UNSUPPORTED")
     return view
 
 def node(raw,path):
