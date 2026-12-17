@@ -44,6 +44,8 @@ class CrossContext90(unittest.TestCase):
         raw={"views":[{"type":"sections","path":"home","sections":[{"type":"grid","cards":[item]}]},{"type":"masonry","path":"other","cards":[]}]}
         edit={"path":path,"index":0,"move":{"path":target,"index":0}}
         self.assert_move(raw,edit,item)
+        equivalent={"views":[{"type":"masonry","path":"home","cards":[item]},{"type":"masonry","path":"other","cards":[]}]}
+        self.assert_move(equivalent,{"path":["views",0,"cards"],"index":0,"move":{"path":["views",1,"cards"],"index":0}},item)
         bad=copy.deepcopy(raw);bad["views"][1]["path"]="home"
         with self.assertRaises(BridgeError):p.prior_and_desired(op(bad,edit),bad)
         bad=copy.deepcopy(raw);bad["views"][0]["sections"][0]["cards"][0]["grid_options"]={"columns":2}
