@@ -784,7 +784,9 @@ def view_option_node(raw,path):
     if sum(1 for v in raw.get("views",[]) if isinstance(v,dict) and v.get("path")==view["path"])!=1:fail("DASHBOARD_FIELD_UNSUPPORTED")
     if path[-1] not in view or not view_option_value(view[path[-1]]):fail("DASHBOARD_FIELD_UNSUPPORTED")
     if any(k in view and not view_option_value(view[k]) for k in ("subview","show_icon_and_title")):fail("DASHBOARD_FIELD_UNSUPPORTED")
-    if view.get("subview") is True and any(k in view for k in ("icon","show_icon_and_title")):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    if view.get("subview") is True:
+        if any(k in view for k in ("icon","show_icon_and_title")):fail("DASHBOARD_FIELD_UNSUPPORTED")
+        if not any(isinstance(v,dict) and v is not view and v.get("type") in (None,"masonry","panel","sidebar","sections") and view_path(v.get("path")) and v.get("subview",False) is False and v.get("visible",True) is True for v in raw["views"]):fail("DASHBOARD_FIELD_UNSUPPORTED")
     return view
 
 def node(raw,path):
