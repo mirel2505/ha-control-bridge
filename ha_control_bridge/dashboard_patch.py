@@ -28,14 +28,31 @@ FIELDS={"title","name","heading","icon","entity","primary","secondary","subtitle
 MUSHROOM={"custom:mushroom-template-card","custom:mushroom-legacy-template-card","custom:mushroom-entity-card","custom:mushroom-light-card","custom:mushroom-climate-card","custom:mushroom-number-card","custom:mushroom-fan-card","custom:mushroom-cover-card","custom:mushroom-select-card"}
 TEMPLATE_CARDS={"custom:mushroom-template-card","custom:mushroom-legacy-template-card"}
 ENTITY=re.compile(r"[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}\Z")
-TEMPLATE=re.compile(r"\{\{\s*(states|state_attr|has_value|is_state)\(\s*'([a-z][a-z0-9_]*\.[a-z0-9_]{1,120})'\s*(?:,\s*'([A-Za-z0-9_.-]{1,50})'\s*)?\)\s*((?:\|\s*(?:float|int|round|default)\(\s*-?\d{1,5}(?:\.\d{1,4})?\s*\)\s*){0,3})\}\}\Z")
+TEMPLATE=re.compile(r"\{\{\s*(states|state_attr|has_value|is_state)\(\s*'([a-z][a-z0-9_]*\.[a-z0-9_]{1,120})'\s*(?:,\s*'([A-Za-z0-9_.-]{1,50})'\s*)?\)\s*((?:\|\s*(?:float|int|round|default)\(\s*-?[0-9]{1,5}(?:\.[0-9]{1,4})?\s*\)\s*){0,3})\}\}\Z")
 MASKED={"text","input_text","conversation","event","notify","camera","image"}
 def fail(code="INVALID_CONFIGURATION"):raise BridgeError(code)
 def entity(v):return isinstance(v,str) and ENTITY.fullmatch(v) is not None and not SECRET.search(v) and v.split(".")[0] not in MASKED
 def text(v):return isinstance(v,str) and 0<len(v)<=120 and safe_text(v)!=REDACTED
+def quote_form(v):
+    normalized=[]
+    i=0
+    while i<len(v):
+        quote=v[i]
+        if quote not in ("'",'"'):
+            normalized.append(quote)
+            i+=1
+            continue
+        end=v.find(quote,i+1)
+        if end<0:return ""
+        content=v[i+1:end]
+        if any(c in content for c in ("'",'"',"\\","{","}","\r","\n")):return ""
+        normalized.append("'"+content+"'")
+        i=end+1
+    return "".join(normalized)
+
 def template_expression(v):
     if not isinstance(v,str) or len(v)>180:return False
-    m=TEMPLATE.fullmatch(v)
+    m=TEMPLATE.fullmatch(quote_form(v))
     if not m or not entity(m[2]):return False
     fn,arg=m[1],m[3]
     if fn=="state_attr":return arg in ATTR_KEYS and not SECRET.search(arg)
@@ -133,10 +150,28 @@ def choice_kind(kind,field):
 def choice_path(path):
     return len(path)>=5 and path[-1] in CHOICE_FIELDS and (path[-3] in ("cards","badges") or path[-2] in ("card","popup")) and parent_path_valid(path[:-1])
 
+def numeric_template_expression(v):
+    return template_expression(v) and re.fullmatch(r"\{\{\s*(?:states\(\s*'[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}'\s*\)|state_attr\(\s*'[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}'\s*,\s*'(?:temperature|current_temperature|humidity|brightness|percentage|current_position|current|voltage|power|energy)'\s*\))\s*\|\s*(?:float|int)\(\s*-?[0-9]{1,5}(?:\.[0-9]{1,4})?\s*\)\s*(?:\|\s*round\(\s*[0-4]\s*\)\s*)?\}\}",quote_form(v)) is not None
+
 def choice_template(field,value):
     if not isinstance(value,str) or len(value)>180 or "\n" in value or "\r" in value or field not in CHOICE_FIELDS:return False
-    m=re.fullmatch(r"\{\{ *'([^'{}]{1,80})' +if +(not +)?(is_state|has_value)\( *'([a-z][a-z0-9_]*\.[a-z0-9_]{1,120})' *(?:, *'([A-Za-z0-9_.-]{1,50})' *)?\) +else +'([^'{}]{1,80})' *\}\}",value)
-    return bool(m and entity(m[4]) and (m[5] is not None and not SECRET.search(m[5]) if m[3]=="is_state" else m[5] is None) and all((card_plain(x) and "://" not in x) if field in ("primary","secondary","title","subtitle") else value_valid(field,x) for x in (m[1],m[6])))
+    source=quote_form(value)
+    def branches(values):
+        return all((card_plain(x) and "://" not in x) if field in ("primary","secondary","title","subtitle") else value_valid(field,x) for x in values)
+    comparison=re.fullmatch(r"\{\{ *'([^'{}]{1,80})' +if +states\( *'([a-z][a-z0-9_]*\.[a-z0-9_]{1,120})' *\) *(?:==|!=) *'([A-Za-z0-9_.-]{1,50})' +else +'([^'{}]{1,80})' *\}\}",source)
+    if comparison:return entity(comparison[2]) and not SECRET.search(comparison[3]) and branches((comparison[1],comparison[4]))
+    numeric=re.fullmatch(r"\{\{ *'([^'{}]{1,80})' +if +(.+?) +else +'([^'{}]{1,80})' *\}\}",source)
+    if numeric:
+        comparison=re.fullmatch(r"(.+?) *(>=|<=|==|!=|>|<) *(-?[0-9]{1,5}(?:\.[0-9]{1,4})?)",numeric[2])
+        if comparison:
+            left=comparison[1].strip()
+            operand=left[1:-1] if left.startswith("(") and left.endswith(")") else left
+            if numeric_template_expression("{{ "+operand+" }}"):return branches((numeric[1],numeric[3]))
+    m=re.fullmatch(r"\{\{ *'([^'{}]{1,80})' +if +(not +)?(is_state|has_value)\( *'([a-z][a-z0-9_]*\.[a-z0-9_]{1,120})' *(?:, *'([A-Za-z0-9_.-]{1,50})' *)?\) +else +'([^'{}]{1,80})' *\}\}",source)
+    return bool(m and entity(m[4]) and (m[5] is not None and not SECRET.search(m[5]) if m[3]=="is_state" else m[5] is None) and branches((m[1],m[6])))
+
+def text_template_path(path):
+    return choice_path(path) and path[-1] in ("primary","secondary","title","subtitle")
 
 def patch_value(path,value):
     if view_option_path(path):return view_option_value(value)
@@ -261,7 +296,7 @@ def markdown_content(v):
         if not template(body) or re.search(r"\bwww\.",body,re.I):return False
         for m in re.finditer(r"\{\{[^{}]*\}\}",body):
             count+=1
-            if count>3 or not re.fullmatch(r"\{\{\s*states\(\s*'[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}'\s*\)\s*\|\s*(?:float|int)\(\s*-?[0-9]{1,5}(?:\.[0-9]{1,4})?\s*\)\s*(?:\|\s*round\(\s*[0-4]\s*\)\s*)?\}\}",m[0]):return False
+            if count>3 or not numeric_template_expression(m[0]):return False
     return count>0
 
 def display_value(field,v):
@@ -316,7 +351,7 @@ def value_valid(field,v):
     if field=="card_mod":return safe_card_mod(v)
     if field=="tap_action":return safe_tap(v)
     if field in ("title","name","heading"):return text(v)
-    if field in ("primary","secondary"):return text(v) or template(v)
+    if field in ("primary","secondary"):return card_plain(v) or template(v)
     if field=="icon":return isinstance(v,str) and re.fullmatch(r"mdi:[a-z0-9-]{1,80}",v) is not None
     if field=="entity":return entity(v)
     if field=="icon_color":return isinstance(v,str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,39}",v) is not None and not SECRET.search(v)
@@ -692,7 +727,7 @@ def patch_request(op):
         path=path_valid(edit["path"])
         if (popup_root_path(path) or container_type_path(path) or layout_path(path) or view_option_path(path)) and len(v["edits"])!=1:fail()
         nested=nested_path(path) is not None
-        if (choice_path(path) and choice_template(path[-1],edit.get("value")) or title_template_path(path) and template(edit.get("value")) or requires_existing(path) or "card" in path or path[-1] in DISPLAY_FIELDS or path[-1] in ("subtitle","alignment") or visual_field(path[-1])) and "expected_sha256" not in v:fail()
+        if (choice_path(path) and choice_template(path[-1],edit.get("value")) or text_template_path(path) and template(edit.get("value")) or requires_existing(path) or "card" in path or path[-1] in DISPLAY_FIELDS or path[-1] in ("subtitle","alignment") or visual_field(path[-1])) and "expected_sha256" not in v:fail()
         k=tuple(path)
         if any(k[:len(old)]==old or old[:len(k)]==k for old in seen):fail()
         if "remove" in edit:
@@ -1077,8 +1112,8 @@ def prior_and_desired(op,raw):
         present=field in original
         if choice_path(path) and (choice_template(field,original.get(field)) or choice_template(field,edit.get("value"))):
             if not choice_kind(original.get("type"),field) or not present or "expected_sha256" not in request or "remove" in edit:fail("DASHBOARD_FIELD_UNSUPPORTED")
-        if title_template_path(path) and (template(original.get(field)) or template(edit.get("value"))):
-            if original.get("type")!="custom:mushroom-title-card" or not present or "expected_sha256" not in request or "remove" in edit:fail("DASHBOARD_FIELD_UNSUPPORTED")
+        if text_template_path(path) and (template(original.get(field)) or template(edit.get("value"))):
+            if (original.get("type") not in TEMPLATE_CARDS if field in ("primary","secondary") else original.get("type")!="custom:mushroom-title-card") or not present or "expected_sha256" not in request or "remove" in edit:fail("DASHBOARD_FIELD_UNSUPPORTED")
         if requires_existing(path) and not present or present and not patch_value(path,original[field]):fail("DASHBOARD_FIELD_UNSUPPORTED")
         if not grid_leaf_path(path) and (nested or field not in FIELDS) and present and "value" in edit and type(original[field]) is not type(edit["value"]):fail("DASHBOARD_FIELD_UNSUPPORTED")
         prior["values"].append({"path":path,"present":present,**({"value":original[field]} if present else {})})

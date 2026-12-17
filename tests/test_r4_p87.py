@@ -5,8 +5,8 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"ha_control_bridge"))
 import dashboard_patch as p
 from bridge import BridgeError
 
-VALID=["{{ states('sensor.temp') | float(0) }}","## Temperatura\nTur {{ states('sensor.temp') | float(0) | round(1) }} °C","- Tur {{ states('sensor.temp') | int(0) }}\n- Retur {{ states('sensor.retur') | float(-1) }}"]
-INVALID=["{{ states('sensor.temp') }}","{{ states('input_text.demo') | float(0) }}","{{ state_attr('sensor.demo','temperature') | float(0) }}","{{ states('sensor.a') | float(0) | round(7) }}","{{ states('sensor.a') | float(0) | safe }}","{% if true %}X{% endif %}","<b>{{ states('sensor.a') | float(0) }}</b>","www.example.invalid {{ states('sensor.a') | float(0) }}","{{ states('sensor.a') | float(0) }}\n{{ states('sensor.b') | float(0) }}\n{{ states('sensor.c') | float(0) }}\n{{ states('sensor.d') | float(0) }}","{{ states('sensor.a') | float(0) }}\n  ","{{ states('sensor.a') | float(١) }}"]
+VALID=["{{ state_attr('sensor.demo','temperature') | float(0) }}","{{ states('sensor.temp') | float(0) }}","## Temperatura\nTur {{ states('sensor.temp') | float(0) | round(1) }} °C","- Tur {{ states('sensor.temp') | int(0) }}\n- Retur {{ states('sensor.retur') | float(-1) }}"]
+INVALID=["{{ states('sensor.temp') }}","{{ states('input_text.demo') | float(0) }}","{{ states('sensor.a') | float(0) | round(7) }}","{{ states('sensor.a') | float(0) | safe }}","{% if true %}X{% endif %}","<b>{{ states('sensor.a') | float(0) }}</b>","www.example.invalid {{ states('sensor.a') | float(0) }}","{{ states('sensor.a') | float(0) }}\n{{ states('sensor.b') | float(0) }}\n{{ states('sensor.c') | float(0) }}\n{{ states('sensor.d') | float(0) }}","{{ states('sensor.a') | float(0) }}\n  ","{{ states('sensor.a') | float(١) }}"]
 
 def popup(content):
     return {"type":"custom:mushroom-template-card","primary":"Demo","tap_action":{"action":"fire-dom-event","browser_mod":{"service":"browser_mod.popup","data":{"title":"Demo","content":content}}}}
