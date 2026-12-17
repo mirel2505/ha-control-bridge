@@ -558,6 +558,40 @@ def cross_native_leaf_move(raw,path,target,source_kind,target_kind,card):
         if before.get("type")!="sections" or after.get("type")!="sections" or popup_context(path):return False
     return True
 
+def cross_native_container_move(raw,path,target,source_kind,target_kind,card):
+    """Validate the existing native subtree without reconstructing any child."""
+    if not isinstance(card,dict) or not isinstance(card.get("type"),str) or card["type"] not in CARD_CONTAINERS:return False
+    contexts=("section","stack:grid","stack:vertical-stack","stack:horizontal-stack","view:masonry","view:sidebar")
+    if source_kind not in contexts or target_kind not in contexts or source_kind==target_kind and path[1]==target[1] or popup_context(path)!=popup_context(target):return False
+    views=raw.get("views")
+    if not isinstance(views,list) or not 0<=path[1]<len(views) or not 0<=target[1]<len(views):return False
+    before,after=views[path[1]],views[target[1]]
+    if any(not isinstance(v,dict) or not view_path(v.get("path")) or v.get("type") not in (None,"sections","masonry","sidebar") for v in (before,after)):return False
+    paths=[v.get("path") for v in views if isinstance(v,dict)]
+    if paths.count(before["path"])!=1 or paths.count(after["path"])!=1:return False
+    budget=[300]
+    def walk(node,depth):
+        budget[0]-=1
+        if budget[0]<0 or depth>8 or not isinstance(node,dict) or not isinstance(node.get("type"),str):return False
+        kind=node["type"]
+        if kind not in CARD_CONTAINERS:
+            if any(k in node for k in ("cards","card","views","sections","badges","view_layout","column_span")):return False
+            return cross_native_leaf_move(raw,path,target,source_kind,target_kind,node) or card_valid(node)
+        allowed={"type","cards","title","grid_options","card_mod"}|({"columns","square"} if kind=="grid" else set())
+        if set(node)-allowed:return False
+        if "title" in node and (not isinstance(node["title"],str) or len(node["title"])>240):return False
+        if "card_mod" in node and not safe_card_mod(node["card_mod"]):return False
+        if "columns" in node and (type(node["columns"]) is not int or not 1<=node["columns"]<=12):return False
+        if "square" in node and type(node["square"]) is not bool:return False
+        if "grid_options" in node:
+            options=node["grid_options"]
+            if not isinstance(options,dict) or not options or set(options)-{"columns","rows"}:return False
+            if any(not (type(v) is int and 1<=v<=12 or v==("full" if k=="columns" else "auto")) for k,v in options.items()):return False
+            if before.get("type")!="sections" or after.get("type")!="sections" or popup_context(path):return False
+        children=node.get("cards")
+        return isinstance(children,list) and 1<=len(children)<=100 and all(walk(child,depth+1) for child in children)
+    return walk(card,0)
+
 def move_prior_desired(raw,wanted,edit):
     path,target=edit["path"],edit["move"]["path"]
     index,position=edit["index"],edit["move"]["index"]
@@ -572,7 +606,7 @@ def move_prior_desired(raw,wanted,edit):
         if not isinstance(card,dict) or card.get("type")!="grid" or not isinstance(card.get("cards"),list) or len(card["cards"])>100:fail("DASHBOARD_FIELD_UNSUPPORTED")
         span=card.get("column_span",1)
         if type(span) is not int or not 1<=span<=min(parent_node(raw,path[:-1]).get("max_columns",4),parent_node(raw,target[:-1]).get("max_columns",4)):fail("DASHBOARD_FIELD_UNSUPPORTED")
-    elif (path[1]!=target[1] or source_kind!=target_kind) and not card_valid(card) and not same_sections_leaf_move(raw,path,target,source_kind,target_kind,card) and not cross_native_leaf_move(raw,path,target,source_kind,target_kind,card):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    elif (path[1]!=target[1] or source_kind!=target_kind) and not card_valid(card) and not same_sections_leaf_move(raw,path,target,source_kind,target_kind,card) and not cross_native_leaf_move(raw,path,target,source_kind,target_kind,card) and not cross_native_container_move(raw,path,target,source_kind,target_kind,card):fail("DASHBOARD_FIELD_UNSUPPORTED")
     result={"path":path,"index":index,"move":edit["move"],"source_count":len(source),"target_count":len(destination),"item_sha256":digest(card)}
     # The target list is resolved before removal, not through a stale index.
     # No aliases/cycles exist in JSON configuration; move_valid excludes a
