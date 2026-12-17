@@ -442,8 +442,11 @@ def validate_structural_parent(raw,path,kind):
 
 HASH=re.compile(r"[a-f0-9]{64}\Z")
 
+def section_move_path(path):
+    return array_path_valid(path) and len(path)==3 and path[0]=="views" and path[2]=="sections"
+
 def move_path(path):
-    return array_path_valid(path) and path[-1]=="cards" and "badges" not in path and all(v!="sections" or i==2 for i,v in enumerate(path))
+    return section_move_path(path) or array_path_valid(path) and path[-1]=="cards" and "badges" not in path and all(v!="sections" or i==2 for i,v in enumerate(path))
 
 def move_shape(edit):
     return isinstance(edit,dict) and set(edit)=={"path","index","move"}
@@ -455,7 +458,7 @@ def move_valid(edit):
     if not move_shape(edit) or not isinstance(edit["move"],dict) or set(edit["move"])!={"path","index"}:return False
     source,target=edit["path"],edit["move"]["path"]
     if not move_path(source) or not move_path(target) or any(type(i) is not int or not 0<=i<=100 for i in (edit["index"],edit["move"]["index"])):return False
-    if source==target or popup_context(source)!=popup_context(target):return False
+    if source==target or section_move_path(source)!=section_move_path(target) or popup_context(source)!=popup_context(target):return False
     # Reject cycles: the moved item cannot contain the destination list.
     return source+[edit["index"]]!=target[:len(source)+1]
 
@@ -468,6 +471,14 @@ def move_after_paths(edit):
     return source,target
 
 def move_parent(raw,path):
+    if section_move_path(path):
+        view=parent_node(raw,path[:-1])
+        views=raw.get("views",[])
+        if view.get("type")!="sections" or not view_path(view.get("path")) or sum(1 for v in views if isinstance(v,dict) and v.get("path")==view["path"])!=1:fail("DASHBOARD_FIELD_UNSUPPORTED")
+        columns=view.get("max_columns",4)
+        items=array_at(raw,path)
+        if type(columns) is not int or not 1<=columns<=8 or len(items)>100:fail("DASHBOARD_FIELD_UNSUPPORTED")
+        return "sections",items
     # Every traversed list has to be a native view, section or stack.
     # Virtual single-card and popup hops retain their existing typed resolver.
     for i,token in enumerate(path):
@@ -516,7 +527,11 @@ def move_prior_desired(raw,wanted,edit):
     # Cross-context moves still require an exact supported card. Only known
     # presentation leaves can cross stable Sections views in equivalent native
     # layout contexts, with their full original object preserved locally.
-    if (path[1]!=target[1] or source_kind!=target_kind) and not card_valid(card) and not same_sections_leaf_move(raw,path,target,source_kind,target_kind,card):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    if source_kind=="sections":
+        if not isinstance(card,dict) or card.get("type")!="grid" or not isinstance(card.get("cards"),list) or len(card["cards"])>100:fail("DASHBOARD_FIELD_UNSUPPORTED")
+        span=card.get("column_span",1)
+        if type(span) is not int or not 1<=span<=min(parent_node(raw,path[:-1]).get("max_columns",4),parent_node(raw,target[:-1]).get("max_columns",4)):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    elif (path[1]!=target[1] or source_kind!=target_kind) and not card_valid(card) and not same_sections_leaf_move(raw,path,target,source_kind,target_kind,card):fail("DASHBOARD_FIELD_UNSUPPORTED")
     result={"path":path,"index":index,"move":edit["move"],"source_count":len(source),"target_count":len(destination),"item_sha256":digest(card)}
     # The target list is resolved before removal, not through a stale index.
     # No aliases/cycles exist in JSON configuration; move_valid excludes a
