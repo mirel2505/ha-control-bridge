@@ -558,6 +558,18 @@ def read_trace(dataset,args,ws):
             steps.append({"path":valid,"timestamp":stamp(instant(step["timestamp"])),"has_error":bool(step.get("error")) or template_error,"has_result":"result" in step,"has_template_error":template_error})
     return {"dataset":dataset,"entity_id":entity,"trace_id":args["trace_id"],"result":{**summary,"steps":sorted(steps,key=lambda r:r["timestamp"])},"filtered":True,"scope":"trace_metadata_only"}
 
+# Only the fixed terminal exception class is projected. No message, traceback,
+# arguments, paths or source state are returned.
+LOG_EXCEPTION_KINDS=["none","unknown","timeout","connection_refused","connection_reset","connection_error","http_error","dns_error","module_not_found","import_error","permission_error","file_not_found","json_error","template_error","config_not_ready","config_auth_failed","service_not_found","validation_error","type_error","value_error","key_error","attribute_error","runtime_error","os_error","ha_error"]
+LOG_EXCEPTION_TYPES={"TimeoutError":"timeout","ConnectTimeout":"timeout","ReadTimeout":"timeout","ConnectionRefusedError":"connection_refused","ConnectionResetError":"connection_reset","ConnectionError":"connection_error","ClientConnectionError":"connection_error","ClientConnectorError":"connection_error","ClientResponseError":"http_error","HTTPError":"http_error","gaierror":"dns_error","NameResolutionError":"dns_error","ModuleNotFoundError":"module_not_found","ImportError":"import_error","PermissionError":"permission_error","FileNotFoundError":"file_not_found","JSONDecodeError":"json_error","TemplateError":"template_error","UndefinedError":"template_error","TemplateSyntaxError":"template_error","ConfigEntryNotReady":"config_not_ready","ConfigEntryAuthFailed":"config_auth_failed","ServiceNotFound":"service_not_found","ValidationError":"validation_error","TypeError":"type_error","ValueError":"value_error","KeyError":"key_error","AttributeError":"attribute_error","RuntimeError":"runtime_error","OSError":"os_error","HomeAssistantError":"ha_error"}
+def log_exception_kind(value):
+    if not value:return "none"
+    if not isinstance(value,str) or len(value)>65536:return "unknown"
+    lines=value.strip().splitlines()
+    if not lines:return "unknown"
+    match=re.fullmatch(r"(?:[A-Za-z_][A-Za-z0-9_]*\.)*([A-Za-z_][A-Za-z0-9_]*)(?::.*)?",lines[-1])
+    return LOG_EXCEPTION_TYPES.get(match[1],"unknown") if match else "unknown"
+
 def log_occurrence_summary(rows):
     """Counts of repeated native log entries, not an event stream or cause."""
     severity={k:0 for k in ("warning","error","critical")}
@@ -569,6 +581,7 @@ def log_occurrence_summary(rows):
             "severity_occurrences":severity,"total_occurrences":total,
             "repeated_rows":sum(r["count"]>1 for r in rows),
             "exception_rows":sum(r["has_exception"] for r in rows),
+            **({"exception_kind_counts":{k:sum(r["exception_kind"]==k for r in rows) for k in LOG_EXCEPTION_KINDS}} if all("exception_kind" in r for r in rows) else {}),
             "cause_confirmed":False,"complete":False}
 
 def system_log(args,ws,offset,limit):
@@ -594,7 +607,7 @@ def system_log(args,ws,offset,limit):
             except (ValueError,OverflowError,OSError):raise BridgeError("INVALID_UPSTREAM_RESPONSE") from None
         timestamp,first=log_time(row.get("timestamp")),log_time(row.get("first_occurred"))
         if first>timestamp:raise BridgeError("INVALID_UPSTREAM_RESPONSE")
-        safe.append({"name":name,"level":rowlevel.lower(),"count":count,"timestamp":stamp(timestamp),"first_occurred":stamp(first),"has_exception":bool(row.get("exception"))})
+        safe.append({"name":name,"level":rowlevel.lower(),"count":count,"timestamp":stamp(timestamp),"first_occurred":stamp(first),"has_exception":bool(row.get("exception")),"exception_kind":log_exception_kind(row.get("exception"))})
     safe.sort(key=lambda r:r["timestamp"],reverse=True)
     coverage={"source_rows":len(rows),"filtered_name":filtered_name,"filter_mismatch":filter_mismatch,"matched_rows":len(safe),"cause_confirmed":False,"complete":False}
     summary=log_occurrence_summary(safe)
