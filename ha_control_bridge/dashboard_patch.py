@@ -203,6 +203,22 @@ def markdown_literal(v):
         if not card_plain(body) or not body.strip() or re.search(r"\bwww\.",body,re.I):return False
     return True
 
+# Numeric-only Markdown templates prevent raw state strings becoming markup.
+def markdown_content(v):
+    if markdown_literal(v):return True
+    if not isinstance(v,str) or len(v)>240:return False
+    lines=v.split("\n")
+    if len(lines)>8:return False
+    count=0
+    for line in lines:
+        if markdown_literal(line):continue
+        body=re.sub(r"^(?:#{1,6} |[-*] )","",line)
+        if not template(body) or re.search(r"\bwww\.",body,re.I):return False
+        for m in re.finditer(r"\{\{[^{}]*\}\}",body):
+            count+=1
+            if count>3 or not re.fullmatch(r"\{\{\s*states\(\s*'[a-z][a-z0-9_]*\.[a-z0-9_]{1,120}'\s*\)\s*\|\s*(?:float|int)\(\s*-?\d{1,5}(?:\.\d{1,4})?\s*\)\s*(?:\|\s*round\(\s*[0-4]\s*\)\s*)?\}\}",m[0]):return False
+    return count>0
+
 def display_value(field,v):
     if field=="content":return markdown_literal(v)
     if field=="card_size":return type(v) is int and 1<=v<=20
@@ -243,6 +259,7 @@ def display_consistent(card,fields):
     return True
 
 def value_valid(field,v):
+    if field=="content":return markdown_content(v)
     if field in ("max_columns","column_span"):return type(v) is int and 1<=v<=8
     if field in DISPLAY_FIELDS:return display_value(field,v)
     if field not in FIELDS and visual_field(field):return visual_value(v)
@@ -320,7 +337,7 @@ def card_valid(card,depth=0):
         ids=[e if isinstance(e,str) else e["entity"] for e in entities]
         if len(set(ids))!=len(ids):return False
     elif kind=="markdown":
-        if not markdown_literal(card.get("content")):return False
+        if not markdown_content(card.get("content")):return False
     elif kind=="heading":
         if not card_plain(card.get("heading")):return False
     elif kind=="custom:mushroom-title-card":
