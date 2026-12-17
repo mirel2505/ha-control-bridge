@@ -95,6 +95,19 @@ def popup_option_value(field,value):
 def container_type_path(path):
     return isinstance(path,list) and 5<=len(path)<=15 and path[-1]=="type" and "badges" not in path and (path[-3]=="cards" or path[-2] in ("card","popup")) and parent_path_valid(path[:-1])
 
+def layout_path(path):
+    return isinstance(path,list) and bool(path) and path[-1]=="container_layout" and container_type_path(path[:-1]+["type"])
+
+def layout_value(value):
+    if not isinstance(value,dict) or not container_type_value(value.get("type")):return False
+    if value["type"]!="grid":return set(value)=={"type"}
+    return (not set(value)-{"type","columns","square"}
+            and ("columns" not in value or type(value["columns"]) is int and 1<=value["columns"]<=12)
+            and ("square" not in value or type(value["square"]) is bool))
+
+def layout_snapshot(current):
+    return {k:current[k] for k in ("type","columns","square") if k in current}
+
 def container_type_value(value):
     return isinstance(value,str) and value in ("grid","vertical-stack","horizontal-stack")
 
@@ -105,7 +118,7 @@ def view_option_value(value):
     return type(value) is bool
 
 def requires_existing(path):
-    return view_option_path(path) or container_type_path(path) or popup_root_path(path) or popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None or path[-1] in ("subtitle","alignment") or path[-1] in EXISTING_MUSHROOM_FIELDS or path[-1] in NATIVE_CARD_FIELDS
+    return view_option_path(path) or container_type_path(path) or layout_path(path) or popup_root_path(path) or popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None or path[-1] in ("subtitle","alignment") or path[-1] in EXISTING_MUSHROOM_FIELDS or path[-1] in NATIVE_CARD_FIELDS
 
 def title_template_path(path):
     return len(path)>=5 and path[-1] in ("title","subtitle") and (path[-3] in ("cards","badges") or path[-2] in ("card","popup")) and parent_path_valid(path[:-1])
@@ -127,6 +140,7 @@ def choice_template(field,value):
 
 def patch_value(path,value):
     if view_option_path(path):return view_option_value(value)
+    if layout_path(path):return layout_value(value)
     if container_type_path(path):return container_type_value(value)
     if choice_path(path) and choice_template(path[-1],value):return True
     if title_template_path(path) and template(value):return True
@@ -170,8 +184,8 @@ def nested_path(path):
     return None
 
 def path_valid(path):
-    if view_option_path(path) or container_type_path(path) or popup_root_path(path) or popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None:return path
-    if not isinstance(path,list) or not 3<=len(path)<=15 or not isinstance(path[-1],str) or path[-1] in ("type","subview","show_icon_and_title") or (path[-1] not in FIELDS and not visual_field(path[-1])) or not parent_path_valid(path[:-1]):fail()
+    if view_option_path(path) or container_type_path(path) or layout_path(path) or popup_root_path(path) or popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None:return path
+    if not isinstance(path,list) or not 3<=len(path)<=15 or not isinstance(path[-1],str) or path[-1] in ("type","container_layout","subview","show_icon_and_title") or (path[-1] not in FIELDS and not visual_field(path[-1])) or not parent_path_valid(path[:-1]):fail()
     return path
 
 def array_path_valid(path):
@@ -676,7 +690,7 @@ def patch_request(op):
             continue
         if set(edit) not in ({"path","value"},{"path","remove"}):fail()
         path=path_valid(edit["path"])
-        if (popup_root_path(path) or container_type_path(path) or view_option_path(path)) and len(v["edits"])!=1:fail()
+        if (popup_root_path(path) or container_type_path(path) or layout_path(path) or view_option_path(path)) and len(v["edits"])!=1:fail()
         nested=nested_path(path) is not None
         if (choice_path(path) and choice_template(path[-1],edit.get("value")) or title_template_path(path) and template(edit.get("value")) or requires_existing(path) or "card" in path or path[-1] in DISPLAY_FIELDS or path[-1] in ("subtitle","alignment") or visual_field(path[-1])) and "expected_sha256" not in v:fail()
         k=tuple(path)
@@ -771,7 +785,11 @@ def container_layout_valid(node):
 
 def container_layout_node(raw,path):
     current=parent_node(raw,path[:-1])
-    if not container_layout_valid(current):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    common=current
+    if layout_path(path):
+        if not isinstance(current,dict) or not layout_value(layout_snapshot(current)):fail("DASHBOARD_FIELD_UNSUPPORTED")
+        common={k:v for k,v in current.items() if k not in ("columns","square")}
+    if not container_layout_valid(common):fail("DASHBOARD_FIELD_UNSUPPORTED")
     for i,token in enumerate(path[:-1]):
         if token=="cards":move_parent(raw,path[:i+1])
         if token=="card" and parent_node(raw,path[:i]).get("type")!="conditional":fail("DASHBOARD_FIELD_UNSUPPORTED")
@@ -791,6 +809,7 @@ def view_option_node(raw,path):
 
 def node(raw,path):
     if view_option_path(path):return view_option_node(raw,path)
+    if layout_path(path):return {"container_layout":layout_snapshot(container_layout_node(raw,path))}
     if container_type_path(path):return container_layout_node(raw,path)
     if popup_root_path(path):
         host=parent_node(raw,path[:-2])
@@ -888,7 +907,9 @@ def patch_candidates_page(raw,offset=0,limit=40):
         visited+=1
         for field in sorted(FIELDS):
             if field in card:add(path+[field],"typed_field")
-        if container_type_path(path+["type"]):add(path+["type"],"typed_field")
+        if container_type_path(path+["type"]):
+            add(path+["type"],"typed_field")
+            add(path+["container_layout"],"typed_field")
         if len(path)==2:
             for field in ("subview","show_icon_and_title"):
                 if field in card:add(path+[field],"typed_field")
@@ -1064,6 +1085,13 @@ def prior_and_desired(op,raw):
         if "remove" in edit:
             if not present:fail("STATE_CHANGED")
             del node(wanted,path)[field]
+        elif layout_path(path):
+            # Replace the complete layout, preserving children and common properties.
+            container=container_layout_node(wanted,path)
+            container.pop("columns",None)
+            container.pop("square",None)
+            container.update(edit["value"])
+            container_layout_node(wanted,path)
         else:node(wanted,path)[field]=edit["value"]
         if view_option_path(path):view_option_node(wanted,path)
     for path in layouts:
