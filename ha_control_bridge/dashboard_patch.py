@@ -91,8 +91,14 @@ def popup_option_value(field,value):
     if field=="initial_style":return isinstance(value,str) and value in ("normal","classic","wide","fullscreen")
     return False
 
+def container_type_path(path):
+    return isinstance(path,list) and 5<=len(path)<=15 and path[-1]=="type" and "badges" not in path and (path[-3]=="cards" or path[-2] in ("card","popup")) and parent_path_valid(path[:-1])
+
+def container_type_value(value):
+    return isinstance(value,str) and value in ("grid","vertical-stack","horizontal-stack")
+
 def requires_existing(path):
-    return popup_root_path(path) or popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None or path[-1] in ("subtitle","alignment") or path[-1] in EXISTING_MUSHROOM_FIELDS or path[-1] in NATIVE_CARD_FIELDS
+    return container_type_path(path) or popup_root_path(path) or popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None or path[-1] in ("subtitle","alignment") or path[-1] in EXISTING_MUSHROOM_FIELDS or path[-1] in NATIVE_CARD_FIELDS
 
 def title_template_path(path):
     return len(path)>=5 and path[-1] in ("title","subtitle") and (path[-3] in ("cards","badges") or path[-2] in ("card","popup")) and parent_path_valid(path[:-1])
@@ -113,6 +119,7 @@ def choice_template(field,value):
     return bool(m and entity(m[2]) and not SECRET.search(m[3]) and all(card_plain(x) if field in ("primary","secondary","title","subtitle") else value_valid(field,x) for x in (m[1],m[4])))
 
 def patch_value(path,value):
+    if container_type_path(path):return container_type_value(value)
     if choice_path(path) and choice_template(path[-1],value):return True
     if title_template_path(path) and template(value):return True
     if header_option_path(path):return header_option_value(path,value)
@@ -155,8 +162,8 @@ def nested_path(path):
     return None
 
 def path_valid(path):
-    if popup_root_path(path) or popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None:return path
-    if not isinstance(path,list) or not 3<=len(path)<=15 or not isinstance(path[-1],str) or (path[-1] not in FIELDS and not visual_field(path[-1])) or not parent_path_valid(path[:-1]):fail()
+    if container_type_path(path) or popup_root_path(path) or popup_option_path(path) or section_layout_path(path) or nested_path(path) is not None:return path
+    if not isinstance(path,list) or not 3<=len(path)<=15 or not isinstance(path[-1],str) or path[-1]=="type" or (path[-1] not in FIELDS and not visual_field(path[-1])) or not parent_path_valid(path[:-1]):fail()
     return path
 
 def array_path_valid(path):
@@ -657,7 +664,7 @@ def patch_request(op):
             continue
         if set(edit) not in ({"path","value"},{"path","remove"}):fail()
         path=path_valid(edit["path"])
-        if popup_root_path(path) and len(v["edits"])!=1:fail()
+        if (popup_root_path(path) or container_type_path(path)) and len(v["edits"])!=1:fail()
         nested=nested_path(path) is not None
         if (choice_path(path) and choice_template(path[-1],edit.get("value")) or title_template_path(path) and template(edit.get("value")) or requires_existing(path) or "card" in path or path[-1] in DISPLAY_FIELDS or path[-1] in ("subtitle","alignment") or visual_field(path[-1])) and "expected_sha256" not in v:fail()
         k=tuple(path)
@@ -737,7 +744,30 @@ def parent_node(raw,path):
     if not isinstance(current,dict):fail("DASHBOARD_PATH_UNVERIFIED")
     return current
 
+def container_layout_valid(node):
+    """Only properties common to all three native container types are eligible."""
+    if not isinstance(node,dict) or not container_type_value(node.get("type")) or set(node)-{"type","cards","title","grid_options","card_mod"}:return False
+    children=node.get("cards")
+    if not isinstance(children,list) or not 1<=len(children)<=100 or not all(isinstance(child,dict) for child in children):return False
+    if "title" in node and (not isinstance(node["title"],str) or len(node["title"])>240):return False
+    if "card_mod" in node and not safe_card_mod(node["card_mod"]):return False
+    if "grid_options" in node:
+        options=node["grid_options"]
+        if not isinstance(options,dict) or not options or set(options)-{"columns","rows"}:return False
+        if any(not (type(v) is int and 1<=v<=12 or v==("full" if k=="columns" else "auto")) for k,v in options.items()):return False
+    return True
+
+def container_layout_node(raw,path):
+    current=parent_node(raw,path[:-1])
+    if not container_layout_valid(current):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    for i,token in enumerate(path[:-1]):
+        if token=="cards":move_parent(raw,path[:i+1])
+        if token=="card" and parent_node(raw,path[:i]).get("type")!="conditional":fail("DASHBOARD_FIELD_UNSUPPORTED")
+    if "grid_options" in current and (len(path)!=7 or path[2]!="sections" or path[4]!="cards"):fail("DASHBOARD_FIELD_UNSUPPORTED")
+    return current
+
 def node(raw,path):
+    if container_type_path(path):return container_layout_node(raw,path)
     if popup_root_path(path):
         host=parent_node(raw,path[:-2])
         data=popup_data(host)
@@ -834,6 +864,7 @@ def patch_candidates_page(raw,offset=0,limit=40):
         visited+=1
         for field in sorted(FIELDS):
             if field in card:add(path+[field],"typed_field")
+        if container_type_path(path+["type"]):add(path+["type"],"typed_field")
         for field in ("max_columns","column_span"):
             candidate=path+[field]
             if field in card and section_layout_path(candidate) and section_layout_valid(parent_node(raw,path[:2])):add(candidate,"section_layout")
