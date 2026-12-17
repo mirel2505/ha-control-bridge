@@ -2,6 +2,7 @@
 import copy
 import json
 import math
+import unicodedata
 import os
 import re
 from pathlib import Path
@@ -100,6 +101,11 @@ def step_metadata(v,fields):
     if not isinstance(v,dict) or any(k in v and type(v[k]) is not bool for k in fields):invalid()
     return {k:x for k,x in v.items() if k not in fields}
 
+NOTIFICATION_FIELDS=("message","title")
+NOTIFICATION_SERVICES=("persistent_notification.create","notify.send_message")
+def notification_text(field,v):
+    return field in NOTIFICATION_FIELDS and text(v,240 if field=="message" else 120) and "://" not in v and all(unicodedata.category(c)[0] in ("L","N") or c in " ._:/°%³²µ+(),-" for c in v)
+
 def action(v,depth=0):
     if not isinstance(v,dict) or depth>5:invalid()
     # Disabled steps are validated in full, so enabling one never reveals a
@@ -165,11 +171,20 @@ def action(v,depth=0):
         array(v["then"],lambda x:action(x,depth+1),1)
         if "else" in v:array(v["else"],lambda x:action(x,depth+1))
         return
-    keys(v,("action","service","target","alias","data"),("target",))
+    keys(v,("action","service","target","alias","data"))
     if ("action" in v)==("service" in v):invalid()
     service=v.get("action",v.get("service"))
+    if service in NOTIFICATION_SERVICES:
+        data=v.get("data")
+        keys(data,NOTIFICATION_FIELDS,("message",))
+        if not all(notification_text(k,x) for k,x in data.items()) or "alias" in v and not text(v["alias"]):invalid()
+        if service=="notify.send_message":
+            keys(v.get("target"),("entity_id",),("entity_id",))
+            target_entities(v["target"]["entity_id"],"notify")
+        elif "target" in v:keys(v["target"],())
+        return
     if not isinstance(service,str) or service not in ACTIONS|NUMERIC|set(TYPED_DATA):invalid()
-    keys(v["target"],("entity_id",),("entity_id",))
+    keys(v.get("target"),("entity_id",),("entity_id",))
     target_entities(v["target"]["entity_id"],service.split(".")[0])
     if service in TYPED_DATA:
         fields=TYPED_DATA[service]
@@ -540,6 +555,7 @@ def patch_path(domain,path):
     i=2;hops=0
     while i<len(path)-1:
         key=path[i]
+        if i==len(path)-2 and key=="data" and path[i+1] in NOTIFICATION_FIELDS:return "notification_text"
         if i==len(path)-2 and key=="data" and path[i+1] in ("value","temperature","hvac_mode","percentage","position","option","brightness","brightness_pct","color_temp_kelvin"):return "action_parameter"
         if i==len(path)-2 and key=="repeat" and path[i+1]=="count":return "repeat_count"
         if key=="choose":
@@ -587,6 +603,8 @@ def patch_value(domain,path,value):
         if type(value) is not bool:invalid()
     elif kind=="repeat_count":
         if not integer_range(value,1,20):invalid()
+    elif kind=="notification_text":
+        if not notification_text(path[-1],value):invalid()
     elif kind=="action_parameter":
         field=path[-1]
         if not (number(value) if field=="value" else valid_parameter(field,value)):invalid()
@@ -706,12 +724,15 @@ def patch_node(domain,raw,path):
     if not isinstance(node,dict) or path[-1] not in node:invalid()
     # Full top-level action has already passed bounded_actions. Bind the
     # terminal parameter to its exact existing service or repeat container.
-    if kind in ("action_parameter","repeat_count"):
+    if kind in ("action_parameter","repeat_count","notification_text"):
         owner=group[index]
         for step in path[2:-2]:owner=owner[step]
         action(owner)
         if kind=="repeat_count":
             if "repeat" not in owner or owner["repeat"] is not node:invalid()
+        elif kind=="notification_text":
+            service=owner.get("action",owner.get("service"))
+            if service not in NOTIFICATION_SERVICES or owner.get("data") is not node or path[-1] not in NOTIFICATION_FIELDS:invalid()
         else:
             service=owner.get("action",owner.get("service"))
             fields=("value",) if service in NUMERIC else ("brightness","brightness_pct","color_temp_kelvin") if service=="light.turn_on" else TYPED_DATA.get(service,())
@@ -767,7 +788,7 @@ def patch_candidates_page(domain,raw,offset=0,limit=40):
         if isinstance(repeat,dict) and "count" in repeat:add(path+["repeat","count"])
         data=node.get("data")
         if isinstance(data,dict):
-            for leaf in ("value","temperature","hvac_mode","percentage","position","option","brightness","brightness_pct","color_temp_kelvin"):
+            for leaf in ("value","temperature","hvac_mode","percentage","position","option","brightness","brightness_pct","color_temp_kelvin","message","title"):
                 if leaf in data:add(path+["data",leaf])
         if depth>=3:
             if any(isinstance(node.get(k),list) and node[k] for k in ("default","then","else","parallel","sequence","choose","if","conditions")) or isinstance(repeat,dict) and repeat.get("sequence"):scan_limited=True
