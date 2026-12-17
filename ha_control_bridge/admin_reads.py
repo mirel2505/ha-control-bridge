@@ -112,6 +112,10 @@ def dashboard_projection(value,depth=0,budget=None,coverage=None):
                 budget[0]-=1
                 if budget[0]<0 or depth+2>18:raise BridgeError("RESPONSE_TOO_LARGE")
                 result["header"]["badges_position"]=position
+        if kind=="sections" and type(value.get("dense_section_placement")) is bool:
+            budget[0]-=1
+            if budget[0]<0 or depth+1>18:raise BridgeError("RESPONSE_TOO_LARGE")
+            result["dense_section_placement"]=value["dense_section_placement"]
         if isinstance(kind,str):
             for field,kinds in DISPLAY_FIELDS.items():
                 if kind in kinds and field in value and display_value(field,value[field]):
