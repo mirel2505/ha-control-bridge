@@ -24,6 +24,8 @@ class DashboardPatchTests(unittest.TestCase):
         return {"action":"dashboard_patch","target":"dashboard-acasa","configuration":json.dumps({"edits":[{"path":["views",0,"cards",0,"primary"],"value":value}]})}
     def test_exact_patch_preserves_all_other_content_and_receipt(self):
         state,ws,writes=self.fixture();original=copy.deepcopy(state[0]);op=self.op("{{ states('sensor.demo') | float(0) | round(1) }}")
+        request=json.loads(op["configuration"]);request["expected_sha256"]=p.digest(original)
+        op["configuration"]=json.dumps(request)
         prior=s.inspect(op,ws=ws)
         self.assertNotIn("synthetic",json.dumps(prior))
         evidence=Mock()

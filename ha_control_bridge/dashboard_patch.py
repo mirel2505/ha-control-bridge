@@ -959,17 +959,32 @@ def patch_candidates_page(raw,offset=0,limit=40):
         if custom_kind(card.get("type")):
             # Traverse only existing bounded presentation maps, not opaque
             # custom configuration or arrays.
-            from visual_data import dashboard_visual_leaf_root, visual_partial
+            from visual_data import dashboard_visual_leaf_root, visual_inner
             for field in sorted(card):
                 if field not in FIELDS and visual_field(field):
                     add(path+[field],"visual_field")
-                    if dashboard_visual_leaf_root(field):
-                        partial=visual_partial(card[field])
+                    if dashboard_visual_leaf_root(field) and isinstance(card[field],dict):
+                        # Discover individual safe leaves even when the map as
+                        # a whole is not eligible. The actual edit still
+                        # passes node(), path_valid() and nested_value().
+                        budget=48
                         def leaves(value,parts):
+                            nonlocal budget,scan_limited
+                            if more:return
+                            if budget<=0:
+                                scan_limited=True;return
+                            budget-=1
                             if isinstance(value,dict):
-                                for key in sorted(value):leaves(value[key],parts+[key])
-                            elif visual_leaf_value(value):add(path+parts,"visual_leaf")
-                        if partial is not None:leaves(partial,[field])
+                                if len(parts)>=4:
+                                    if value:scan_limited=True
+                                    return
+                                for key in sorted(k for k in value if visual_inner(k)):
+                                    if budget<=0:
+                                        scan_limited=True;break
+                                    leaves(value[key],parts+[key])
+                            elif len(parts)>=2 and visual_leaf_value(value):
+                                add(path+parts,"visual_leaf")
+                        leaves(card[field],[field])
         if len(path)>=2 and (path[-2]=="cards" or path[-1]=="card"):
             try:content=popup_content(card)
             except BridgeError:content=None

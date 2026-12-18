@@ -350,7 +350,10 @@ class NestedNativePatchTests(NativePartialPatchTests):
         self.assertEqual(c.patch_prior_and_desired(self.op(wanted,prior["values"],prior["sha256"]),wanted)[1],raw)
         with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):c.patch_prior_and_desired(self.op(raw,edits),wanted)
         broken=copy.deepcopy(raw);broken["actions"][0]["choose"][0]["sequence"].append({"variables":{"opaque":"{{ existing_template }}"}})
-        with self.assertRaises(BridgeError):c.patch_prior_and_desired(self.op(broken,edits),broken)
+        # P107: an opaque sibling does not block eligible nested leaves.
+        previous,changed=c.patch_prior_and_desired(self.op(broken,edits),broken)
+        self.assertEqual(changed["actions"][0]["choose"][0]["sequence"][-1],broken["actions"][0]["choose"][0]["sequence"][-1])
+        self.assertEqual(c.patch_prior_and_desired(self.op(changed,previous["values"],previous["sha256"]),changed)[1],broken)
         for path in (["actions",0,"repeat","sequence",0,"delay"],["actions",0,"choose",0,"conditions",0,"delay"],["actions",0,"choose",30,"sequence",0,"delay"],["actions",0,"choose",0,"sequence",0,"then",9,"delay"]):
             with self.assertRaises(BridgeError):c.patch_prior_and_desired(self.op(raw,[{"path":path,"value":3}]),raw)
 
@@ -363,7 +366,12 @@ class NativePatchCandidateTests(unittest.TestCase):
         result=c.patch_candidates("automation",raw)
         self.assertEqual(result["scope"],"validated_existing_leaves")
         self.assertFalse(result["truncated"])
-        self.assertEqual(result["items"],[{"path":["alias"],"kind":"metadata"},{"path":["actions",0,"delay"],"kind":"delay"},{"path":["actions",1,"then",0,"delay"],"kind":"delay"},{"path":["triggers",0,"at"],"kind":"time"}])
+        self.assertEqual([x for x in result["items"] if not x["kind"].startswith("structural_")],[
+            {"path":["alias"],"kind":"metadata"},{"path":["actions",0,"delay"],"kind":"delay"},
+            {"path":["actions",1,"if",0,"state"],"kind":"condition_state"},
+            {"path":["actions",1,"then",0,"delay"],"kind":"delay"},{"path":["triggers",0,"at"],"kind":"time"}])
+        self.assertIn({"path":["actions",0,"entry"],"kind":"structural_action"},result["items"])
+        self.assertIn({"path":["triggers",0,"entry"],"kind":"structural_trigger"},result["items"])
         self.assertNotIn("fixture-private",json.dumps(result))
         self.assertNotIn("existing_template",json.dumps(result))
     def test_candidate_limit_and_invalid_root(self):
@@ -372,7 +380,9 @@ class NativePatchCandidateTests(unittest.TestCase):
         self.assertTrue(result["truncated"])
         self.assertEqual(len(result["items"]),40)
         raw={"sequence":[{"if":[{"condition":"state","entity_id":"binary_sensor.demo","state":"on"}],"then":[{"delay":2},{"variables":{"opaque":"fixture"}}]}]}
-        self.assertEqual(c.patch_candidates("script",raw)["items"],[])
+        self.assertEqual(c.patch_candidates("script",raw)["items"],[
+            {"path":["sequence",0,"if",0,"state"],"kind":"condition_state"},
+            {"path":["sequence",0,"then",0,"delay"],"kind":"delay"}])
 
 
 class NativeTriggerTimingPatchTests(NativePartialPatchTests):
@@ -397,7 +407,7 @@ class NativeTriggerTimingPatchTests(NativePartialPatchTests):
         self.assertEqual(wanted,expected)
         self.assertEqual(c.patch_prior_and_desired(self.op(wanted,prior["values"],prior["sha256"]),wanted)[1],raw)
         with self.assertRaisesRegex(BridgeError,"STATE_CHANGED"):c.patch_prior_and_desired(self.op(raw,edits),wanted)
-        self.assertEqual(c.patch_candidates("automation",raw)["items"][-6:],[
+        self.assertEqual([x for x in c.patch_candidates("automation",raw)["items"] if x["kind"] in ("trigger_duration","time_pattern","trigger_threshold")],[
             {"path":["triggers",0,"for"],"kind":"trigger_duration"},
             {"path":["triggers",1,"hours"],"kind":"time_pattern"},
             {"path":["triggers",1,"minutes"],"kind":"time_pattern"},
@@ -440,7 +450,7 @@ class NativeConditionAndRepeatPatchTests(NativePartialPatchTests):
         for path,value in ((["triggers",0,"above"],"sensor.other"),(["triggers",0,"above"],25),
                            (["conditions",0,"conditions",1,"before"],"25:00"),
                            (["conditions",0,"conditions",1,"weekday"],["mon","mon"]),
-                           (["actions",0,"repeat","count"],3)):
+                           (["actions",0,"repeat","count"],21)):
             with self.assertRaises(BridgeError):c.patch_prior_and_desired(self.op(raw,[{"path":path,"value":value}]),raw)
 
 

@@ -38,7 +38,7 @@ class ConfigReadTests(unittest.TestCase):
             with self.subTest(domain=domain):
                 entity=domain+".renamed"
                 ws=Mock(return_value={"entity_id":entity,"unique_id":"original_key","platform":platform})
-                data={"alias":"Demo","sequence":[{"action":"input_number.set_value","target":{"entity_id":"input_number.demo"},"data":{"value":50,"password":"synthetic"}}],"description":"synthetic","message":"synthetic","entities":{"light.demo":{"state":"on","brightness":100},"input_text.demo":{"state":"synthetic"}}}
+                data={"alias":"Demo","sequence":[{"action":"input_number.set_value","target":{"entity_id":"input_number.demo"},"data":{"value":50,"password":"synthetic"}}],"description":"Demo description","message":"synthetic","entities":{"light.demo":{"state":"on","brightness":100},"input_text.demo":{"state":"synthetic"}}}
                 if domain!="script":data["id"]="original_key"
                 read=Mock(return_value=data)
                 result=admin_read(SETTINGS,{"dataset":domain+"_config","entity_id":entity},ws,read)
@@ -47,6 +47,7 @@ class ConfigReadTests(unittest.TestCase):
                 self.assertEqual(result["config_id"],"original_key")
                 self.assertFalse(result["editable"])
                 self.assertNotIn("synthetic",json.dumps(result))
+                if domain in ("automation","script"):self.assertEqual(result["result"]["description"],"Demo description")
                 self.assertEqual(result["result"]["sequence"][0]["data"],{"value":50})
                 self.assertEqual(result["result"]["entities"],{"light.demo":{"state":"on","brightness":100}})
     def test_invalid_ids_commands_and_selected_scope_never_read(self):

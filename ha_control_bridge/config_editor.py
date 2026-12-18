@@ -509,6 +509,7 @@ def apply(settings,op,id,io=request,backups=BACKUPS):
 # The native config API performs its own whole-record validation.
 PATCH_ACTION="native_config_patch"
 PATCH_HASH=re.compile(r"[a-f0-9]{64}\Z")
+MAX_NATIVE_PATCH_BYTES=262144
 
 def patch_target(value):
     if not isinstance(value,str) or len(value)>120 or value.count(":")!=1:invalid()
@@ -672,9 +673,99 @@ def patch_digest(domain,key,raw):
     elif "id" in raw or "sequence" not in raw:invalid()
     try:encoded=json.dumps(raw,ensure_ascii=True,sort_keys=True,separators=(",",":"),allow_nan=False).encode()
     except (ValueError,TypeError,RecursionError):invalid()
-    if len(encoded)>64000:invalid()
+    if len(encoded)>MAX_NATIVE_PATCH_BYTES:invalid()
     from hashlib import sha256
     return sha256(encoded).hexdigest()
+
+# An existing bounded leaf may be edited even when an unrelated sibling
+# inside the same native control block is opaque. Never validate the
+# opaque sibling by projecting it into the approved edit or activating it.
+SCOPED_LEAF_KINDS=frozenset(("delay","timeout","action_parameter","notification_text",
+    "condition_threshold","condition_time","condition_weekday","condition_duration",
+    "condition_state","predicate","step_alias"))
+_SAMPLE_ACTION={"delay":1}
+_SAMPLE_CONDITION={"condition":"time","before":"12:00"}
+
+def scoped_leaf_owner(top,path,kind,role):
+    """Validate only the actual selected control path and its terminal owner.
+
+    Child lists outside the selected path remain opaque. Skeletons are
+    used only for validation; never written, returned or used as backups.
+    Whole-block replacement, activation and execution-setting changes
+    retain the original full-branch validator.
+    """
+    if kind not in SCOPED_LEAF_KINDS or role not in ("action","condition"):invalid()
+    steps=path[2:-2] if kind in ("action_parameter","notification_text") else path[2:-1]
+    if not steps:invalid()
+    node=top
+    def child_list(value,sample,minimum=0):
+        if not isinstance(value,list) or not minimum<=len(value)<=30:invalid()
+        return [sample] if value else []
+    def member(value,index):
+        if not isinstance(value,list) or type(index) is not int or not 0<=index<len(value):invalid()
+        return value[index]
+    def group_condition(value):
+        if not isinstance(value,dict) or value.get("condition") not in ("and","or","not"):invalid()
+        skeleton=dict(value)
+        skeleton["conditions"]=child_list(value.get("conditions"),_SAMPLE_CONDITION,1)
+        clause(skeleton,"condition")
+    while steps:
+        if not isinstance(node,dict):invalid()
+        field=steps[0]
+        if field=="conditions" and (role=="condition" or "condition" in node):
+            if len(steps)<2:invalid()
+            group_condition(node)
+            node=member(node["conditions"],steps[1]);steps=steps[2:];role="condition"
+            continue
+        if role!="action":invalid()
+        skeleton=dict(node)
+        if field in ("choose","default"):
+            branches=node.get("choose")
+            if not isinstance(branches,list) or not 1<=len(branches)<=30:invalid()
+            sanitized=[]
+            for branch in branches:
+                # The control envelope must be recognizable; the children
+                # (including other branches) need not be supported leaves.
+                keys(branch,("conditions","sequence","alias"),("conditions","sequence"))
+                b=dict(branch)
+                b["conditions"]=child_list(branch["conditions"],_SAMPLE_CONDITION,1)
+                b["sequence"]=child_list(branch["sequence"],_SAMPLE_ACTION,1)
+                sanitized.append(b)
+            skeleton["choose"]=sanitized
+            if "default" in node:skeleton["default"]=child_list(node["default"],_SAMPLE_ACTION)
+            action(skeleton)
+            if field=="choose":
+                if len(steps)<4 or steps[2] not in ("conditions","sequence"):invalid()
+                branch=member(branches,steps[1])
+                role="condition" if steps[2]=="conditions" else "action"
+                node=member(branch[steps[2]],steps[3]);steps=steps[4:]
+            else:
+                if len(steps)<2 or "default" not in node:invalid()
+                node=member(node["default"],steps[1]);steps=steps[2:]
+        elif field in ("if","then","else"):
+            if len(steps)<2 or field not in node:invalid()
+            skeleton["if"]=child_list(node.get("if"),_SAMPLE_CONDITION,1)
+            skeleton["then"]=child_list(node.get("then"),_SAMPLE_ACTION,1)
+            if "else" in node:skeleton["else"]=child_list(node["else"],_SAMPLE_ACTION)
+            action(skeleton)
+            role="condition" if field=="if" else "action"
+            node=member(node[field],steps[1]);steps=steps[2:]
+        elif field in ("parallel","sequence"):
+            if len(steps)<2 or field not in node:invalid()
+            skeleton[field]=child_list(node[field],_SAMPLE_ACTION,1)
+            action(skeleton)
+            node=member(node[field],steps[1]);steps=steps[2:]
+        elif field=="repeat":
+            if len(steps)<3 or steps[1]!="sequence":invalid()
+            repeat=node.get("repeat")
+            keys(repeat,("count","sequence"),("count","sequence"))
+            skeleton["repeat"]={**repeat,"sequence":child_list(repeat["sequence"],_SAMPLE_ACTION,1)}
+            action(skeleton)
+            node=member(repeat["sequence"],steps[2]);steps=steps[3:]
+        else:invalid()
+    if role=="condition":clause(node,"condition")
+    else:bounded_actions([node])
+    return node
 
 def patch_node(domain,raw,path):
     kind=patch_path(domain,path)
@@ -713,8 +804,13 @@ def patch_node(domain,raw,path):
         clause(node,"trigger")
         trigger=node.get("trigger",node.get("platform"))
         if kind=="time" and trigger!="time" or kind=="time_pattern" and trigger!="time_pattern" or kind=="trigger_duration" and trigger not in ("state","numeric_state","template") or kind=="trigger_threshold" and trigger!="numeric_state" or kind=="trigger_state" and trigger!="state":invalid()
-    elif name in ("condition","conditions"):clause(node,"condition")
-    else:bounded_actions([node])
+    else:
+        role="condition" if name in ("condition","conditions") else "action"
+        try:
+            if role=="condition":clause(node,"condition")
+            else:bounded_actions([node])
+        except BridgeError:
+            scoped_leaf_owner(node,path,kind,role)
     for step in path[2:-1]:
         if isinstance(node,dict) and isinstance(step,str) and step in node:
             node=node[step]
