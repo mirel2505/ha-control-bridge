@@ -363,15 +363,33 @@ def render_local_history():
     return diagnostic+'<p>Istoric local: starea salvată nu reprezintă o verificare nouă a sistemului.</p><ul>'+"".join(items)+'</ul>'
 
 
+def render_ssh_transport():
+    from ssh_transport import view
+    state=view()
+    intro='<div id="ssh-transport"><h3>Verificare conexiune SSH</h3><p>Destinație locală: core-ssh:22 (Terminal &amp; SSH). Nu se folosește un port public.</p>'
+    if state["status"]=="identity_required":
+        return intro+'<p>Generează mai întâi cheia pentru scriere.</p></div>'
+    if state["status"]=="unavailable":
+        return intro+'<p>Stocarea sau identitatea serverului nu poate fi verificată.</p></div>'
+    if state["status"]=="not_pinned":
+        return intro+'<p>Obține amprenta SHA256 a cheii Ed25519 a serverului Terminal &amp; SSH dintr-o conexiune deja verificată (de exemplu cea a celuilalt AI). Nu accepta o amprentă dintr-o sursă necunoscută.</p><form method="post" action="ssh-transport"><input type="hidden" name="nonce" value="'+escape(state["pin_nonce"])+'"><label for="ssh-host-fingerprint">Amprenta verificată a serverului SSH</label><input id="ssh-host-fingerprint" name="fingerprint" maxlength="50" required autocomplete="off" spellcheck="false" placeholder="SHA256:..."><button name="action" value="pin">Confirmă identitatea serverului</button></form></div>'
+    last=state["last_test"]
+    result='<p>Conexiunea nu a fost verificată în procesul actual.</p>'
+    if last:
+        label="Autentificare SSH reușită" if last["status"]=="authenticated" else "Autentificare SSH nereușită"
+        result='<p><strong>'+label+'</strong> · '+escape(last["checked_at"])+'</p><p>Testul nu validează scrierea sau permisiunile din HA.</p>'
+    return intro+'<p>Identitate server fixată: <code>'+escape(state["host_fingerprint"])+'</code></p>'+result+'<form method="post" action="ssh-transport"><input type="hidden" name="nonce" value="'+escape(state["test_nonce"])+'"><button name="action" value="test">Testează conexiunea SSH</button></form><details><summary>Înlocuire identitate server</summary><p>Elimină numai amprenta locală a serverului. Nu șterge cheia autorizată din Terminal &amp; SSH. Va fi necesară o confirmare nouă.</p><form method="post" action="ssh-transport"><input type="hidden" name="nonce" value="'+escape(state["forget_nonce"])+'"><button name="action" value="forget">Elimină amprenta serverului</button></form></details></div>'
+
+
 def render_ssh_identity():
     from ssh_identity import view
     state=view()
     intro='<section class="panel" id="ssh-identity"><h2>Scriere prin Terminal &amp; SSH</h2>'
-    steps='<h3>Instrucțiuni de conectare</h3><ol><li>Generează cheia din acest panou HA Control.</li><li>Copiază cheia publică integrală.</li><li>În Home Assistant, deschide Setări → Aplicații (Add-ons) → Terminal &amp; SSH → Configuration.</li><li>La Authorized Keys apasă Add, lipește cheia publică și păstrează toate cheile existente.</li><li>Salvează configurația. Dacă Home Assistant cere repornirea aplicației Terminal &amp; SSH, efectueaz-o doar când celelalte sesiuni SSH pot fi întrerupte.</li><li>Revino în HA Control. Conectarea și execuția SSH necesită verificarea transportului și a identității serverului; nu sunt active în acest candidat.</li></ol><p>Nu introduce cheia privată sau parola SSH în ChatGPT. Nu este necesar să publici portul SSH pe internet.</p>'
+    steps='<h3>Instrucțiuni de conectare</h3><ol><li>Generează cheia din acest panou HA Control.</li><li>Copiază cheia publică integrală.</li><li>În Home Assistant, deschide Setări → Aplicații (Add-ons) → Terminal &amp; SSH → Configuration.</li><li>La Authorized Keys apasă Add, lipește cheia publică și păstrează toate cheile existente.</li><li>Salvează configurația. Dacă Home Assistant cere repornirea aplicației Terminal &amp; SSH, efectueaz-o doar când celelalte sesiuni SSH pot fi întrerupte.</li><li>Revino în HA Control, confirmă amprenta serverului dintr-o sursă verificată, apoi apasă Testează conexiunea SSH. Autentificarea nu echivalează cu activarea scrierii.</li></ol><p>Nu introduce cheia privată sau parola SSH în ChatGPT. Nu este necesar să publici portul SSH pe internet.</p>'
     if state["status"]=="unavailable":
         return intro+'<p>Stocarea identității SSH este indisponibilă. Nu a fost activat accesul.</p>'+steps+'</section>'
     if state["status"]=="generated":
-        return intro+'<p>Cheie generată local. Conexiune SSH încă neverificată.</p><label for="ssh-public-key">Cheie publică pentru Authorized Keys</label><textarea id="ssh-public-key" rows="3" readonly spellcheck="false" autocapitalize="none">'+escape(state["public_key"])+'</textarea><button type="button" class="secondary" id="copy-ssh-key">Copiază cheia publică</button><p id="ssh-copy-status" role="status" aria-live="polite"></p><p>Amprentă: <code>'+escape(state["fingerprint"])+'</code></p>'+steps+'<p>Pentru revocare, elimină numai această cheie din Authorized Keys și salvează. Cheia privată rămâne în Bridge.</p></section>'
+        return intro+'<p>Cheie generată local. Verifică starea conexiunii în secțiunea de mai jos.</p><label for="ssh-public-key">Cheie publică pentru Authorized Keys</label><textarea id="ssh-public-key" rows="3" readonly spellcheck="false" autocapitalize="none">'+escape(state["public_key"])+'</textarea><button type="button" class="secondary" id="copy-ssh-key">Copiază cheia publică</button><p id="ssh-copy-status" role="status" aria-live="polite"></p><p>Amprentă: <code>'+escape(state["fingerprint"])+'</code></p>'+steps+'<p>Pentru revocare, elimină numai această cheie din Authorized Keys și salvează. Cheia privată rămâne în Bridge.</p>'+render_ssh_transport()+'</section>'
     return intro+'<p>Generează o identitate separată pentru HA Control. Nu modifică permisiunile și nu activează conexiunea SSH.</p><form method="post" action="ssh-identity"><input type="hidden" name="nonce" value="'+escape(state["nonce"])+'"><button type="submit" name="consent" value="generate">Generează cheia SSH pentru scriere</button></form>'+steps+'</section>'
 
 
@@ -472,6 +490,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.do_pairing()
         if self.path == "/ssh-identity":
             return self.do_ssh_identity()
+        if self.path == "/ssh-transport":
+            return self.do_ssh_transport()
         if self.path == "/diagnostic-settings":
             return self.do_diagnostic_settings()
         if self.path == "/read-policy":
@@ -581,6 +601,29 @@ class Handler(BaseHTTPRequestHandler):
         self.send_payload(200,'<!doctype html><meta charset="utf-8"><p>Access policy saved. Remote changes are paused until Bridge restarts. If it does not reconnect, restart only Bridge in Home Assistant.</p><a href="./">Return to local Control Panel</a>',"text/html; charset=utf-8")
         try:request_self("restart")
         except BridgeError:pass
+
+    def do_ssh_transport(self):
+        if self.client_address[0]!=INGRESS_IP or self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/x-www-form-urlencoded":
+            return self.send_payload(403,"Invalid local SSH transport request")
+        try:
+            if len(self.headers.get_all("Content-Length",[]))!=1:raise ValueError()
+            size=int(self.headers["Content-Length"])
+            if not 0<size<=1024:raise ValueError()
+            body=self.rfile.read(size)
+            if len(body)!=size:raise ValueError()
+            fields=parse_qs(body.decode("utf-8"),strict_parsing=True,max_num_fields=3)
+            if any(len(v)!=1 for v in fields.values()) or set(fields) not in ({"nonce","action"},{"nonce","action","fingerprint"}) or len(fields["nonce"][0])!=43:raise ValueError()
+            action=fields["action"][0]
+            if (action=="pin")!=("fingerprint" in fields):raise ValueError()
+            from ssh_transport import local_action
+            local_action(action,fields["nonce"][0],fields.get("fingerprint",[None])[0])
+            return self.send_payload(200,'<!doctype html><meta charset="utf-8"><p>Operațiune locală înregistrată.</p><a href="./?ssh=1#ssh-identity">Verifică starea SSH</a>',"text/html; charset=utf-8")
+        except BridgeError as exc:
+            code=str(exc)
+            if not re.fullmatch(r"SSH_[A-Z_]{1,60}",code):code="SSH_LOCAL_ACTION_FAILED"
+            return self.send_payload(409,code)
+        except (ValueError,UnicodeError):
+            return self.send_payload(400,"Invalid local SSH transport request")
 
     def do_ssh_identity(self):
         if self.client_address[0]!=INGRESS_IP or self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/x-www-form-urlencoded":
