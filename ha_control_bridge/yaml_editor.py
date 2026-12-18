@@ -428,6 +428,58 @@ def structural_entry_patch(data,p):
         return desired,{"node_path":path,"entry_index":index,"prior":prior,"value":p["value"]}
     except (UnicodeError,yaml.YAMLError,RecursionError):raise BridgeError("YAML_EDIT_UNSAFE") from None
 
+def structural_candidates(data,tree):
+    """Bounded, local-only reversible entry hints. Never return prior values,
+    sample values or opaque sibling names. Discovery is not authorization."""
+    from extended_read import OPAQUE
+    items=[];remaining=8;visited=0;limited=False
+    def safe_key(k):
+        return patch_key(k) and not OPAQUE.search(k)
+    def walk(node,path):
+        nonlocal remaining,visited,limited
+        visited+=1
+        if visited>2500 or len(path)>=12 or remaining<=0:
+            limited=True;return
+        if counts.get(id(node))!=1:return
+        if isinstance(node,yaml.MappingNode):
+            names=[k.value for k,v in node.value if isinstance(k,yaml.ScalarNode) and k.tag=="tag:yaml.org,2002:str"]
+            time_fields=("before","after","weekday") if any(k.value=="condition" and isinstance(v,yaml.ScalarNode) and v.value=="time" for k,v in node.value if isinstance(k,yaml.ScalarNode)) else ()
+            # Existing visual leaf keys first, then a small set of common missing keys.
+            fields=list(dict.fromkeys([k for k in names if safe_key(k) and (visual_yaml_path(path+[k]) is not None or k in time_fields)]+list(time_fields)+[k for k in ("visible","enabled","width","height") if visual_yaml_path(path+[k]) is not None]))
+            for name in fields:
+                target=path+[name];scope=entry_scope(target)
+                if scope is None:continue
+                try:parent,keys=entry_parent(tree,target,counts,scope)
+                except BridgeError:continue
+                present=name in keys
+                index=keys.index(name) if present else min(1,len(keys))
+                sample="" if present else ('"12:00"' if name in ("before","after") else '["mon"]' if name=="weekday" else "true" if name in ("enabled","visible") else "1")
+                edit={"node_path":target,"entry_index":index,"value":sample}
+                if not valid_patch(edit):continue
+                if remaining<=0:limited=True;break
+                remaining-=1
+                try:
+                    desired,receipt=compound_patch(data,edit)
+                    restored,_=compound_patch(desired,patch_request(receipt,True))
+                    if restored!=data:continue
+                except BridgeError:continue
+                items.append({"node_path":target,"entry_index":index,"operation":"remove" if present else "insert"})
+            for k,v in node.value:
+                if remaining<=0:limited=True;break
+                if isinstance(k,yaml.ScalarNode) and k.tag=="tag:yaml.org,2002:str" and safe_key(k.value):walk(v,path+[k.value])
+        elif isinstance(node,yaml.SequenceNode):
+            for i,v in enumerate(node.value[:1000]):
+                if remaining<=0:limited=True;break
+                walk(v,path+[i])
+            if len(node.value)>1000:limited=True
+    try:
+        counts=tree_counts(tree)
+        if b"\r" in data or b"\x00" in data:return {"items":[],"scan_limited":False,"native_verified":False}
+        walk(tree,[])
+    except (BridgeError,RecursionError):limited=True
+    return {"items":items,"scan_limited":limited,"native_verified":False}
+
+
 def scalar_patch(data,p):
     if not valid_scalar_patch(p):raise BridgeError("INVALID_ARGUMENTS")
     if "entry_index" in p:return structural_entry_patch(data,p)

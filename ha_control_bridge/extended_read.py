@@ -351,6 +351,9 @@ def yaml_read(settings,args,root=ROOT):
         if layout is not None:result["package_layout"]=layout
         blueprint=blueprint_layout(node,name)
         if blueprint is not None:result["blueprint_layout"]=blueprint
+        if settings.get("writes_enabled") and name in settings.get("yaml_write_files",()):
+            from yaml_editor import structural_candidates
+            result["structural_entries"]=structural_candidates(data,node)
         return result
     except (OSError,UnicodeError,yaml.YAMLError,RecursionError) as e:
         raise BridgeError("YAML_READ_FAILED") from None
