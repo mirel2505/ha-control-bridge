@@ -15,7 +15,7 @@ from urllib.error import HTTPError, URLError
 import yaml
 from bridge import BridgeError, BASE, NoRedirect
 from extended_read import valid_path, open_yaml, safe_text, REDACTED, SECRET, MAX_YAML
-from visual_data import visual_collection, visual_block, compatible_visual_blocks, visual_yaml_path, visual_yaml_string, custom_kind
+from visual_data import visual_collection, visual_block, compatible_visual_blocks, visual_yaml_path, visual_yaml_string, custom_kind, visual_leaf_value
 
 MAX_EDIT=12000
 # Point edits keep the large opaque document local; full replacements stay small.
@@ -194,10 +194,35 @@ def patch_tag(v,path=()):
     if PATCH_SCALAR.fullmatch(v):return "tag:yaml.org,2002:float" if "." in v else "tag:yaml.org,2002:int"
     return None
 
+def entry_scope(path):
+    if visual_yaml_path(path) is not None:return "visual"
+    if len(path)>=2 and path[-1] in ("before","after","weekday"):return "time"
+    return None
+
+def entry_lexeme(value,path,scope):
+    # Empty is an explicit absence marker, not a YAML null or empty string.
+    if value=="":return True
+    if not isinstance(value,str) or not 1<=len(value)<=512 or any(x in value for x in ("\r","\n","\x00")):return False
+    if scope=="time":
+        if path[-1] in ("before","after"):
+            return len(value)>=2 and value[0] in ("'",'"') and value[-1]==value[0] and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?",value[1:-1]) is not None
+        if value.startswith("[") and list_details(value,path) is not None:return True
+    try:
+        item=json.loads(value)
+        if json.dumps(item,ensure_ascii=True,separators=(",",":"),allow_nan=False)!=value:return False
+    except (ValueError,TypeError,RecursionError):return False
+    if scope=="visual":return visual_leaf_value(item)
+    return path[-1]=="weekday" and isinstance(item,list) and 1<=len(item)<=7 and all(isinstance(d,str) and d in WEEKDAYS for d in item) and len(set(item))==len(item)
+
 def valid_scalar_patch(p,receipt=False):
-    if not isinstance(p,dict) or set(p)!=({"node_path","value","prior"} if receipt else {"node_path","value"}):return False
+    fields={"node_path","value","prior"} if receipt else {"node_path","value"}
+    if not isinstance(p,dict) or set(p) not in (fields,fields|{"entry_index"}):return False
     path=p["node_path"]
     if not isinstance(path,list) or not 1<=len(path)<=12 or not all(patch_key(k) or type(k) is int and 0<=k<=999 for k in path):return False
+    if "entry_index" in p:
+        scope=entry_scope(path)
+        if scope is None or type(p["entry_index"]) is not int or not 0<=p["entry_index"]<=99 or not entry_lexeme(p["value"],path,scope):return False
+        return not receipt or entry_lexeme(p["prior"],path,scope) and ((p["prior"]=="")!=(p["value"]==""))
     tag=patch_tag(p["value"],path)
     if tag is None:return False
     if not receipt:return True
@@ -225,18 +250,18 @@ def valid_patch(p,receipt=False):
     if not isinstance(p,dict):return False
     if "edits" not in p:return valid_scalar_patch(p,receipt)
     edits=p["edits"]
-    if set(p)!={"edits"} or not isinstance(edits,list) or not 2<=len(edits)<=6 or not all(valid_scalar_patch(e,receipt) for e in edits):return False
+    if set(p)!={"edits"} or not isinstance(edits,list) or not 2<=len(edits)<=6 or not all(valid_scalar_patch(e,receipt) and "entry_index" not in e for e in edits):return False
     paths=[tuple(e["node_path"]) for e in edits]
     return all(a[:len(b)]!=b for i,a in enumerate(paths) for j,b in enumerate(paths) if i!=j)
 
 def patch_request(p,reverse=False):
     if not valid_patch(p,True):raise BridgeError("BACKUP_INVALID")
-    def one(e):return {"node_path":e["node_path"],"value":e["prior" if reverse else "value"]}
+    def one(e):return {"node_path":e["node_path"],"value":e["prior" if reverse else "value"],**({"entry_index":e["entry_index"]} if "entry_index" in e else {})}
     return {"edits":[one(e) for e in p["edits"]]} if "edits" in p else one(p)
 
 def inverse_receipt(p):
     if not valid_patch(p,True):raise BridgeError("BACKUP_INVALID")
-    def one(e):return {"node_path":e["node_path"],"prior":e["value"],"value":e["prior"]}
+    def one(e):return {"node_path":e["node_path"],"prior":e["value"],"value":e["prior"],**({"entry_index":e["entry_index"]} if "entry_index" in e else {})}
     return {"edits":[one(e) for e in p["edits"]]} if "edits" in p else one(p)
 
 def validate_blueprint_instance(node):
@@ -314,8 +339,98 @@ def masked_tree_signature(node,path,strict_keys=False):
         raise BridgeError("YAML_EDIT_UNSAFE")
     return signature(node,path)
 
+def entry_parent(tree,path,counts,scope):
+    node=tree
+    visual_context=visual_yaml_path(path) if scope=="visual" else None
+    for pos,key in enumerate(path[:-1]):
+        if counts.get(id(node))!=1:raise BridgeError("YAML_EDIT_UNSAFE")
+        if visual_context is not None and pos==len(visual_context[0]):validate_visual_card(node)
+        if isinstance(key,str) and isinstance(node,yaml.MappingNode) and node.tag=="tag:yaml.org,2002:map":
+            matches=[v for k,v in node.value if isinstance(k,yaml.ScalarNode) and k.tag=="tag:yaml.org,2002:str" and k.value==key]
+            if len(matches)!=1:raise BridgeError("YAML_EDIT_UNSAFE")
+            node=matches[0]
+        elif type(key) is int and isinstance(node,yaml.SequenceNode) and node.tag=="tag:yaml.org,2002:seq" and key<len(node.value):node=node.value[key]
+        else:raise BridgeError("YAML_EDIT_UNSAFE")
+    if counts.get(id(node))!=1 or not isinstance(node,yaml.MappingNode) or node.tag!="tag:yaml.org,2002:map" or node.flow_style is not False or not 1<=len(node.value)<=100:raise BridgeError("YAML_EDIT_UNSAFE")
+    names=[k.value for k,v in node.value if isinstance(k,yaml.ScalarNode) and k.tag=="tag:yaml.org,2002:str" and k.style is None and k.value!="<<" and k.start_mark.column==node.start_mark.column]
+    if len(names)!=len(node.value) or len(set(names))!=len(names) or not 0<=node.start_mark.column<=80:raise BridgeError("YAML_EDIT_UNSAFE")
+    if scope=="time":
+        validate_weekday_parent(node)
+        fields=dict(zip(names,(v for k,v in node.value)))
+        if set(fields)-{"condition","alias","enabled","before","after","weekday"} or not set(fields)&{"before","after","weekday"}:raise BridgeError("YAML_EDIT_UNSAFE")
+        for field in ("before","after"):
+            if field in fields:
+                v=fields[field]
+                if not isinstance(v,yaml.ScalarNode) or v.tag!="tag:yaml.org,2002:str" or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?",v.value):raise BridgeError("YAML_EDIT_UNSAFE")
+        if "weekday" in fields:
+            v=fields["weekday"]
+            items=v.value if isinstance(v,yaml.SequenceNode) and v.tag=="tag:yaml.org,2002:seq" else [v]
+            if not 1<=len(items)<=7 or any(not isinstance(x,yaml.ScalarNode) or x.tag!="tag:yaml.org,2002:str" or x.value not in WEEKDAYS for x in items) or len({x.value for x in items})!=len(items):raise BridgeError("YAML_EDIT_UNSAFE")
+    return node,names
+
+def entry_line_start(raw,key):
+    start=key.start_mark.index-key.start_mark.column
+    if start<0 or raw[start:key.start_mark.index]!=" "*key.start_mark.column or start and raw[start-1]!="\n":raise BridgeError("YAML_EDIT_UNSAFE")
+    # Do not detach a comment from its following entry.
+    previous=raw[raw.rfind("\n",0,max(0,start-1))+1:max(0,start-1)]
+    if previous.lstrip().startswith("#"):raise BridgeError("YAML_EDIT_UNSAFE")
+    return start
+
+def entry_line_end(raw,key,value):
+    end=value.end_mark.index
+    if key.start_mark.line!=value.start_mark.line or value.start_mark.line!=value.end_mark.line or raw[end:end+1]!="\n":raise BridgeError("YAML_EDIT_UNSAFE")
+    return end+1
+
+def structural_entry_patch(data,p):
+    path=p["node_path"];scope=entry_scope(path);index=p["entry_index"];name=path[-1]
+    if not isinstance(data,bytes) or not 0<len(data)<=MAX_PATCH_FILE:raise BridgeError("YAML_EDIT_SIZE")
+    try:
+        raw=data.decode("utf-8")
+        # Structural writes deliberately accept LF lines only. Scalar edits
+        # and whole-document operations retain their existing behavior.
+        if "\x00" in raw or "\r" in raw:raise BridgeError("YAML_EDIT_UNSAFE")
+        for i,t in enumerate(yaml.scan(raw,Loader=yaml.SafeLoader)):
+            if i>=MAX_PATCH_TOKENS:raise BridgeError("YAML_EDIT_UNSAFE")
+        original=yaml.compose(raw,Loader=yaml.SafeLoader);counts=tree_counts(original)
+        parent,names=entry_parent(original,path,counts,scope)
+        indent=" "*parent.start_mark.column
+        adding=p["value"]!=""
+        if adding:
+            if name in names or not 0<=index<=len(names) or len(names)>=100:raise BridgeError("STATE_CHANGED")
+            if index<len(names):start=entry_line_start(raw,parent.value[index][0])
+            else:start=entry_line_end(raw,*parent.value[-1])
+            prior=""
+            new_text=raw[:start]+indent+name+": "+p["value"]+"\n"+raw[start:]
+        else:
+            if index>=len(names) or names[index]!=name:raise BridgeError("STATE_CHANGED")
+            if len(names)<=1:raise BridgeError("YAML_EDIT_UNSAFE")
+            key,value=parent.value[index]
+            if counts.get(id(key))!=1 or counts.get(id(value))!=1:raise BridgeError("YAML_EDIT_UNSAFE")
+            start=entry_line_start(raw,key);end=entry_line_end(raw,key,value)
+            prior=raw[value.start_mark.index:value.end_mark.index]
+            if not prior or not entry_lexeme(prior,path,scope) or raw[start:end]!=indent+name+": "+prior+"\n":raise BridgeError("YAML_EDIT_UNSAFE")
+            new_text=raw[:start]+raw[end:]
+        desired=new_text.encode("utf-8")
+        if len(desired)>MAX_PATCH_FILE:raise BridgeError("YAML_EDIT_SIZE")
+        updated=yaml.compose(new_text,Loader=yaml.SafeLoader);new_counts=tree_counts(updated)
+        new_parent,new_names=entry_parent(updated,path,new_counts,scope)
+        if adding:
+            if new_names!=names[:index]+[name]+names[index:]:raise BridgeError("YAML_EDIT_UNSAFE")
+            k,v=new_parent.value[index]
+            if new_counts.get(id(k))!=1 or new_counts.get(id(v))!=1 or masked_tree_signature(v,None)!=masked_tree_signature(yaml.compose(p["value"],Loader=yaml.SafeLoader),None):raise BridgeError("YAML_EDIT_UNSAFE")
+            new_parent.value.pop(index)
+        else:
+            if new_names!=names[:index]+names[index+1:]:raise BridgeError("YAML_EDIT_UNSAFE")
+            parent.value.pop(index)
+        # Compare *every* remaining key, value, style and ordering. The
+        # AST mutation above only removes the target from this proof copy.
+        if masked_tree_signature(original,None)!=masked_tree_signature(updated,None):raise BridgeError("YAML_EDIT_UNSAFE")
+        return desired,{"node_path":path,"entry_index":index,"prior":prior,"value":p["value"]}
+    except (UnicodeError,yaml.YAMLError,RecursionError):raise BridgeError("YAML_EDIT_UNSAFE") from None
+
 def scalar_patch(data,p):
     if not valid_scalar_patch(p):raise BridgeError("INVALID_ARGUMENTS")
+    if "entry_index" in p:return structural_entry_patch(data,p)
     if not isinstance(data,bytes) or not 0<len(data)<=MAX_PATCH_FILE:raise BridgeError("YAML_EDIT_SIZE")
     try:
         raw=data.decode("utf-8")

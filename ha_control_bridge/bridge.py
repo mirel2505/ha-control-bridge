@@ -130,10 +130,19 @@ def render_write_plans():
         elif operation.get("kind")=="yaml" and "patch" in operation:
             patch=operation["patch"]
             edits=patch.get("edits",[patch])
-            lines="".join('<li>'+escape(json.dumps(e["node_path"],ensure_ascii=False))+'<br>Anterior: '+escape(e["prior"])+' → Solicitat: '+escape(e["value"])+'</li>' for e in edits)
+            def patch_line(e):
+                label=escape(json.dumps(e["node_path"],ensure_ascii=False))
+                if "entry_index" in e:
+                    label+=" · "+("Adăugare" if e["prior"]=="" else "Eliminare")+" · poziție "+str(e["entry_index"]+1)
+                    before=e["prior"] or "(absent)"
+                    after=e["value"] or "(absent)"
+                else:before,after=e["prior"],e["value"]
+                return '<li>'+label+'<br>Anterior: '+escape(before)+' → Solicitat: '+escape(after)+'</li>'
+            lines="".join(patch_line(e) for e in edits)
             blueprint_notice='<p>Intrările Blueprint existente pot schimba comportamentul automatizării. Fișierul Blueprint nu este rescris; validarea configurației nu garantează comportamentul la rulare.</p>' if any(len(e["node_path"])>=3 and e["node_path"][-3:-1]==["use_blueprint","input"] for e in edits) else ""
             package_notice='<p>Modificarea Packages poate elimina sau recrea entități la reîncărcare. Se restaurează fișierul, nu identitatea sau istoricul entității. Validarea nativă nu confirmă încărcarea efectivă a fiecărui pachet.</p>' if any(e["node_path"]==["homeassistant","packages"] for e in edits) else ""
-            summary='<p><strong>Editare punctuală YAML: '+escape(operation["path"])+'</strong></p><ul>'+lines+'</ul>'+blueprint_notice+package_notice+'<p>Toate modificările din acest fișier sunt aplicate împreună. Restul fișierului rămâne identic. Configurația Home Assistant este verificată înainte și după scriere; revenirea este condiționată de amprenta exactă.</p><details><summary>Amprente exacte</summary><pre>'+op+'</pre></details>'
+            entry_notice='<p>Adăugarea sau eliminarea unei condiții de timp poate schimba comportamentul automatizării. O opțiune vizuală poate modifica afișarea sau valorile implicite. Validarea Core nu confirmă comportamentul la rulare ori randarea cardului.</p>' if any("entry_index" in e for e in edits) else ""
+            summary='<p><strong>Editare punctuală YAML: '+escape(operation["path"])+'</strong></p><ul>'+lines+'</ul>'+blueprint_notice+package_notice+entry_notice+'<p>Toate modificările din acest fișier sunt aplicate împreună. Restul fișierului rămâne identic. Configurația Home Assistant este verificată înainte și după scriere; revenirea este condiționată de amprenta exactă.</p><details><summary>Amprente exacte</summary><pre>'+op+'</pre></details>'
         elif operation.get("kind")=="system" and operation.get("action")=="native_config_patch":
             summary='<p><strong>Editare punctuală automatizare / script: '+escape(operation["target"])+'</strong></p><p>Numai câmpurile enumerate sunt modificate. Home Assistant validează configurația integrală și poate reîncărca automatizări sau scripturi. Amprenta verifică obiectul țintă, nu fișierul YAML byte cu byte sau comportamentul la rulare. Revenirea necesită o aprobare nouă și amprenta exactă.</p><pre>'+op+'</pre>'
         elif operation.get("kind")=="system" and operation.get("action")=="dashboard_patch":
