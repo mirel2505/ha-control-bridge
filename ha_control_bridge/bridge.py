@@ -366,12 +366,13 @@ def render_local_history():
 def render_ssh_identity():
     from ssh_identity import view
     state=view()
-    intro='<section class="panel" id="ssh-identity"><h2>Acces SSH pentru scriere</h2>'
+    intro='<section class="panel" id="ssh-identity"><h2>Scriere prin Terminal &amp; SSH</h2>'
+    steps='<h3>Instrucțiuni de conectare</h3><ol><li>Generează cheia din acest panou HA Control.</li><li>Copiază cheia publică integrală.</li><li>În Home Assistant, deschide Setări → Aplicații (Add-ons) → Terminal &amp; SSH → Configuration.</li><li>La Authorized Keys apasă Add, lipește cheia publică și păstrează toate cheile existente.</li><li>Salvează configurația. Dacă Home Assistant cere repornirea aplicației Terminal &amp; SSH, efectueaz-o doar când celelalte sesiuni SSH pot fi întrerupte.</li><li>Revino în HA Control. Conectarea și execuția SSH necesită verificarea transportului și a identității serverului; nu sunt active în acest candidat.</li></ol><p>Nu introduce cheia privată sau parola SSH în ChatGPT. Nu este necesar să publici portul SSH pe internet.</p>'
     if state["status"]=="unavailable":
-        return intro+'<p>Stocarea identității SSH este indisponibilă. Nu a fost activat accesul.</p></section>'
+        return intro+'<p>Stocarea identității SSH este indisponibilă. Nu a fost activat accesul.</p>'+steps+'</section>'
     if state["status"]=="generated":
-        return intro+'<p>Cheie generată local. Conexiune SSH încă neverificată.</p><label for="ssh-public-key">Cheie publică pentru Authorized Keys</label><textarea id="ssh-public-key" rows="3" readonly>'+escape(state["public_key"])+'</textarea><p>Amprentă: <code>'+escape(state["fingerprint"])+'</code></p><p>Copiază cheia publică în Terminal &amp; SSH → Configuration → Authorized Keys, fără să ștergi cheile existente. Cheia privată rămâne în Bridge. Pentru revocare, elimină numai această cheie din lista autorizată.</p></section>'
-    return intro+'<p>Generează o identitate separată pentru HA Control. Nu modifică permisiunile și nu activează conexiunea SSH.</p><form method="post" action="ssh-identity"><input type="hidden" name="nonce" value="'+escape(state["nonce"])+'"><button type="submit" name="consent" value="generate">Generează cheia SSH</button></form></section>'
+        return intro+'<p>Cheie generată local. Conexiune SSH încă neverificată.</p><label for="ssh-public-key">Cheie publică pentru Authorized Keys</label><textarea id="ssh-public-key" rows="3" readonly spellcheck="false" autocapitalize="none">'+escape(state["public_key"])+'</textarea><button type="button" class="secondary" id="copy-ssh-key">Copiază cheia publică</button><p id="ssh-copy-status" role="status" aria-live="polite"></p><p>Amprentă: <code>'+escape(state["fingerprint"])+'</code></p>'+steps+'<p>Pentru revocare, elimină numai această cheie din Authorized Keys și salvează. Cheia privată rămâne în Bridge.</p></section>'
+    return intro+'<p>Generează o identitate separată pentru HA Control. Nu modifică permisiunile și nu activează conexiunea SSH.</p><form method="post" action="ssh-identity"><input type="hidden" name="nonce" value="'+escape(state["nonce"])+'"><button type="submit" name="consent" value="generate">Generează cheia SSH pentru scriere</button></form>'+steps+'</section>'
 
 
 def render(query, nonce=""):

@@ -154,6 +154,20 @@ if (setupToken) {
     document.getElementById("setup-key").value = "";
   });
 }
+const sshCopy = document.getElementById("copy-ssh-key");
+if (sshCopy) sshCopy.addEventListener("click", async () => {
+  const key = document.getElementById("ssh-public-key");
+  const result = document.getElementById("ssh-copy-status");
+  if (!key || !result) return;
+  try {
+    await navigator.clipboard.writeText(key.value);
+    result.textContent = "Cheia publică a fost copiată.";
+  } catch (_) {
+    key.focus();
+    key.select();
+    result.textContent = "Copiază manual textul selectat.";
+  }
+});
 document.getElementById("copy-endpoint").addEventListener("click", async () => {
   const value = document.getElementById("remote-endpoint").textContent.trim();
   const result = document.getElementById("endpoint-message");
