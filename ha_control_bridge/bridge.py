@@ -363,6 +363,17 @@ def render_local_history():
     return diagnostic+'<p>Istoric local: starea salvată nu reprezintă o verificare nouă a sistemului.</p><ul>'+"".join(items)+'</ul>'
 
 
+def render_ssh_identity():
+    from ssh_identity import view
+    state=view()
+    intro='<section class="panel" id="ssh-identity"><h2>Acces SSH pentru scriere</h2>'
+    if state["status"]=="unavailable":
+        return intro+'<p>Stocarea identității SSH este indisponibilă. Nu a fost activat accesul.</p></section>'
+    if state["status"]=="generated":
+        return intro+'<p>Cheie generată local. Conexiune SSH încă neverificată.</p><label for="ssh-public-key">Cheie publică pentru Authorized Keys</label><textarea id="ssh-public-key" rows="3" readonly>'+escape(state["public_key"])+'</textarea><p>Amprentă: <code>'+escape(state["fingerprint"])+'</code></p><p>Copiază cheia publică în Terminal &amp; SSH → Configuration → Authorized Keys, fără să ștergi cheile existente. Cheia privată rămâne în Bridge. Pentru revocare, elimină numai această cheie din lista autorizată.</p></section>'
+    return intro+'<p>Generează o identitate separată pentru HA Control. Nu modifică permisiunile și nu activează conexiunea SSH.</p><form method="post" action="ssh-identity"><input type="hidden" name="nonce" value="'+escape(state["nonce"])+'"><button type="submit" name="consent" value="generate">Generează cheia SSH</button></form></section>'
+
+
 def render(query, nonce=""):
     from maintenance_panel import render_maintenance, read_maintenance
     status = connection()
@@ -390,13 +401,13 @@ def render(query, nonce=""):
     values={
         "SCRIPT_NONCE":escape(nonce),"BRIDGE_VERSION":escape(VERSION),
         "SETUP_WIZARD":render_setup(),"YAML_SCOPE":render_yaml_scope(),
-        "PAIRING":render_pairing(),"PERMISSIONS":render_permissions(),
+        "PAIRING":render_pairing(),"PERMISSIONS":render_permissions(),"SSH_IDENTITY":render_ssh_identity(),
         "STATUS":escape(label),"CORE":escape(core),"COUNTS":counts,
         "ENTITY_RESULT":"<pre>"+escape(value)+"</pre>" if value else "",
         "REMOTE_STATUS":escape(REMOTE_STATUS["status"]),
         "CORE_SUMMARY":("Core conectat · "+escape(core)) if status["connected"] else "Core indisponibil la verificare",
         "MAINTENANCE_OPEN":" open" if "maintenance" in query else "",
-        "ADVANCED_OPEN":" open" if any(k in query for k in ("entity","inventory","diagnostics")) else "",
+        "ADVANCED_OPEN":" open" if any(k in query for k in ("entity","inventory","diagnostics","ssh")) else "",
         "MAINTENANCE_RESULT":render_maintenance(query,read_maintenance),
         "REMOTE_ENDPOINT":escape(REMOTE_STATUS["endpoint"]),
         "WRITE_PLANS":render_write_plans(), "LOCAL_DIAGNOSTICS":render_local_diagnostics(diagnostics_requested), "READ_POLICY":render_read_policy(), "LOCAL_HISTORY":render_local_history()
@@ -458,6 +469,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.do_yaml_scope()
         if self.path == "/pairing":
             return self.do_pairing()
+        if self.path == "/ssh-identity":
+            return self.do_ssh_identity()
         if self.path == "/diagnostic-settings":
             return self.do_diagnostic_settings()
         if self.path == "/read-policy":
@@ -567,6 +580,23 @@ class Handler(BaseHTTPRequestHandler):
         self.send_payload(200,'<!doctype html><meta charset="utf-8"><p>Access policy saved. Remote changes are paused until Bridge restarts. If it does not reconnect, restart only Bridge in Home Assistant.</p><a href="./">Return to local Control Panel</a>',"text/html; charset=utf-8")
         try:request_self("restart")
         except BridgeError:pass
+
+    def do_ssh_identity(self):
+        if self.client_address[0]!=INGRESS_IP or self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/x-www-form-urlencoded":
+            return self.send_payload(403,"Invalid local SSH identity request")
+        try:
+            if len(self.headers.get_all("Content-Length",[]))!=1:raise ValueError()
+            size=int(self.headers["Content-Length"])
+            if not 0<size<=1024:raise ValueError()
+            body=self.rfile.read(size)
+            if len(body)!=size:raise ValueError()
+            fields=parse_qs(body.decode("utf-8"),strict_parsing=True,max_num_fields=2)
+            if set(fields)!={"nonce","consent"} or any(len(v)!=1 for v in fields.values()) or fields["consent"]!=["generate"] or len(fields["nonce"][0])!=43:raise ValueError()
+            from ssh_identity import generate
+            generate(fields["nonce"][0])
+            return self.send_payload(200,'<!doctype html><meta charset="utf-8"><p>Cheia a fost generată local.</p><a href="./?ssh=1#ssh-identity">Vezi cheia publică</a>',"text/html; charset=utf-8")
+        except (ValueError,UnicodeError,BridgeError):
+            return self.send_payload(400,"Cheia nu a fost generată sau confirmarea a expirat. Revino în panoul local pentru verificare.")
 
     def do_pairing(self):
         if self.client_address[0]!=INGRESS_IP or self.headers.get("Transfer-Encoding") or self.headers.get_content_type()!="application/x-www-form-urlencoded":

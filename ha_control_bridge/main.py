@@ -103,6 +103,11 @@ def prepare_and_drop(raw):
         initialize(user.pw_uid,user.pw_gid)
     except (OSError,bridge.BridgeError):
         print("Bridge local diagnostics store unavailable",flush=True)
+    try:
+        from ssh_identity import initialize as initialize_ssh_identity
+        initialize_ssh_identity(user.pw_uid,user.pw_gid)
+    except (OSError,bridge.BridgeError):
+        print("Bridge SSH identity store unavailable",flush=True)
     os.setgroups([])
     os.setgid(user.pw_gid)
     os.setuid(user.pw_uid)
