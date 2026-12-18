@@ -14,10 +14,14 @@ from urllib.request import Request, build_opener, ProxyHandler
 from urllib.error import HTTPError, URLError
 import yaml
 from bridge import BridgeError, BASE, NoRedirect
-from extended_read import valid_path, open_yaml, safe_text, REDACTED, SECRET
+from extended_read import valid_path, open_yaml, safe_text, REDACTED, SECRET, MAX_YAML
 from visual_data import visual_collection, visual_block, compatible_visual_blocks, visual_yaml_path, visual_yaml_string, custom_kind
 
 MAX_EDIT=12000
+# Point edits keep the large opaque document local; full replacements stay small.
+MAX_PATCH_FILE=MAX_YAML
+MAX_PATCH_TOKENS=20000
+MAX_TREE_VISITS=20000
 ROOT=Path("/homeassistant")
 BACKUPS=Path("/data/ha-control-yaml-backups")
 FILESYSTEM_BROKER=None
@@ -278,19 +282,54 @@ def validate_weekday_parent(node):
     condition=values.get("condition")
     if not isinstance(condition,yaml.ScalarNode) or condition.tag!="tag:yaml.org,2002:str" or condition.value!="time":raise BridgeError("YAML_EDIT_UNSAFE")
 
+def tree_counts(node):
+    """Bound expanded alias traversal and reject cycles; never resolve tags."""
+    counts={};remaining=MAX_TREE_VISITS
+    def visit(n,active,depth):
+        nonlocal remaining
+        remaining-=1
+        if n is None or remaining<0 or depth>64 or id(n) in active:raise BridgeError("YAML_EDIT_UNSAFE")
+        ident=id(n);counts[ident]=counts.get(ident,0)+1
+        active=active|{ident}
+        if isinstance(n,yaml.MappingNode):
+            for k,v in n.value:visit(k,active,depth+1);visit(v,active,depth+1)
+        elif isinstance(n,yaml.SequenceNode):
+            for v in n.value:visit(v,active,depth+1)
+        elif not isinstance(n,yaml.ScalarNode):raise BridgeError("YAML_EDIT_UNSAFE")
+    visit(node,frozenset(),0)
+    return counts
+
+def masked_tree_signature(node,path,strict_keys=False):
+    """Compare every non-target node, including opaque tags and scalar styles."""
+    def signature(n,remaining=None):
+        if remaining==[]:return ("target",)
+        if isinstance(n,yaml.ScalarNode):return (n.tag,n.style,n.value)
+        if isinstance(n,yaml.SequenceNode):
+            return (n.tag,n.flow_style,tuple(signature(v,remaining[1:] if remaining and type(remaining[0]) is int and remaining[0]==i else None) for i,v in enumerate(n.value)))
+        if isinstance(n,yaml.MappingNode):
+            if strict_keys:
+                keys=[k.value for k,v in n.value if isinstance(k,yaml.ScalarNode) and k.tag=="tag:yaml.org,2002:str" and k.value!="<<"]
+                if len(keys)!=len(n.value) or len(set(keys))!=len(keys):raise BridgeError("YAML_EDIT_UNSAFE")
+            return (n.tag,n.flow_style,tuple((signature(k),signature(v,remaining[1:] if remaining and isinstance(k,yaml.ScalarNode) and k.tag=="tag:yaml.org,2002:str" and k.value==remaining[0] else None)) for k,v in n.value))
+        raise BridgeError("YAML_EDIT_UNSAFE")
+    return signature(node,path)
+
 def scalar_patch(data,p):
     if not valid_scalar_patch(p):raise BridgeError("INVALID_ARGUMENTS")
-    if not isinstance(data,bytes) or not 0<len(data)<=MAX_EDIT:raise BridgeError("YAML_EDIT_SIZE")
+    if not isinstance(data,bytes) or not 0<len(data)<=MAX_PATCH_FILE:raise BridgeError("YAML_EDIT_SIZE")
     try:
         raw=data.decode("utf-8")
         if "\x00" in raw:raise BridgeError("YAML_EDIT_UNSAFE")
         for i,t in enumerate(yaml.scan(raw,Loader=yaml.SafeLoader)):
-            if i>=10000 or isinstance(t,(yaml.tokens.AnchorToken,yaml.tokens.AliasToken)):raise BridgeError("YAML_EDIT_UNSAFE")
+            if i>=MAX_PATCH_TOKENS:raise BridgeError("YAML_EDIT_UNSAFE")
         node=yaml.compose(raw,Loader=yaml.SafeLoader)
+        original_tree=node
+        counts=tree_counts(node)
         path=p["node_path"]
         visual_string=visual_yaml_string(p["value"],path)
         visual_context=visual_yaml_path(path) if visual_string is not None else None
         for pos,k in enumerate(path):
+            if counts.get(id(node))!=1:raise BridgeError("YAML_EDIT_UNSAFE")
             if len(path)==6 and blueprint_default_path(path) and pos==3:validate_blueprint_section(node)
             if pos==len(path)-1 and k=="weekday":validate_weekday_parent(node)
             if visual_context is not None and pos==len(visual_context[0]):validate_visual_card(node)
@@ -303,7 +342,7 @@ def scalar_patch(data,p):
             else:
                 if not isinstance(node,yaml.SequenceNode) or node.tag!="tag:yaml.org,2002:seq" or k>=len(node.value):raise BridgeError("YAML_EDIT_UNSAFE")
                 node=node.value[k]
-        if not isinstance(node,(yaml.ScalarNode,yaml.SequenceNode,yaml.MappingNode)):raise BridgeError("YAML_EDIT_UNSAFE")
+        if counts.get(id(node))!=1 or not isinstance(node,(yaml.ScalarNode,yaml.SequenceNode,yaml.MappingNode)):raise BridgeError("YAML_EDIT_UNSAFE")
         start,end=node.start_mark.index,node.end_mark.index
         # The end mark of a block collection can include the indentation
         # of its following sibling. Use the last scalar's end instead.
@@ -346,38 +385,36 @@ def scalar_patch(data,p):
         if prior==p["value"]:raise BridgeError("CONFIG_NO_CHANGE")
         new_text=raw[:start]+p["value"]+raw[end:]
         block_after=visual_block(p["value"],path)
-        if visual_context is not None or block_after is not None or node.tag=="tag:yaml.org,2002:seq" and (node.flow_style in (False,None) or (visual_before is None and list_details(prior,path) is not None)):
-            # Compare the complete syntax trees with the one target masked.
-            # This does not resolve opaque tags or disclose their contents.
-            def signature(n,remaining=None):
-                if remaining==[]:return ("target",)
-                if isinstance(n,yaml.ScalarNode):return (n.tag,n.value)
-                if isinstance(n,yaml.SequenceNode):
-                    return (n.tag,tuple(signature(v,remaining[1:] if remaining and type(remaining[0]) is int and remaining[0]==i else None) for i,v in enumerate(n.value)))
-                if isinstance(n,yaml.MappingNode):
-                    if visual_context is not None or block_after is not None:
-                        keys=[k.value for k,v in n.value if isinstance(k,yaml.ScalarNode) and k.tag=="tag:yaml.org,2002:str" and k.value!="<<"]
-                        if len(keys)!=len(n.value) or len(set(keys))!=len(keys):raise BridgeError("YAML_EDIT_UNSAFE")
-                    return (n.tag,tuple((signature(k),signature(v,remaining[1:] if remaining and isinstance(k,yaml.ScalarNode) and k.tag=="tag:yaml.org,2002:str" and k.value==remaining[0] else None)) for k,v in n.value))
-                raise BridgeError("YAML_EDIT_UNSAFE")
-            old_tree=yaml.compose(raw,Loader=yaml.SafeLoader)
-            new_tree=yaml.compose(new_text,Loader=yaml.SafeLoader)
-            if signature(old_tree,path)!=signature(new_tree,path):raise BridgeError("YAML_EDIT_UNSAFE")
-            check=new_tree
-            for key in path:
-                if isinstance(key,str) and isinstance(check,yaml.MappingNode):
-                    matches=[v for k,v in check.value if isinstance(k,yaml.ScalarNode) and k.tag=="tag:yaml.org,2002:str" and k.value==key]
-                    if len(matches)!=1:raise BridgeError("YAML_EDIT_UNSAFE")
-                    check=matches[0]
-                elif type(key) is int and isinstance(check,yaml.SequenceNode) and key<len(check.value):check=check.value[key]
-                else:raise BridgeError("YAML_EDIT_UNSAFE")
-            if visual_context is not None:
-                if not isinstance(check,yaml.ScalarNode) or check.tag!="tag:yaml.org,2002:str" or check.style!=node.style or check.value!=visual_string:raise BridgeError("YAML_EDIT_UNSAFE")
-            elif block_after is not None:
-                if not visual_block_matches(check,block_after):raise BridgeError("YAML_EDIT_UNSAFE")
-            elif not isinstance(check,yaml.SequenceNode) or check.tag!=node.tag or check.flow_style!=node.flow_style or list_details(p["value"],path) is None or any(not isinstance(x,yaml.ScalarNode) or x.tag!="tag:yaml.org,2002:str" or x.style!=list_details(p["value"],path)[2] for x in check.value) or [x.value for x in check.value]!=entity_list_lexeme(p["value"],path):raise BridgeError("YAML_EDIT_UNSAFE")
+        # Reparse and compare the entire non-target graph for every patch,
+        # not just the previously supported visual/block cases. Alias paths
+        # shared with another consumer cannot be changed through this editor.
+        new_tree=yaml.compose(new_text,Loader=yaml.SafeLoader)
+        new_counts=tree_counts(new_tree)
+        strict_keys=visual_context is not None or block_after is not None
+        if masked_tree_signature(original_tree,path,strict_keys)!=masked_tree_signature(new_tree,path,strict_keys):raise BridgeError("YAML_EDIT_UNSAFE")
+        check=new_tree
+        for key in path:
+            if new_counts.get(id(check))!=1:raise BridgeError("YAML_EDIT_UNSAFE")
+            if isinstance(key,str) and isinstance(check,yaml.MappingNode):
+                matches=[v for k,v in check.value if isinstance(k,yaml.ScalarNode) and k.tag=="tag:yaml.org,2002:str" and k.value==key]
+                if len(matches)!=1:raise BridgeError("YAML_EDIT_UNSAFE")
+                check=matches[0]
+            elif type(key) is int and isinstance(check,yaml.SequenceNode) and key<len(check.value):check=check.value[key]
+            else:raise BridgeError("YAML_EDIT_UNSAFE")
+        if new_counts.get(id(check))!=1 or check.tag!=node.tag:raise BridgeError("YAML_EDIT_UNSAFE")
+        if visual_context is not None:
+            if not isinstance(check,yaml.ScalarNode) or check.tag!="tag:yaml.org,2002:str" or check.style!=node.style or check.value!=visual_string:raise BridgeError("YAML_EDIT_UNSAFE")
+        elif block_after is not None:
+            if not visual_block_matches(check,block_after):raise BridgeError("YAML_EDIT_UNSAFE")
+        elif isinstance(node,yaml.SequenceNode) and list_details(p["value"],path) is not None:
+            if not isinstance(check,yaml.SequenceNode) or check.flow_style!=node.flow_style or any(not isinstance(x,yaml.ScalarNode) or x.tag!="tag:yaml.org,2002:str" or x.style!=list_details(p["value"],path)[2] for x in check.value) or [x.value for x in check.value]!=entity_list_lexeme(p["value"],path):raise BridgeError("YAML_EDIT_UNSAFE")
+        else:
+            # For ordinary scalars and literal flow collections compare
+            # the actual parsed target with the standalone requested value.
+            requested=yaml.compose(p["value"],Loader=yaml.SafeLoader)
+            if masked_tree_signature(check,None)!=masked_tree_signature(requested,None):raise BridgeError("YAML_EDIT_UNSAFE")
         desired=new_text.encode("utf-8")
-        if len(desired)>MAX_EDIT:raise BridgeError("YAML_EDIT_SIZE")
+        if len(desired)>MAX_PATCH_FILE:raise BridgeError("YAML_EDIT_SIZE")
         return desired,{"node_path":p["node_path"],"prior":prior,"value":p["value"]}
     except (UnicodeError,yaml.YAMLError,RecursionError):raise BridgeError("YAML_EDIT_UNSAFE") from None
 
@@ -408,7 +445,7 @@ def patch_operation(settings,args,root=ROOT):
         desired,receipt=patch_bytes(root,path,expected,args["patch"])
         result=digest(desired)
         if FILESYSTEM_BROKER is not None and root==ROOT:FILESYSTEM_BROKER.patch_preflight(path,expected,args["patch"],result)
-        else:preflight(root,path,expected)
+        else:preflight(root,path,expected,validated_patch=True)
     except OSError:raise BridgeError("YAML_WRITE_FAILED") from None
     return {"kind":"yaml","path":path,"prior_hash":expected,"desired_hash":result,"patch":receipt}
 
@@ -477,11 +514,11 @@ def preflight(root,path,expected,*,preserve_owner=False,pinned_parent=None,valid
         src=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
         try:
             meta=os.fstat(src)
-            if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or (meta.st_uid!=os.geteuid() and not preserve_owner) or meta.st_size>MAX_EDIT or meta.st_mode&0o7000:
+            if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or (meta.st_uid!=os.geteuid() and not preserve_owner) or meta.st_size>(MAX_PATCH_FILE if validated_patch else MAX_EDIT) or meta.st_mode&0o7000:
                 raise BridgeError("YAML_PERMISSION_OR_FILE_TYPE")
             if os.listxattr(src):raise BridgeError("YAML_METADATA_UNSUPPORTED")
             with os.fdopen(src,"rb",closefd=False) as stream:
-                old=stream.read(MAX_EDIT+1)
+                old=stream.read((MAX_PATCH_FILE if validated_patch else MAX_EDIT)+1)
         finally:os.close(src)
         if digest(old)!=expected:raise BridgeError("STATE_CHANGED")
         if preserve_owner and not validated_patch:validate_document(old)
@@ -492,6 +529,7 @@ def preflight(root,path,expected,*,preserve_owner=False,pinned_parent=None,valid
 
 
 def atomic_replace(root,path,expected,data,*,preserve_owner=False,pinned_parent=None,validated_patch=False):
+    if not isinstance(data,bytes) or not 0<len(data)<=(MAX_PATCH_FILE if validated_patch else MAX_EDIT):raise BridgeError("YAML_EDIT_SIZE")
     if preserve_owner and not validated_patch:validate_document(data)
     fd,name=_parent(root,path)
     temp=".ha-control-"+secrets.token_hex(16)+".tmp"
@@ -501,10 +539,10 @@ def atomic_replace(root,path,expected,data,*,preserve_owner=False,pinned_parent=
         src=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
         try:
             meta=os.fstat(src)
-            if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or (meta.st_uid!=os.geteuid() and not preserve_owner) or meta.st_size>MAX_EDIT or meta.st_mode&0o7000:
+            if not stat.S_ISREG(meta.st_mode) or meta.st_nlink!=1 or (meta.st_uid!=os.geteuid() and not preserve_owner) or meta.st_size>(MAX_PATCH_FILE if validated_patch else MAX_EDIT) or meta.st_mode&0o7000:
                 raise BridgeError("YAML_PERMISSION_OR_FILE_TYPE")
             if os.listxattr(src):raise BridgeError("YAML_METADATA_UNSUPPORTED")
-            with os.fdopen(src,"rb",closefd=False) as stream:old=stream.read(MAX_EDIT+1)
+            with os.fdopen(src,"rb",closefd=False) as stream:old=stream.read((MAX_PATCH_FILE if validated_patch else MAX_EDIT)+1)
         finally:os.close(src)
         if digest(old)!=expected:raise BridgeError("STATE_CHANGED")
         if preserve_owner and not validated_patch:validate_document(old)
@@ -671,7 +709,7 @@ def replace_authorized(root,path,expected,data):
 def replace_patch(root,path,expected,p,result):
     if FILESYSTEM_BROKER is not None and root==ROOT:return FILESYSTEM_BROKER.patch_replace(path,expected,p,result)
     desired,_=patch_bytes(root,path,expected,p,result)
-    return atomic_replace(root,path,expected,desired)
+    return atomic_replace(root,path,expected,desired,validated_patch=True)
 
 def apply_patch(settings,op,id,root,backups,check):
     p=op["patch"];request=patch_request(p)
