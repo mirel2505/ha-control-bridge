@@ -61,6 +61,9 @@ def _parse_adapter(args):
     if not isinstance(args,dict) or not isinstance(args.get("action"),str) or args["action"] not in ACTIONS:
         fail("INVALID_ARGUMENTS")
     action=args["action"]
+    if action=="ssh_maintenance":
+        if set(args)!={"action","target"} or args["target"]!="core_restart":fail("INVALID_ARGUMENTS")
+        return dict(args)
     if action==backup_operations.ACTION:return backup_operations.parse(args)
     if action==template_operations.ACTION:return template_operations.parse(args)
     if action==group_operations.ACTION:return group_operations.parse(args)
@@ -437,6 +440,12 @@ def verify_update_marker(op,prior,ws,read):
 
 def inspect(args,ws=_exchange,send=post,now=None,read=None):
     op=parse(args); action=op["action"]; now=now or datetime.now(timezone.utc)
+    if action=="ssh_maintenance":
+        from ssh_transport import maintenance_prior
+        prior=maintenance_prior(op["target"])
+        checked=send("config/core/check_config",{})
+        if not isinstance(checked,dict) or checked.get("result")!="valid":fail("INVALID_CONFIGURATION")
+        return prior
     if action==backup_operations.ACTION:return backup_operations.inspect(op,ws)
     if action==template_operations.ACTION:return template_operations.inspect(op,ws,read or read_core)
     if action==group_operations.ACTION:return group_operations.inspect(op,ws,read or read_core)
@@ -562,6 +571,12 @@ def dispatch(args,id,ws=_exchange,send=post,now=None,receipt=lambda value:None,p
     """Call only after durable intent and approval. Never retry transport failures."""
     op=parse(args); action=op["action"]; started=now or datetime.now(timezone.utc)
     if not identifier(id,PLAN):fail("INVALID_ARGUMENTS")
+    if action=="ssh_maintenance":
+        from ssh_transport import run_maintenance
+        if prior is None or inspect(op,ws,send,now,read)!=prior:fail("STATE_CHANGED")
+        observed=run_maintenance(op["target"],prior)
+        receipt({"accepted":True,"transport":"ssh"})
+        return "uncertain",observed
     if action==backup_operations.ACTION:return backup_operations.dispatch(op,prior,id,ws,receipt,retry_read,started)
     if action==template_operations.ACTION:return template_operations.dispatch(op,prior,ws,send,read or read_core,receipt,retry_read)
     if action==group_operations.ACTION:return group_operations.dispatch(op,prior,ws,send,read or read_core,receipt,retry_read)

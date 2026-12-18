@@ -158,3 +158,40 @@ def local_action(action,nonce,fingerprint=None):
                 (identity.ROOT/PIN_NAME).unlink();_sync_directory();LAST_TEST=None
         except (OSError,ValueError,subprocess.SubprocessError):_fail("SSH_LOCAL_ACTION_FAILED")
         return {"status":"recorded"}
+
+# The only first administrative operation. No external command strings.
+MAINTENANCE_COMMANDS={"core_restart":"ha core restart"}
+
+def _binding():
+    pin=_read_pin()
+    key=identity._state()
+    if not pin or not key:_fail("SSH_CONNECTION_NOT_CONFIGURED")
+    return hashlib.sha256((pin[1]+"\n"+key["fingerprint"]).encode("ascii")).hexdigest()
+
+def maintenance_prior(target):
+    with identity.LOCK:
+        if target not in MAINTENANCE_COMMANDS:_fail("SSH_INVALID_ACTION")
+        try:
+            revision=_binding()
+            if not LAST_TEST or LAST_TEST["status"]!="authenticated":_fail("SSH_AUTHENTICATION_REQUIRED")
+            pin=_read_pin()
+            key=identity._state()
+            if LAST_TEST["host_fingerprint"]!=pin[1] or LAST_TEST["identity_fingerprint"]!=key["fingerprint"]:
+                _fail("SSH_AUTHENTICATION_REQUIRED")
+            checked=datetime.fromisoformat(LAST_TEST["checked_at"])
+            age=(datetime.now(timezone.utc)-checked).total_seconds()
+            if not 0<=age<=1800:_fail("SSH_AUTHENTICATION_REQUIRED")
+            return {"transport":"ssh","connection_revision":revision,"configuration":"valid"}
+        except (OSError,ValueError,subprocess.SubprocessError):_fail("SSH_CONNECTION_NOT_CONFIGURED")
+
+def run_maintenance(target,prior):
+    with identity.LOCK:
+        if maintenance_prior(target)!=prior:_fail("STATE_CHANGED")
+        if _probe()["status"]!="authenticated":_fail("SSH_AUTHENTICATION_REQUIRED")
+        # No retry or fallback after sending the mutating request.
+        try:
+            result=subprocess.run(_args()+[MAINTENANCE_COMMANDS[target]],stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=45,check=False)
+        except (OSError,subprocess.SubprocessError):_fail("SSH_RESULT_UNCERTAIN")
+        if result.returncode!=0:_fail("SSH_RESULT_UNCERTAIN")
+        return {"request_accepted":True,"restart_verified":False,"transport":"ssh"}
