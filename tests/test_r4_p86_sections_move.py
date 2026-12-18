@@ -34,4 +34,7 @@ class SectionsMove86(unittest.TestCase):
             raw={"views":[view("home",[card]),view(path,[])]}
             with self.assertRaises(BridgeError):p.prior_and_desired(operation(raw,source,0,target,0),raw)
         raw={"views":[view("home",[card]),view("other",[{"type":"grid","cards":[{"type":"entity","entity":"sensor.demo"}]}])]}
-        with self.assertRaises(BridgeError):p.prior_and_desired(operation(raw,source,0,target+[0,"cards"],0),raw)
+        nested=target+[0,"cards"]
+        prior,moved=p.prior_and_desired(operation(raw,source,0,nested,0),raw)
+        self.assertEqual(moved["views"][1]["sections"][0]["cards"][0]["cards"][0],card)
+        self.assertEqual(p.prior_and_desired(operation(moved,nested,0,source,0,p.digest(raw)),moved)[1],raw)

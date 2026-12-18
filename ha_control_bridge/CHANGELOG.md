@@ -1,3 +1,8 @@
+## 0.7.5 — candidate, not published
+- Hybrid native API, bounded local YAML and fixed SSH maintenance adapters, exact approval, inverse and backup checks.
+- Repair Marketplace metadata-only discovery and App Store unsupported-row handling.
+- Native acceptance and release gates remain pending.
+
 ## 0.7.4 — post-release candidate (not published)
 - Dynamic catalogs, structured configuration and dashboard patches, typed service adapters, log/trace diagnostics, bounded inventory and YAML recovery improvements accumulated in development/4.0.
 - Reject duplicate Core service domains before pagination. Keep exact local authorization, review and rollback gates; no new default privileges or data migration.

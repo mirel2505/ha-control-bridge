@@ -33,8 +33,10 @@ class Remediation75Tests(unittest.TestCase):
         self.assertEqual(restored,raw)
         opaque=copy.deepcopy(raw)
         opaque["actions"][0]["choose"][0]["sequence"]=[{"variables":{"untouched":"{{ complex_expression }}"}}]
-        with self.assertRaises(BridgeError):
-            patch_prior_and_desired(operation(patch_digest("automation","123",opaque),edits[:1]),opaque)
+        opaque_rev=patch_digest("automation","123",opaque)
+        old,changed=patch_prior_and_desired(operation(opaque_rev,edits[:1]),opaque)
+        self.assertEqual(changed["actions"][0]["choose"][0]["sequence"],opaque["actions"][0]["choose"][0]["sequence"])
+        self.assertEqual(patch_prior_and_desired(operation(patch_digest("automation","123",changed),old["values"],opaque_rev),changed)[1],opaque)
         with self.assertRaises(BridgeError):
             patch_prior_and_desired(operation(revision,[{"path":paths[1],"value":11}]),raw)
         for path in (["actions",0,"if",30,"state"],["actions",0,"choose",0,"conditions",0,"delay"],["actions",0,"if",0,"conditions",0,"conditions",0,"conditions",0,"state"]):

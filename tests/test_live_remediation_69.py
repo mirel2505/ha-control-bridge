@@ -25,7 +25,11 @@ class Remediation69Tests(unittest.TestCase):
         self.assertEqual(prior_and_desired(op(wanted,inverse,prior["sha256"]),wanted)[1],raw)
         self.assertEqual(typed_display_projection(card),{"subtitle":"","alignment":"start"})
         self.assertTrue({"subtitle","alignment"}<={r["path"][-1] for r in dash_candidates(raw)["items"]})
-        for bad in ("{{ states('sensor.demo') }}","https://example.invalid","token: private"):
+        template="{{ states('sensor.demo') }}"
+        before,updated=prior_and_desired(op(raw,[{"path":path+["subtitle"],"value":template}]),raw)
+        self.assertEqual(updated["views"][0]["cards"][0]["subtitle"],template)
+        self.assertEqual(prior_and_desired(op(updated,[{"path":r["path"],"value":r["value"]} for r in before["values"]],before["sha256"]),updated)[1],raw)
+        for bad in ("{{ states('input_text.demo') }}","https://example.invalid","token: private"):
             with self.assertRaises(BridgeError):prior_and_desired(op(raw,[{"path":path+["subtitle"],"value":bad}]),raw)
         with self.assertRaises(BridgeError):prior_and_desired(op(raw,[{"path":path+["alignment"],"value":"left"}]),raw)
         for other in ({"type":"tile","subtitle":"Demo","alignment":"start"},{"type":"custom:mushroom-title-card","title":"Demo"}):

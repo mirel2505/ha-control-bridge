@@ -32,7 +32,9 @@ class Remediation71Tests(unittest.TestCase):
         rows=[row,{**row,"name":"homeassistant.other","count":5},{**row,"level":"WARNING","count":2},{**row,"name":"token_hidden","count":100}]
         v=system_log({},Mock(return_value=rows),0,1)
         self.assertEqual(v["total"],3)
-        self.assertEqual(v["occurrence_summary"],{"scope":"filtered_log_matches","matched_rows":3,"severity_occurrences":{"warning":2,"error":85,"critical":0},"total_occurrences":87,"repeated_rows":3,"exception_rows":0,"cause_confirmed":False,"complete":False})
+        counts=v["occurrence_summary"]["exception_kind_counts"]
+        self.assertEqual(counts["none"],3);self.assertEqual(sum(counts.values()),3)
+        self.assertEqual({k:x for k,x in v["occurrence_summary"].items() if k!="exception_kind_counts"},{"scope":"filtered_log_matches","matched_rows":3,"severity_occurrences":{"warning":2,"error":85,"critical":0},"total_occurrences":87,"repeated_rows":3,"exception_rows":0,"cause_confirmed":False,"complete":False})
         filtered=system_log({"level":"error"},Mock(return_value=rows),0,1)
         self.assertEqual(filtered["occurrence_summary"]["total_occurrences"],85)
         self.assertEqual(system_log({},Mock(return_value=[]),0,1)["occurrence_summary"]["total_occurrences"],0)

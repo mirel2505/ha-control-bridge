@@ -59,7 +59,7 @@ class Remediation65Tests(unittest.TestCase):
         hints=patch_candidates("automation",raw)["items"]
         for field in ("mode","max","max_exceeded"):
             self.assertIn({"path":[field],"kind":"execution_setting"},hints)
-        for edit in ({"path":["mode"],"value":"single"},{"path":["max"],"value":21},{"path":["max"],"value":True}):
+        for edit in ({"path":["mode"],"value":"single"},{"path":["max"],"value":31},{"path":["max"],"value":True}):
             with self.assertRaises(BridgeError):patch_prior_and_desired(op(raw,[edit]),raw)
         self.assertEqual(config_projection("automation_config","123",raw)["result"]["description"],"")
     def test_helper_update_candidate_complete_or_explicitly_unavailable(self):

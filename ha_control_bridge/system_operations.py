@@ -174,15 +174,6 @@ def app_store_catalog(ws,*,with_summary=False,with_diagnostics=False):
             problem=("flags",None if r.get("installed") is None or r.get("available") is None else False,False)
         elif r["installed"] and not store_identifier(r.get("version"),VERSION):problem=("installed_version",r.get("version"),True)
         if problem is not None:
-            # Keep valid, non-protected domain discovery even when the name is
-            # unavailable or filtered. Never disclose that name or grant a write.
-            if (with_metadata_only and problem[0]=="repository_name"
-                and store_identifier(domain,re.compile(r"[a-z0-9_]{1,80}\Z"))
-                and domain not in ("ha_control","ha_control_bridge","marketplace","homeassistant","hassio","websocket_api","auth")
-                and not (isinstance(name,str) and ("ha-control" in name.lower() or "ha_control" in name.lower()))
-                and all(type(r.get(k)) is bool for k in ("installed","can_install","custom"))
-                and all(marketplace_version_kind(r.get(k)) is not None for k in ("installed_version","available_version"))):
-                metadata_only.append({"id":target,"full_name":None,"domain":domain,"metadata_status":"repository_name_filtered","action_eligible":False})
             omitted["unsupported_metadata"]+=1
             metadata_rejection(rejected,*problem)
             continue
@@ -345,6 +336,15 @@ def marketplace_catalog(ws,*,with_summary=False,with_diagnostics=False,with_meta
                 and all(type(r.get(k)) is bool for k in ("installed","can_install","custom"))
                 and all(marketplace_version_kind(r.get(k)) is not None for k in ("installed_version","available_version"))):
                 metadata_only.append({"id":target,"full_name":name,"domain":None,"metadata_status":"domain_unresolved","action_eligible":False})
+            # Keep valid, non-protected domain discovery even when the name is
+            # unavailable or filtered. Never disclose that name or grant a write.
+            if (with_metadata_only and problem[0]=="repository_name"
+                and store_identifier(domain,re.compile(r"[a-z0-9_]{1,80}\Z"))
+                and domain not in ("ha_control","ha_control_bridge","marketplace","homeassistant","hassio","websocket_api","auth")
+                and not (isinstance(name,str) and ("ha-control" in name.lower() or "ha_control" in name.lower()))
+                and all(type(r.get(k)) is bool for k in ("installed","can_install","custom"))
+                and all(marketplace_version_kind(r.get(k)) is not None for k in ("installed_version","available_version"))):
+                metadata_only.append({"id":target,"full_name":None,"domain":domain,"metadata_status":"repository_name_filtered","action_eligible":False})
             omitted["unsupported_metadata"]+=1
             metadata_rejection(rejected,*problem)
             if problem[0]=="repository_name":

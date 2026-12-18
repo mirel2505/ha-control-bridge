@@ -71,12 +71,12 @@ class AdminTests(unittest.TestCase):
         self.assertNotIn("changed",json.dumps(other))
         with self.assertRaises(BridgeError):admin_read(SETTINGS,{"dataset":"dashboard_config","dashboard":"../../test"},ws)
     def test_typed_popup_discovery_filters_action_and_opaque_fields(self):
-        content={"type":"vertical-stack","cards":[{"type":"custom:mushroom-template-card","primary":"Private content","entity":"sensor.demo","card_mod":{"style":"synthetic-private"}}]}
+        content={"type":"vertical-stack","cards":[{"type":"custom:mushroom-template-card","primary":"Demo content","entity":"sensor.demo","card_mod":{"style":"synthetic-private"}}]}
         card={"type":"tile","tap_action":{"action":"fire-dom-event","browser_mod":{"service":"browser_mod.popup","data":{"content":content,"secret":"synthetic-secret"}}}}
         wrong={"type":"tile","tap_action":{"action":"fire-dom-event","browser_mod":{"service":"browser_mod.close_popup","data":{"content":content}}}}
         raw={"views":[{"sections":[{"cards":[card,wrong]}]}]}
         result=admin_read(SETTINGS,{"dataset":"dashboard_config","dashboard":"dashboard-demo"},Mock(return_value=raw))
-        self.assertEqual(result["popup_layouts"],{"scope":"typed_tap_action_popup","items":[{"path":["views",0,"sections",0,"cards",0,"popup"],"content":{"type":"vertical-stack","cards":[{"type":"custom:mushroom-template-card","entity":"sensor.demo"}]}}],"truncated":False})
+        self.assertEqual(result["popup_layouts"],{"scope":"typed_tap_action_popup","items":[{"path":["views",0,"sections",0,"cards",0,"popup"],"content":{"type":"vertical-stack","cards":[{"type":"custom:mushroom-template-card","entity":"sensor.demo","primary":"Demo content"}]}}],"truncated":False,"page":{"offset":0,"limit":16,"next_offset":None,"scan_limited":False}})
         self.assertNotIn("synthetic-private",json.dumps(result))
         self.assertNotIn("synthetic-secret",json.dumps(result))
         raw={"views":[{"cards":[card for _ in range(17)]}]}
@@ -358,7 +358,7 @@ class ExactConfigurationProjectionTests(unittest.TestCase):
     def test_refuse_ambiguous_or_unauthorized_config_id_without_io(self):
         ws=Mock();read=Mock()
         settings={**SETTINGS,"core_reads":True}
-        for args in ({"dataset":"automation_config","config_id":"../bad"},{"dataset":"automation_config","config_id":"123","entity_id":"automation.demo"},{"dataset":"script_config","config_id":"bad-id"},{"dataset":"scene_config","config_id":"demo"},{"dataset":"script_config","config_id":"demo","limit":1}):
+        for args in ({"dataset":"automation_config","config_id":"../bad"},{"dataset":"automation_config","config_id":"123","entity_id":"automation.demo"},{"dataset":"script_config","config_id":"bad-id"},{"dataset":"scene_config","config_id":"demo"},{"dataset":"script_config","config_id":"demo","offset":1}):
             with self.assertRaises(BridgeError):admin_read(settings,args,ws,read)
         for scope in ({**settings,"read_scope":"selected"},{**settings,"core_reads":False}):
             with self.assertRaises(BridgeError):admin_read(scope,{"dataset":"script_config","config_id":"demo"},ws,read)
@@ -712,7 +712,8 @@ class NativePatchDiagnosticAndGridLeafTests(unittest.TestCase):
         self.assertEqual(wanted,expected)
         self.assertEqual(raw,original)
         self.assertEqual(prior_and_desired(op(wanted,4,prior["sha256"]),wanted)[1],raw)
-        for value in (0,13,1.5,True,"full"):
+        self.assertEqual(prior_and_desired(op(raw,"full"),raw)[1]["views"][0]["sections"][0]["cards"][0]["grid_options"]["columns"],"full")
+        for value in (0,13,1.5,True,"auto"):
             with self.assertRaises(BridgeError):prior_and_desired(op(raw,value),raw)
         for view_type,section_type in (("masonry","grid"),("sections","other")):
             invalid=copy.deepcopy(raw)
